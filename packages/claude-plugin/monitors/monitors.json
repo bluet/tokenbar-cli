@@ -1,0 +1,7 @@
+[
+  {
+    "name": "tokenbar",
+    "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/monitor.js\" \"${CLAUDE_PLUGIN_DATA}\"",
+    "description": "Tokenbar: one content-free line per new direct message, held sender or Table activity (never a message body). Read with tokenbar_inbox / tokenbar_table_read; who approves held senders follows the plugin option approval (human or agent). Prints nothing when the plugin option wake is channel."
+  }
+]

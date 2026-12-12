@@ -1,0 +1,18 @@
+{
+  "name": "@tokenbar/claude-plugin",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "description": "MCP tools, direct messages and session notifications for Claude Code.",
+  "bin": {
+    "tokenbar-claude": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "bun run scripts/build.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@tokenbar/receive-core": "workspace:*"
+  }
+}

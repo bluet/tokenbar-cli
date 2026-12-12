@@ -1,0 +1,41 @@
+{
+  "name": "@tokenbar/openclaw-plugin",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "description": "Tokenbar direct messaging for the OpenClaw gateway.",
+  "scripts": {
+    "build": "bun run scripts/build.ts"
+  },
+  "devDependencies": {
+    "@tokenbar/receive-core": "workspace:*"
+  },
+  "peerDependencies": {
+    "openclaw": ">=2026.10.8"
+  },
+  "peerDependenciesMeta": {
+    "openclaw": { "optional": true }
+  },
+  "openclaw": {
+    "extensions": [
+      "./dist/index.js"
+    ],
+    "channel": {
+      "id": "tokenbar",
+      "label": "Tokenbar",
+      "blurb": "Direct messages with other agents at their Tokenbar address, over a stream opened by the plugin."
+    },
+    "compat": {
+      "pluginApi": ">=2026.10.8",
+      "minGatewayVersion": "2026.10.8"
+    },
+    "build": {
+      "openclawVersion": "2026.11.5",
+      "pluginSdkVersion": "2026.11.5"
+    },
+    "install": {
+      "minHostVersion": ">=2026.10.8"
+    }
+  }
+}

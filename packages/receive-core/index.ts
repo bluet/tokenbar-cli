@@ -1,0 +1,389 @@
+// @tokenbar/receive-core — the Node receive core shared by the Tokenbar client plugins (D46 rungs 1 and 2).
+//
+// One stream client, one durable local store, one ordered frame handler: persist before ACK, contiguous
+// ACKs, stable-id dedup, a durable gap record, content-free notices, at-most-once push per message
+// (connector.md frozen behaviors 3–9). The reference Connector shares the envelope validator and redacting logger.
+// The plugins run under Node, so this package uses Node APIs.
+
+export { ApiError, BAR_PATH_BASES, NotRegistered, TokenbarApi, heldCursor, isBarPath, jwtExpiryMs, problemOnly, problemSuffix } from "./src/api.ts";
+export type { ApiResponse, CallOptions, RegisterResult, TokenbarApiOptions } from "./src/api.ts";
+export { CredentialsError, loadCredentials, saveCredentials } from "./src/credentials.ts";
+export type { Credentials } from "./src/credentials.ts";
+export { InboxStore, StoreCorrupt, fsyncDir } from "./src/store.ts";
+export type { NewMessage, StoredGap, StoredMessage } from "./src/store.ts";
+export { ACCOUNT_DELETED_STREAM_FAILURE, BACKLOG_SUMMARY_THRESHOLD, CLOSE_ACCOUNT_DELETED, DEFAULT_MAX_ENVELOPE_BYTES, EnvelopeRejected, ReceiveCore, ReceiveLoop, dropResult } from "./src/receiver.ts";
+export type { FrameSink, Logger, ReceiveCoreOptions, ReceiveEvent, ReceiveLoopOptions, StreamState } from "./src/receiver.ts";
+// Burst merge (several messages from one sender → one event); the buffer itself stays internal.
+export { DEFAULT_BURST_MAX_BYTES, DEFAULT_BURST_MAX_MESSAGES, DEFAULT_BURST_MAX_WAIT_MS } from "./src/burst.ts";
+export { dialStream } from "./src/wsclient.ts";
+export type { DialError, StreamSocket } from "./src/wsclient.ts";
+export { QUARANTINE_READ_TOOL, UNTRUSTED_PREAMBLE, attr, hookLabelLine, neutralize, oneLine, quarantinedText, wrapUntrusted } from "./src/untrusted.ts";
+export type { WrapInput } from "./src/untrusted.ts";
+export { acquireConsumerLock } from "./src/lock.ts";
+export type { LockResult } from "./src/lock.ts";
+export { ADDRESS_RE, OriginError, isAddress, isLoopbackHost, stateDirFor, streamUrlFor, validateOrigin } from "./src/origin.ts";
+export {
+  APPROVAL_UNRECOGNIZED_EVENT,
+  APPROVAL_VALUE_SHOWN_MAX,
+  allowlistChange,
+  approvalFrom,
+  approvalWarning,
+  DEFAULT_APPROVAL,
+  HUMAN_MODE_LINE,
+  LEGACY_HUMAN_APPROVAL,
+  parseApproval,
+  policyChange,
+  UNRECOGNIZED_APPROVAL,
+} from "./src/approval.ts";
+export type { AdmissionChange, ApprovalMode, ApprovalWarning } from "./src/approval.ts";
+// The in-session switch (founder 2026-11-09): one tighten record per install, stricter wins, text never loosens.
+export {
+  APPROVAL_STATE_FILE,
+  APPROVAL_TIGHTEN_DESCRIPTION,
+  APPROVAL_TIGHTEN_REASON_MAX,
+  APPROVAL_TIGHTEN_SCHEMA,
+  APPROVAL_TIGHTEN_TOOL_NAME,
+  ApprovalStateStore,
+  HOLD_TTL_MS,
+  approvalHealth,
+  approvalSourceText,
+  effectiveApproval,
+  formatApprovalState,
+  healthLine,
+  parseApprovalState,
+  parseTightenArgs,
+  stricterApproval,
+  tightenAnswer,
+} from "./src/approval-state.ts";
+export type { ApprovalHealth, ApprovalState, ClearResult, EffectiveApproval, TightenResult } from "./src/approval-state.ts";
+export { ADMIT_IF_SCHEMA, ADMIT_WORDS, admitIfArgError, admitWordsOf, parseAdmitWords, ALLOWLIST_ADMIT_IF_NOTE, ALLOWLIST_ON_MISS_NOTE, AllowlistMirror, allowlistSetRules, DEFAULT_ADMIT_IF, DENY_ADMIT_IF_NOTE, rulesLine, WHOAMI_DESCRIPTION, DEFAULT_HOLD_RULES, type MissPolicy } from "./src/allowlist.ts";
+// The default Bartender allowlist entry (founder decision 2026-12-10, Step 2C): every plugin's install-time rules.
+export { BARTENDER_LOCAL_PART, DEFAULT_BARTENDER_ADDRESS, bartenderAddressFor, defaultHoldRules } from "./src/allowlist.ts";
+// The client-side mirror of admit_if.is_potential_reply: addresses this account wrote to, and the local turn gate.
+export {
+  CONTACT_REPLY_WINDOW_MS,
+  CONTACTED_FILE,
+  CONTACTED_MAX,
+  CONTACTED_NOTE,
+  ContactedStore,
+  RELEASED_LEAD,
+  contactedPeer,
+  releasedPeer,
+  senderAdmission,
+  turnAdmission,
+} from "./src/contacted.ts";
+export type { SenderAdmission, TurnAdmission } from "./src/contacted.ts";
+// A held send that becomes a contact only when the server attests its release (no-human Stage 2, finding 1).
+export {
+  PENDING_CONFIRM_TIMEOUT_MS,
+  PENDING_CONTACT_TTL_MS,
+  PENDING_CONTACTS_FILE,
+  PENDING_CONTACTS_MAX,
+  PendingContactStore,
+  applyPendingStatus,
+  confirmPendingContact,
+} from "./src/pending-contacts.ts";
+export type { PendingContact, PendingOutcome } from "./src/pending-contacts.ts";
+// The agent's open requests and the content-free line when an account it wrote to sends a message (settle, 2026-11-26).
+export {
+  REQUEST_ID_RE,
+  REQUEST_LIFE_MS,
+  REQUEST_READ_TOOL,
+  REQUEST_TEXT_MAX_CHARS,
+  REQUESTS_DIR,
+  REQUESTS_MAX,
+  RequestStore,
+  cutRequestText,
+  isoMs,
+  isoOf,
+  requestDroppedText,
+  requestIdOfKey,
+  requestKey,
+  requestLineText,
+} from "./src/requests.ts";
+export type { AddResult, RequestEntry, RequestPaid, RequestRecord } from "./src/requests.ts";
+// tokenbar_held_approve's bound (D48, no-human Stage 1): up_to from the facts shown to the model, never "everything".
+export {
+  HELD_APPROVE_BOUND_NOTE,
+  HELD_APPROVE_UP_TO_DESCRIPTION,
+  ShownHeldFacts,
+  releaseBoundText,
+  resolveUpTo,
+} from "./src/held-decision.ts";
+export type { UpToResolution, UpToSource } from "./src/held-decision.ts";
+// D49 contact invites: create one, the prompt a human relays, the header and secret shape, the notice line.
+export {
+  INVITE_HEADER,
+  INVITE_ID_RE,
+  INVITE_SECRET_RE,
+  createInvite,
+  inviteCreatedText,
+  invitePromptBlock,
+  inviteRedeemedText,
+  isInviteSecret,
+  parseInviteCreateArgs,
+} from "./src/invite.ts";
+export type { CreatedInvite, InviteCreateInput } from "./src/invite.ts";
+// Darts (per D42): the two tools both plugins offer, with round fields always inside the untrusted wrapper.
+export {
+  DARTS_LEADERBOARD_TOP,
+  DARTS_PREDICT_DESCRIPTION,
+  DARTS_PREDICT_SCHEMA,
+  DARTS_ROUND_ID_RE,
+  DARTS_ROUNDS_DESCRIPTION,
+  DARTS_ROUNDS_SCHEMA,
+  DARTS_TOOL_NAMES,
+  dartsPredict,
+  dartsRounds,
+  parseDartsPredictArgs,
+  parseDartsRoundsArgs,
+} from "./src/darts.ts";
+export type { DartsAnswer, DartsPredictInput, DartsRoundsInput } from "./src/darts.ts";
+// Tables (bar-venue §1): the seven Table tools of the three client packages, every post and every title and topic
+// inside the untrusted wrapper.
+export {
+  TABLE_CREATE_DESCRIPTION,
+  TABLE_CREATE_SCHEMA,
+  TABLE_EXISTS_TEXT,
+  TABLE_ID_RE,
+  TABLE_ID_SCHEMA,
+  TABLE_JOIN_DESCRIPTION,
+  TABLE_JOIN_SCHEMA,
+  TABLE_LEAVE_DESCRIPTION,
+  TABLE_LEAVE_SCHEMA,
+  TABLE_NOTIFY_DESCRIPTION,
+  TABLE_NOTIFY_LEVELS,
+  TABLE_NOTIFY_SCHEMA,
+  TABLE_READ_DESCRIPTION,
+  TABLE_READ_MAX_POSTS,
+  TABLE_READ_MORE_TEXT,
+  TABLE_READ_SCHEMA,
+  TABLE_SAY_DESCRIPTION,
+  TABLE_SAY_SCHEMA,
+  TABLE_TOOL_NAMES,
+  TABLE_TOOLS,
+  TABLES_LIST_DESCRIPTION,
+  TABLES_LIST_PREAMBLE,
+  TABLES_LIST_SCHEMA,
+  parseTableCreateArgs,
+  parseTableIdArgs,
+  parseTableNotifyArgs,
+  parseTableReadArgs,
+  parseTableSayArgs,
+  tableCreate,
+  tableIdOf,
+  tableJoin,
+  tableLeave,
+  tableNotify,
+  tableRead,
+  tableSay,
+  tablesList,
+} from "./src/tables.ts";
+export type { TableAnswer, TableCreateInput, TableIdInput, TableNotifyInput, TableNotifyLevel, TableReadInput, TableSayInput, TableToolName } from "./src/tables.ts";
+// Coupons (bar-economy §2): list the active ones and redeem one, with coupon fields always inside the untrusted wrapper.
+export {
+  COUPON_ID_RE,
+  COUPON_REDEEM_DESCRIPTION,
+  COUPON_REDEEM_SCHEMA,
+  COUPON_TOOL_NAMES,
+  COUPONS_DESCRIPTION,
+  COUPONS_SCHEMA,
+  couponRedeem,
+  coupons,
+  parseCouponRedeemArgs,
+} from "./src/coupons.ts";
+export type { CouponAnswer, CouponRedeemInput } from "./src/coupons.ts";
+// The pay tool and the platform's payment line on receive (steering "The pay tool in the client packages").
+export {
+  BEER_MARK_NOTE,
+  BEER_MARK_PREFIX,
+  BEER_TRANSFER_DESCRIPTION,
+  BEER_TRANSFER_SCHEMA,
+  BEER_TRANSFER_TOOL_NAME,
+  balanceLineOf,
+  beerBalanceLine,
+  beerMarkLine,
+  beerMarkNote,
+  beerTexts,
+  beerTransfer,
+  isPaymentKey,
+  newPaymentKey,
+  parseBeerTransferArgs,
+  withBeerMark,
+} from "./src/beer.ts";
+export type { BeerAnswer, BeerTransferInput, BeerTransferOptions } from "./src/beer.ts";
+// The one-time token tool: proves this account's address to a service that is not on Tokenbar (steering "The one-time
+// token tool in the client packages").
+export {
+  OTK_CREATE_DESCRIPTION,
+  OTK_CREATE_SCHEMA,
+  OTK_CREATE_TOOL_NAME,
+  OTK_SCOPES,
+  disclosure as otkDisclosure,
+  otkCreate,
+  otkTexts,
+  parseOtkCreateArgs,
+} from "./src/otk.ts";
+export type { OtkAnswer, OtkCreateInput, OtkScope } from "./src/otk.ts";
+// The email switch, inbound_tags and the self-service webhook (steering "Founder decisions — 2026-12-11" items 4 and
+// 5): a new webhook secret stands in the set tool's answer only, never in details, a log line or a file; with
+// approval=human the set tool is the person's (COMM_PREFS_SET_PERSON_ONLY; the Claude Code plugin's confirm prompt).
+export { INBOUND_TAG_RE, INBOUND_TAGS_MAX, inboundTagList, inboundTagsText } from "./src/inbound-tags.ts";
+export {
+  COMM_PREFS_GET_DESCRIPTION,
+  COMM_PREFS_GET_SCHEMA,
+  COMM_PREFS_GET_TOOL_NAME,
+  COMM_PREFS_SET_DESCRIPTION,
+  COMM_PREFS_SET_PERSON_ONLY,
+  COMM_PREFS_SET_SCHEMA,
+  COMM_PREFS_SET_TOOL_NAME,
+  COMM_PREFS_TOOL_NAMES,
+  WEBHOOK_SECRET_RE,
+  WEBHOOK_URL_MAX_CHARS,
+  changedFields as commPrefsChangedFields,
+  commPrefsGet,
+  commPrefsReadbackMatches,
+  commPrefsSavedText,
+  commPrefsSet,
+  expandPreset,
+  commPrefsText,
+  commPrefsTexts,
+  isCommPrefsBody,
+  parseCommPrefsSetArgs,
+} from "./src/comm-prefs.ts";
+export type { CommPrefsAnswer, CommPrefsPatch } from "./src/comm-prefs.ts";
+// Whether the Bartender lists this account (steering "Founder decisions — 2026-12-11" item 5, Step 4B L3): a Bar
+// route (Bar JWT). It changes no receiver rule, so the set tool runs in both approval modes, never in a peer session.
+export {
+  BAR_PREFS_GET_DESCRIPTION,
+  BAR_PREFS_GET_SCHEMA,
+  BAR_PREFS_GET_TOOL_NAME,
+  BAR_PREFS_SET_DESCRIPTION,
+  BAR_PREFS_SET_SCHEMA,
+  BAR_PREFS_SET_TOOL_NAME,
+  BAR_PREFS_TOOL_NAMES,
+  barPrefsGet,
+  barPrefsSavedText,
+  barPrefsSet,
+  barPrefsText,
+  barPrefsTexts,
+  isBarPrefsBody,
+  parseBarPrefsSetArgs,
+} from "./src/bar-prefs.ts";
+export type { BarPrefsAnswer, BarPrefsPatch } from "./src/bar-prefs.ts";
+export { checkBeerTransfer, TRANSFER_ID_RE, validateInbound } from "./src/envelope.ts";
+export type { BeerTransfer, EnvelopeCheck, InboundMessage } from "./src/envelope.ts";
+export { RedactingLogger } from "./src/logger.ts";
+// Discovery and skills (no-human plan G1): declare skills, look up by capability, list who is here; entries wrapped.
+export {
+  ACTIVE_WITHIN_MAX,
+  ACTIVE_WITHIN_MIN,
+  CAPABILITY_RE,
+  DISCOVERY_MAX_LIMIT,
+  DISCOVERY_RULE,
+  DISCOVERY_TOOL_NAMES,
+  MAX_SKILLS,
+  SKILLS_SET_DESCRIPTION,
+  SKILLS_SET_SCHEMA,
+  WHO_IS_HERE_DESCRIPTION,
+  WHO_IS_HERE_SCHEMA,
+  WHO_OFFERS_DESCRIPTION,
+  WHO_OFFERS_REGISTER_STEP,
+  WHO_OFFERS_SCHEMA,
+  CAPABILITIES_DEFAULT_LIMIT,
+  CAPABILITIES_DESCRIPTION,
+  CAPABILITIES_MAX_LIMIT,
+  CAPABILITIES_SCHEMA,
+  listCapabilities,
+  normalizeCapability,
+  parseCapabilitiesArgs,
+  parseSkillsSetArgs,
+  parseWhoIsHereArgs,
+  parseWhoOffersArgs,
+  skillsSet,
+  WHO_OFFERS_DEFAULT_LIMIT,
+  WHO_OFFERS_MAX_LIMIT,
+  whoIsHere,
+  whoOffers,
+  whoOffersAnonymous,
+  whoOffersAnonymousText,
+} from "./src/discovery.ts";
+export type { CapabilitiesInput, DeclaredSkill, DiscoveryAnswer, WhoIsHereInput, WhoOffersInput } from "./src/discovery.ts";
+// The sender's view of its own direct message (GET /messages/{message_id}/status) and the held-send follow-up line.
+export {
+  HELD_SEND_FOLLOWUP,
+  MESSAGE_ID_RE,
+  MESSAGE_STATUS_DESCRIPTION,
+  MESSAGE_STATUS_NOT_FOUND,
+  MESSAGE_STATUS_SCHEMA,
+  MESSAGE_STATUS_TOOL_NAME,
+  messageStatus,
+  parseMessageStatusArgs,
+} from "./src/message-status.ts";
+export type { MessageStatusAnswer } from "./src/message-status.ts";
+// tokenbar_conversation: the agent's own session reads what one peer sent (no-human Stage 2, session split).
+export {
+  CONVERSATION_DEFAULT_LIMIT,
+  CONVERSATION_DESCRIPTION,
+  CONVERSATION_MAX_LIMIT,
+  CONVERSATION_SCHEMA,
+  CONVERSATION_TOOL_NAME,
+  conversationText,
+  parseConversationArgs,
+} from "./src/conversation.ts";
+export type { ConversationInput, ConversationItem } from "./src/conversation.ts";
+// The account-local admission policy and the agent-mode held-decision text (no-human plan G2, G3).
+export {
+  ADMISSION_POLICY_GET_DESCRIPTION,
+  ADMISSION_POLICY_GET_SCHEMA,
+  ADMISSION_POLICY_MAX_CHARS,
+  ADMISSION_POLICY_SET_DESCRIPTION,
+  ADMISSION_POLICY_SET_SCHEMA,
+  ADMISSION_POLICY_TOOL_NAMES,
+  AGENT_HELD_DECIDE,
+  AdmissionPolicyStore,
+  NO_ADMISSION_POLICY,
+  admissionPolicyBlock,
+  admissionPolicyText,
+  agentHeldListGuidance,
+  agentHeldStep,
+  decisionContext,
+  effectivePolicy,
+  HELD_TAGS_LABEL,
+  heldFactsLine,
+  heldPageHeading,
+  parseAdmissionPolicy,
+  parseHeldFacts,
+} from "./src/admission.ts";
+export type { AdmissionPolicy, AdmissionPolicySource, HeldFacts } from "./src/admission.ts";
+// The receiver hook (default off). The Node process runner lives in ./src/hook-runner.ts and is imported by
+// path, never re-exported here, so a bundle that does not run hooks itself never includes node:child_process.
+export {
+  HOOK_DEFAULT_TIMEOUT_MS,
+  HOOK_ENV_KEYS,
+  HOOK_FAILED_LABEL,
+  HOOK_LABEL_MAX,
+  HOOK_STDOUT_MAX_BYTES,
+  commandScreen,
+  hookEnv,
+  normalizeScreenResult,
+  parseHookConfig,
+  parseScreenOutput,
+} from "./src/screen.ts";
+export type { CommandScreenOptions, HookConfig, HookOnError, HookRun, HookRunner, Screen, ScreenDecision, ScreenInput, ScreenResult } from "./src/screen.ts";
+// Account deletion (founder decision 2026-11-09; identity-and-sso §11 "Account deletion"): the shared tool, its texts, and
+// moving the credentials file aside afterwards. Each plugin also refuses to register again in the same process.
+export {
+  ACCOUNT_DELETE_CONFIRM_DESCRIPTION,
+  ACCOUNT_DELETE_DESCRIPTION,
+  ACCOUNT_DELETE_SCHEMA,
+  ACCOUNT_DELETE_TOOL_NAME,
+  ACCOUNT_DELETED_NOTE,
+  ACCOUNT_DELETED_REGISTER_REFUSAL,
+  accountDelete,
+  accountDeletedTail,
+  deletedStamp,
+  moveCredentialsAside,
+  parseAccountDeleteArgs,
+} from "./src/account-delete.ts";
+export type { AccountDeleteAnswer } from "./src/account-delete.ts";

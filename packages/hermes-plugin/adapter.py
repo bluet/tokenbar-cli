@@ -1,0 +1,1019 @@
+"""Tokenbar platform adapter for Hermes: one outbound WebSocket per account, one chat per peer address.
+
+Receive: frame -> validate -> dedupe -> durable write (fsync) -> ACK -> burst merge -> gate -> MessageEvent.
+The gate (RULE #1, fail closed): a turn starts only for a sender on the local mirror of the account's
+allowlist (re-read when a miss finds it older than 30 s), or [2026-11-08] an address this account itself sent an
+accepted (not held) message to, ordinary or notice, in the last 30 days and not blocklisted (receive.ContactedStore, the
+client-side mirror of admit_if.is_potential_reply), or [2026-11-08, no-human Stage 1] a hand-off made only of messages
+this account released from hold (server-attested ``released_from_hold``; receive.turn_admission). Anything else (a stranger on an open account, a sender off the
+list, an unresolved sender, the account itself) is kept in the local inbox, logged, and starts no turn.
+Hermes' admission trusts that gate (``authorization_is_upstream``, see the property). No MessageEvent carries
+``metadata`` (native admission refuses it off WhatsApp); the Tokenbar ids ride in ``raw_message`` and the
+notice mute in ``_notice_chats`` and ``_notice_ids``, all adapter-side.
+
+Send: the agent's reply in a peer chat becomes POST /messages to that address. A turn whose latest hand-off in
+that chat was only notices sends nothing back (``notice_reply_suppressed``, D50); that mute ends when the host reports
+the turn ended (``on_processing_complete``), and afterwards only a reply naming a notice's id is dropped. Replies starting with
+``[notice]`` go out as notices. Hermes' own failure and operational texts (turn errors, failed-turn replies,
+the delivery-failure notice: anchored templates from Hermes' catalog) are never posted to a peer; a plain-text
+fallback is posted without its prefix, and a ledger redelivery without its "Recovered reply" marker under the
+original Idempotency-Key (the server absorbs a true duplicate); a marked redelivery this state has no key for
+(written under a reset state, maybe another account) is dropped (``redelivery_unknown_dropped``). While Hermes has no earlier session, a peer turn
+carries a line that sets aside Hermes' first-contact onboarding note. The account's notices chat is Hermes' home channel for this platform, so Hermes'
+"/sethome" prompt and cron deliveries never reach a peer.
+
+Open requests (settle, 2026-11-26; receive.RequestStore): tokenbar_send from a place of the agent's own keeps every
+ordinary message the server accepted or holds as an open request on disk, in the agent's own words, with ``order``
+true when the agent sent it with ``order: true``. After a direct message from an account with an open order was handed
+to that account's chat, the plugin starts one turn in a conversation of its own for that account (chat id
+text.request_chat_id(<address>), the sender this account itself, as the notices chat): the request line, which lists
+every open order to that account sent before the message and never carries a byte the peer sent. Only reading that account's messages, paying that account and sending it a message that is no order run there (tools._gate), the
+host is asked for the tokenbar tool set and the host tool sets TOKENBAR_REQUEST_TOOLSETS names, none by default
+(toolsets_for_source), and a plain reply written there is dropped. Lines
+are not counted and write no file (texts round, 2026-11-27): every such message group brings one; a line the host
+refused (``event._gateway_accepted`` False) is logged, and nothing retries: the next message from that account brings a
+line by the same rule.
+
+Work conversations (provwork, 2026-11-28): only while TOKENBAR_WORK_OFFER is set (the account's own words, read at gateway
+start), a hand-off the host accepted (``event._gateway_accepted`` not False) of a group that holds an ordinary message from
+a resolved, admitted sender makes that sender due, whether or not an order is owed to it; a group made only of notices,
+an unresolved sender, the account itself and a refused admission make nobody due. What is due is kept in memory only (the
+address, when it first became due, the count of ordinary messages, the latest posted_at): nothing is written and nothing
+is read back at a start. One work turn at a time for the account, the next no sooner than WORK_LINE_SPACING_S after the
+last was asked for and not before it settled (``on_processing_complete`` for that event, or a refusal), the oldest due
+first, with a timer for the next while anything is due. Each turn names one sender, in a conversation of its own for
+that sender (chat id text.work_chat_id(<address>), the sender this account itself), built when it goes out from what is
+due then (text.work_line_text and work_chat_line), never a byte the sender wrote. Only reading that account's messages
+and sending it a message that is no order run there (tools._gate), the host is asked for what a request conversation
+asks for (toolsets_for_source), and a plain reply written there is dropped (``work_chat_reply_dropped``). A refused turn
+is logged (``work_line_refused``) and not queued: that sender's next message makes it due again. While an offer is set a
+peer turn's reply line ends with text.PEER_WORK_SENTENCE. With no offer nothing of this runs and no text changes.
+
+Held notices (D47) become one content-free turn in the ``tokenbar:notices`` chat with approval=agent (the
+plugin is the sender there; nothing said in that chat is sent anywhere). The turn shows the facts Tokenbar attests
+for that sender (GET /me/held) and the account's own standing admission policy (TOKENBAR_ADMISSION_POLICY or the
+tool's local file), never a body; the policy tools do not run there (no-human plan G2). With approval=human they
+are logged only. Gap and invite notices are logged and shown by tokenbar_whoami.
+
+A new account this plugin registers gets ``allowlist [bartender@<its namespace>] on_miss hold admit_if
+{is_potential_reply: true}``: strangers are held, the Bartender's welcome and Bar news arrive (founder decision 2026-12-10,
+Step 2C; an ordinary entry tokenbar_allowlist_set removes), and the server admits a reply from an account this agent
+messaged. The turn gate admits that reply too:
+tokenbar_send (your own sessions only, never a peer chat) records the address when the server accepted a message, ordinary or notice,
+not held, and a reply in a peer chat whose sender is already admitted keeps the record fresh. A held or refused send,
+a send to a chat that is not admitted, and anything received never record; a notice records as an ordinary message does. [2026-11-08, no-human Stage 2] A held
+tokenbar_send is kept as pending (receive.PendingContactStore); before the gate decides for a message from that peer,
+one bounded GET /messages/{id}/status records the contact when the server says released or delivered (404 drops the
+entry, a timeout fails closed), so the provider's reply to a held-then-released first message opens a turn. ~~A message released from hold without
+allowlist still starts no turn unless its sender is admitted (the decision was "read it", not "talk").~~
+[REVISED 2026-11-08, no-human Stage 1: Hermes waited 26 s to 2 min 45 s on its own polling to find a message it had
+released, where OpenClaw answered in 8-10 s.] A message this account released from hold opens a peer turn like an
+allowlisted one: the release is the account's own decision from attested facts, and no sender can set the flag. Only
+the released messages; the sender's next message still needs the allowlist or the contacted record. A reply in that
+chat records the contact (the chat is admitted), so the follow-up is admitted by the contacted record.
+tokenbar_held_approve sends ``up_to``, the last_at of the facts last shown (the held turn here, or the last
+tokenbar_held_list), so a release never exceeds what the decision saw (D48; receive.resolve_up_to).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import functools
+import json
+import logging
+import re
+import string
+import time
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+import httpx
+
+from gateway.config import Platform, PlatformConfig
+from gateway.platforms.base import BasePlatformAdapter, SendResult
+from gateway.platforms.event import MessageEvent, MessageType
+
+from . import receive as rc
+from .settings import (APPROVAL_UNRECOGNIZED_EVENT, PLATFORM, WORK_OFFER_MAX_CHARS, Settings, config_has_home_channel,
+                       env_enabled, env_home_channel)
+from .text import (FIRST_CONTACT_LINE, NOTICES_CHAT_ID, PLATFORM_HINT, held_notice_text, held_overflow_text,
+                   inbound_text, request_chat_address, request_chat_id, request_chat_line, work_chat_address, work_chat_id,
+                   work_chat_line, work_line_text)
+
+logger = logging.getLogger("hermes_plugins.tokenbar")
+
+MIRROR_MAX_AGE_S = 30.0
+# receive-core allowlist.ts DEFAULT_HOLD_RULES: hold strangers, admit replies from accounts this agent messaged, and
+# allowlist the Bartender (Step 2C). Production namespace; _register installs rc.default_hold_rules(<its address>).
+DEFAULT_HOLD_RULES = rc.default_hold_rules()
+OWN_CONTEXT_MAX_CHARS = 2000
+OWN_CONTEXT_MAX_PEERS = 50
+REGISTER_DESCRIPTION = "Hermes agent (Tokenbar platform plugin)"
+# The least time between two work turns of the account, from when the last was asked for (provwork): the spacing the
+# OpenClaw package's lines keep (heartbeat.ts NOTICE_TURN_SPACING_MS). No other number bounds work turns.
+WORK_LINE_SPACING_S = 30.0
+
+# The live adapter in this process (the tools read its state; None outside a gateway).
+_ACTIVE: Optional["TokenbarAdapter"] = None
+
+
+def active_adapter() -> Optional["TokenbarAdapter"]:
+    return _ACTIVE
+
+
+class _Redact(logging.Filter):
+    """Drop known secrets from this plugin's log lines (master token, JWT, invites)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.secrets: set[str] = set()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if self.secrets:
+            msg = record.getMessage()
+            for s in self.secrets:
+                msg = msg.replace(s, "[redacted]")
+            record.msg, record.args = msg, ()
+        return True
+
+
+_redact = _Redact()
+logger.addFilter(_redact)
+
+
+# ── Hermes' own operational text (never posted to a peer) ─────────────────────────────────────────────
+# Hermes core posts these to the chat a turn came from, through send(): turn errors (platforms/base.py
+# _notify_turn_error), a failed turn's reply (run.py failed-turn normalizer, run_turn.py, run_turn_runner.py,
+# run_turn_persistence.py, run_turn_prepare.py), the send-retry notice (base.py _send_with_retry), and the loop's
+# own failure copy (agent/turn_failure_copy.py). To a peer agent each is an ordinary message that invites an
+# answer, and some carry host detail. Matched as anchored templates built from the live catalog.
+DELIVERY_FAILED_KEY = "gateway.notify.delivery_failed_retry"
+NOTIFY_KEYS = ("gateway.notify.turn_error", "gateway.notify.turn_error_detailed", DELIVERY_FAILED_KEY,
+               "gateway.notify.no_home_channel", "gateway.notify.media_delivery_failed",
+               "gateway.notify.media_delivery_failed_with_name")
+PLAIN_FALLBACK_KEY = "gateway.notify.plain_fallback_prefix"
+# Interpolated into other gateway.errors templates, never a whole message (run.py, run_turn_persistence.py).
+ERROR_FRAGMENTS = ("gateway.errors.hint_", "gateway.errors.processing_incomplete",
+                   "gateway.errors.empty_response_model_label")
+# Appended after the reply: run_turn_persistence._hmwa_add_failed_turn_notice and the overflow auto-reset.
+SUFFIX_KEYS = ("gateway.session.auto_reset_context_exhausted",)
+MIN_TEMPLATE_LITERAL = 16  # a template that is mostly placeholders would match real answers
+MAX_PLACEHOLDER_CHARS = 600
+# English catalog text (locales/en.yaml) for cores without agent.i18n.
+DELIVERY_FAILED_EN = ("⚠️ Message delivery failed after multiple attempts. Please try again — your request was "
+                      "processed but the response could not be sent.")
+FALLBACK_EN = {
+    DELIVERY_FAILED_KEY: DELIVERY_FAILED_EN,
+    "gateway.notify.turn_error": "Sorry, I encountered an error.",
+    "gateway.notify.turn_error_detailed": ("Sorry, I encountered an error ({error_type}).\n{error_detail}\n"
+                                           "Try again or use /reset to start a fresh session."),
+    "gateway.errors.generic_failed": ("⚠️ Something went wrong and I couldn't finish this reply. Use /retry to try "
+                                      "again, or /new to start a fresh conversation. Technical details are in the "
+                                      "gateway log (`hermes logs`)."),
+    PLAIN_FALLBACK_KEY: "(Response formatting failed, plain text:)\n\n{content}",
+}
+
+
+@dataclasses.dataclass(frozen=True)
+class _Template:
+    key: str
+    head: str  # literal text the body must start with ("" when the template starts with a placeholder)
+    tail: str
+    regex: re.Pattern
+
+
+def _compile(key: str, template: str, *, suffix: bool = False) -> Optional[_Template]:
+    """A catalog template as an anchored pattern: placeholders are wildcards, everything else literal."""
+    template = ("{_response}" + template.rstrip()) if suffix else template.strip()
+    try:
+        parts = list(string.Formatter().parse(template))
+    except ValueError:
+        return None
+    literals = "".join(lit for lit, *_ in parts)
+    if len(literals.strip()) < MIN_TEMPLATE_LITERAL:
+        return None
+    # A placeholder spans at most MAX_PLACEHOLDER_CHARS (Hermes caps its own: error_detail 300, reason 202), so a
+    # leading or trailing one cannot swallow a long real answer that quotes the template; the reply a suffix
+    # template (failed-turn notice) follows is unbounded.
+    rx = "".join(re.escape(lit) + ("" if field is None else ".*?" if field == "_response"
+                                   else f".{{0,{MAX_PLACEHOLDER_CHARS}}}?") for lit, field, *_ in parts)
+    head = parts[0][0]
+    tail = parts[-1][0] if parts[-1][1] is None else ""
+    return _Template(key, head, tail, re.compile(rx, re.DOTALL))
+
+
+def _catalog(wanted, lang: str) -> list[dict[str, str]]:
+    """Raw templates (``t(key)`` with no format arguments) for the keys ``wanted(all_keys)`` picks: [``lang``,
+    English]. The English catalog holds the complete key set (other locales may be partial; t() falls back).
+    Cores without agent.i18n get the English fallback."""
+    try:
+        from agent import i18n
+        keys = wanted(i18n._load_catalog(i18n.DEFAULT_LANGUAGE))
+        layers = [{k: i18n.t(k, lang=lang) for k in keys}, {k: i18n.t(k, lang=i18n.DEFAULT_LANGUAGE) for k in keys}]
+        return [{k: v for k, v in layer.items() if v != k} for layer in layers]  # t() returns the key on a miss
+    except Exception:  # noqa: BLE001 - an older core without the catalog still matches the English text
+        return [{k: v for k, v in FALLBACK_EN.items() if k in wanted(FALLBACK_EN)}]
+
+
+def _wanted_keys(keys) -> list[str]:
+    return [k for k in keys if (k.startswith("gateway.errors.") and not k.startswith(ERROR_FRAGMENTS))
+            or k in NOTIFY_KEYS or k in SUFFIX_KEYS]
+
+
+def _active_language() -> str:
+    try:
+        from agent.i18n import get_language
+        return get_language()
+    except Exception:  # noqa: BLE001
+        return "en"
+
+
+@functools.lru_cache(maxsize=4)
+def _operational_templates(lang: str) -> tuple[_Template, ...]:
+    """Every Hermes operational text that must never reach a peer, in ``lang`` (the active locale) and English."""
+    out: dict[tuple[str, str, bool], None] = {}  # (key, template, is_suffix), ordered and deduplicated
+    for layer in _catalog(_wanted_keys, lang):
+        out.update(((k, v, k in SUFFIX_KEYS), None) for k, v in layer.items())
+    try:
+        from agent import turn_failure_copy as tfc
+        for name in ("FAILED_TURN_NOTICE", "PARTIAL_FAILED_TURN_NOTICE", "AUTOMATION_INTERRUPTED_NOTICE"):
+            notice = getattr(tfc, name).replace("{", "{{").replace("}", "}}")
+            out[(f"turn_failure_copy.{name}", notice, False)] = None
+            out[(f"turn_failure_copy.{name}", "\n\n" + notice, True)] = None
+        for code, copy in (getattr(tfc, "_SITE_COPY", None) or {}).items():  # the loop's own failure copy
+            for text in (copy, "⚠️ " + copy):  # run.py prefixes ⚠️ on a partial turn's site copy
+                out[(f"turn_failure_copy.site.{code}", text, False)] = None
+    except Exception:  # noqa: BLE001 - a core without turn_failure_copy
+        pass
+    compiled = (_compile(k, text, suffix=suffix) for k, text, suffix in out)
+    return tuple(c for c in compiled if c is not None)
+
+
+def _operational_key(body: str) -> Optional[str]:
+    """The catalog key of the Hermes text ``body`` is, as a whole (anchored), or None for anything else."""
+    body = body.strip()
+    for tpl in _operational_templates(_active_language()):
+        if body.startswith(tpl.head) and body.endswith(tpl.tail) and tpl.regex.fullmatch(body):
+            return tpl.key
+    return None
+
+
+@functools.lru_cache(maxsize=4)
+def _plain_fallback_affixes(lang: str) -> tuple[tuple[str, str], ...]:
+    """(prefix, suffix) around ``{content}`` in Hermes' plain-text re-send (base.py _send_plain_fallback)."""
+    out = []
+    for layer in _catalog(lambda keys: [k for k in keys if k == PLAIN_FALLBACK_KEY], lang):
+        template = layer.get(PLAIN_FALLBACK_KEY, FALLBACK_EN[PLAIN_FALLBACK_KEY])
+        pre, sep, post = template.partition("{content}")
+        if sep and pre.strip() and (pre, post) not in out:
+            out.append((pre, post))
+    return tuple(out)
+
+
+def _strip_plain_fallback(body: str) -> Optional[str]:
+    for pre, post in _plain_fallback_affixes(_active_language()):
+        if body.startswith(pre) and body.endswith(post) and len(body) >= len(pre) + len(post):
+            return body[len(pre):len(body) - len(post)]
+    return None
+
+
+@functools.cache
+def _redelivery_markers() -> tuple[str, ...]:
+    """The prefixes Hermes' delivery ledger puts on a redelivered reply; none on cores without a ledger."""
+    try:
+        from gateway.delivery_ledger import FLOOD_MARKER, RECONNECTED_MARKER, RECOVERED_MARKER
+    except Exception:  # noqa: BLE001
+        return ()
+    return (RECOVERED_MARKER, RECONNECTED_MARKER, FLOOD_MARKER)
+
+
+def _parse_ts(value: Any) -> datetime:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.now(tz=timezone.utc)
+
+
+class TokenbarAdapter(BasePlatformAdapter):
+    """Tokenbar direct messages as Hermes chats (chat_id = peer address)."""
+
+    splits_long_messages = True  # send() splits at 60 000 UTF-8 bytes itself
+    interactive_resume = False  # a peer is not the person you work for: a restored session finishes work, never asks "what next?"
+
+    def __init__(self, config: PlatformConfig) -> None:
+        super().__init__(config=config, platform=Platform(PLATFORM))
+        self.settings = Settings.load(config.extra or {})
+        # Gateway authorization contract (authz_mixin._own_policy_authorizes): only "allowlist" is trusted.
+        self._dm_policy = "allowlist"
+        self._group_policy = "disabled"
+        self.mirror = rc.AllowlistMirror()
+        self.contacted: Optional[rc.ContactedStore] = None  # next to the inbox once connect() knows the state dir
+        self.pending: Optional[rc.PendingContactStore] = None  # held sends awaiting the server's release (same dir)
+        self.requests: Optional[rc.RequestStore] = None  # this account's open requests (same dir; settle, 2026-11-26)
+        self.api: Optional[rc.TokenbarApi] = None
+        self.store: Optional[rc.InboxStore] = None
+        self.core: Optional[rc.ReceiveCore] = None
+        self.loop_runner: Optional[rc.ReceiveLoop] = None
+        self._http: Optional[httpx.AsyncClient] = None
+        self._lock: Optional[rc.ConsumerLock] = None
+        # Chats (peer address, lower case) running a turn handed off as only notices: every send there is dropped
+        # until the host reports that turn ended (on_processing_complete).
+        self._notice_chats: set[str] = set()
+        # Per chat, the ids of the notice hand-offs muted since that peer's last ordinary message (the key stays
+        # when the set empties). A send whose reply_to names one is dropped after the mark above ended: a notice
+        # queued behind a running turn runs without the host's processing hooks, and its reply names its id.
+        self._notice_ids: dict[str, set[str]] = {}
+        # Chats (peer address, lower case) whose latest turn was made only of messages this account released from hold:
+        # admitted for that turn's replies (contacted record) and the native DM check. Newest last, bounded.
+        self._released_chats: dict[str, None] = {}
+        # Own context (openclaw own-context.ts): in memory, per adapter; a gateway restart forgets it.
+        self._own: dict[str, dict] = {}
+        self._invite_purposes: dict[str, dict] = {}
+        self._install_has_sessions = False  # latched once Hermes' session store reports an earlier session
+        self.reply_keys = rc.ReplyKeys()  # on disk next to the inbox once connect() knows the state dir
+        # Work turns (provwork), in memory only: senders due, by address (lower case), oldest first; the message id of the
+        # work turn asked for and not yet settled; when the last was asked for (loop time); the timer for the next.
+        self._work_due: dict[str, dict] = {}
+        self._work_open: Optional[str] = None
+        self._work_asked_at: Optional[float] = None
+        self._work_timer: Optional[asyncio.TimerHandle] = None
+        self._work_spacing_s = WORK_LINE_SPACING_S  # tests may shorten it (the OpenClaw package's noticeTurnSpacingMs)
+        self.note = "not started"
+        self.dial = rc.default_dial  # tests may replace these two before connect()
+        self.reconnect = (1.0, 60.0)
+
+    # ── authorization (gateway side) ─────────────────────────────────────────────────────────────────
+
+    @property
+    def authorization_is_upstream(self) -> bool:
+        """Every inbound turn is authorized before this adapter builds its MessageEvent, so Hermes' native
+        admission must not re-run its env allowlist check (with no TOKENBAR_/GATEWAY_ALLOWED_USERS it denies
+        every turn; ``_is_dm_allowed`` is not consulted at admission, session_envelope._validate_native).
+
+        Authorization delegated, not absent, as for the A2A adapter: the Tokenbar server authenticates the
+        sender (``from`` is bound to the sender's JWT) and enforces this account's receiver rules (allowlist,
+        strangers held); then ``_hand_off`` lets a turn start only for a sender on the local mirror of that
+        allowlist or in the account's own contacted record, failing closed. The only other events are the held
+        notice in ``tokenbar:notices``, the request line in a request conversation and the work line in a work
+        conversation, whose sender is this account itself and whose text names no body.
+        """
+        return True
+
+    @property
+    def enforces_own_access_policy(self) -> bool:
+        return True  # Hermes cores that predate authorization_is_upstream ask _is_dm_allowed instead
+
+    @property
+    def address(self) -> Optional[str]:
+        return self.api.address if self.api else None
+
+    def _is_dm_allowed(self, sender_id: str) -> bool:
+        """The intake gate's verdict for Hermes cores without ``authorization_is_upstream``: the account itself
+        (the notices chat), an allowlisted peer, or an address this account wrote to (the contacted record)."""
+        if not sender_id:
+            return False
+        if self.address and sender_id.lower() == self.address.lower():
+            return True
+        if sender_id.lower() in self._released_chats:
+            return True  # its latest hand-off was a release by this account (turn_admission "released")
+        return rc.sender_admission(self.mirror, self.contacted, sender_id) is not None
+
+    # ── lifecycle ────────────────────────────────────────────────────────────────────────────────────
+
+    async def connect(self, *, is_reconnect: bool = False) -> bool:
+        global _ACTIVE
+        s = self.settings
+        if s.approval_warning is not None and not is_reconnect:
+            # A set approval value that is neither mode means human (fail-closed); say so once, the value only.
+            logger.warning("[%s] %s value=%s", self.name, APPROVAL_UNRECOGNIZED_EVENT, json.dumps(s.approval_warning.value))
+        if not is_reconnect:
+            # Once per gateway start: the host tool sets a request conversation will ask for (TOKENBAR_REQUEST_TOOLSETS).
+            logger.info("[%s] request_toolsets names=%s", self.name, ",".join(s.request_toolsets) or "-")
+            # Once per gateway start: whether Hermes' skill_manage and memory run in Tokenbar chats and in the review of
+            # one (TOKENBAR_PEER_SELF_LEARNING; tools.store_write_gate refuses them while it is off).
+            logger.info("[%s] peer_self_learning=%s", self.name, "on" if s.peer_self_learning else "off")
+            # Once per gateway start: whether a peer chat and the notices chat get Hermes' own tool sets
+            # (TOKENBAR_PEER_HOST_TOOLS; toolsets_for_source and tools.store_write_gate withhold them while it is off).
+            logger.info("[%s] peer_host_tools=%s", self.name, "on" if s.peer_host_tools else "off")
+            # Once per gateway start: whether Hermes' MEMORY.md and USER.md stay in a peer chat's prompt
+            # (TOKENBAR_PEER_MEMORY_FILES; tools.peer_memory_cut cuts them out of each request while it is off).
+            logger.info("[%s] peer_memory_files=%s", self.name, "on" if s.peer_memory_files else "off")
+            # Once per gateway start: whether a work offer is set (TOKENBAR_WORK_OFFER), never its text.
+            if s.work_offer_too_long:
+                logger.warning("[%s] work_offer_too_long max_chars=%d", self.name, WORK_OFFER_MAX_CHARS)
+            logger.info("[%s] work_offer=%s", self.name, "set" if s.work_offer is not None else "none")
+        try:
+            path = s.credentials_path
+            creds = rc.load_credentials(path)
+            self._http = httpx.AsyncClient(timeout=rc.REQUEST_TIMEOUT_S, follow_redirects=False)
+            if creds is None:
+                if rc.account_deleted_in_this_process(path):
+                    # identity-and-sso §11 "Account deletion": never turn a deletion into a new identity silently.
+                    raise rc.CredentialsError(rc.ACCOUNT_DELETED_REGISTER_REFUSAL)
+                if not s.auto_register:
+                    raise rc.CredentialsError(
+                        f"no Tokenbar credentials at {path}: write {{origin, address, master_token}} there (mode 0600) "
+                        "or set TOKENBAR_AUTO_REGISTER=true")
+                creds = await self._register(rc.validate_origin(s.origin_raw), path)
+            origin = rc.validate_origin(creds.origin)
+            self.api = rc.TokenbarApi(origin, self._http, rc.Credentials(origin, creds.address, creds.master_token),
+                                      bar_origin=rc.validate_bar_origin(s.bar_origin_raw, origin))
+            _redact.secrets.update(self.api.secrets())
+            state_dir = rc.state_dir_for(path)
+            self.store = rc.InboxStore(state_dir)
+            self.reply_keys = rc.ReplyKeys(state_dir / "reply-keys.json")
+            self.contacted = rc.ContactedStore(state_dir)
+            self.pending = rc.PendingContactStore(state_dir)
+            self.requests = rc.RequestStore(state_dir)
+            self._lock = rc.ConsumerLock(state_dir)
+            if not self._lock.acquire():
+                self._lock = None
+                raise rc.CredentialsError(
+                    f"another process is already the stream consumer for {creds.address}; give this gateway its own "
+                    "credentials file (TOKENBAR_CREDENTIALS)")
+        except (rc.CredentialsError, rc.OriginError, rc.StoreCorrupt, rc.ApiError, httpx.HTTPError) as e:
+            logger.error("[%s] %s", self.name, e)
+            self.note = f"failed: {e}"
+            self._set_fatal_error("tokenbar_setup", str(e), retryable=False)
+            await self._close_http()
+            return False
+        await self.refresh_mirror()
+        if self.mirror.on_miss() == "accept":
+            logger.warning("[%s] %s has no allowlist rule: every message is kept locally and no turn starts, except a "
+                           "reply from an address this agent messaged, until you set one (tokenbar_allowlist_set)",
+                           self.name, creds.address)
+        self.core = rc.ReceiveCore(address=creds.address, store=self.store, on_event=self._on_event,
+                                   burst_window_ms=lambda: self.settings.burst_window_ms)
+        self.loop_runner = rc.ReceiveLoop(api=self.api, core=self.core, stream_url=rc.stream_url_for(origin), dial=self.dial,
+                                          reconnect=self.reconnect,
+                                          on_fatal=lambda why: self._set_fatal_error("tokenbar_stream", why, retryable=False))
+        self.loop_runner.start()
+        self._mark_connected()
+        self._wire_plugin_handlers(None)
+        _ACTIVE = self
+        logger.info("[%s] account %s on %s, approval=%s", self.name, creds.address, origin, s.approval)
+        return True
+
+    async def _register(self, origin: str, path) -> rc.Credentials:
+        api = rc.TokenbarApi(origin, self._http, bar_origin=rc.validate_bar_origin(self.settings.bar_origin_raw, origin))
+        address, token, jwt = await api.register(self.settings.name, REGISTER_DESCRIPTION)
+        _redact.secrets.update(s for s in (token, jwt) if s)
+        creds = rc.Credentials(origin, address, token)
+        rc.save_credentials(path, creds)
+        api.set_credentials(creds, jwt)
+        logger.info("[%s] registered %s (credentials %s)", self.name, address, path)
+        # A new account holds strangers instead of letting anyone in (the OpenClaw plugin's pairing default, D47), and
+        # admits a reply from an account this agent chose to message (admit_if is_potential_reply, D48; G4(c)). Its
+        # allowlist starts with the Bartender of its namespace (founder decision 2026-12-10, Step 2C), removable like any
+        # entry. Only for an account this plugin just created; an existing account's rules are never changed here.
+        res = await api.call("PATCH", "/me/communication-preferences", body={"inbound_rules": rc.default_hold_rules(address)})
+        if not 200 <= res.status < 300:
+            logger.warning("[%s] could not set the hold-strangers rule (HTTP %s)", self.name, res.status)
+        return creds
+
+    async def disconnect(self) -> None:
+        global _ACTIVE
+        if self.loop_runner:
+            await self.loop_runner.stop()
+        if self.core:
+            self.core.stop()  # open burst groups stay durable and un-notified: handed off after the next start
+        if self._lock:
+            self._lock.release()
+            self._lock = None
+        # What is due a work turn is lost with the adapter (nothing of it is written).
+        if self._work_timer is not None:
+            self._work_timer.cancel()
+            self._work_timer = None
+        self._work_due.clear()
+        self._work_open = None
+        self._work_asked_at = None
+        await self._close_http()
+        if _ACTIVE is self:
+            _ACTIVE = None
+        self._mark_disconnected()
+        self.note = "stopped"
+
+    async def stop_for_deleted_account(self) -> None:
+        """tokenbar_account_delete succeeded in this process: stop receiving for good (identity-and-sso §11). connect()
+        refuses to register a replacement while this process runs (receive.account_deleted_in_this_process)."""
+        await self.disconnect()
+        self.note = "deleted"
+        self._set_fatal_error("tokenbar_account_deleted", rc.ACCOUNT_DELETED_NOTE, retryable=False)
+
+    async def _close_http(self) -> None:
+        if self._http is not None:
+            await self._http.aclose()
+            self._http = None
+
+    def stream_state(self) -> str:
+        r = self.loop_runner
+        if r is None:
+            return self.note
+        return f"failed: {r.failure}" if r.failure else r.state
+
+    async def refresh_mirror(self) -> None:
+        try:
+            res = await self.api.call("GET", "/me/communication-preferences")
+            if res.status == 200 and isinstance((res.body or {}).get("inbound_rules"), list):
+                self.mirror.set_rules(res.body["inbound_rules"])
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[%s] mirror_refresh_failed detail=%s", self.name, e)
+
+    # ── receive → Hermes ─────────────────────────────────────────────────────────────────────────────
+
+    async def _on_event(self, e: dict) -> None:
+        kind = e["kind"]
+        if kind == "messages":
+            return await self._hand_off(e["messages"])
+        if kind in ("held", "held_overflow"):
+            # The mode at this event: the configured value from gateway start, made stricter by the tighten record
+            # (tokenbar_approval_tighten, "/tokenbar approval human"), read now, so a tighten needs no restart.
+            mode = rc.ApprovalStateStore(rc.state_dir_for(self.settings.credentials_path)).effective(self.settings.approval)["mode"]
+            if mode != "agent":
+                logger.info("[%s] held notice (approval=human, no turn) %s", self.name,
+                            {k: v for k, v in e.items() if k != "kind"})
+                return
+            policy = rc.effective_policy(self._policy_store(), self.settings.admission_policy)
+            if kind == "held":
+                text = await self._held_notice(e, policy)
+            else:
+                text = held_overflow_text(e["count"], "agent", policy)
+            return await self._notices_turn(text, f"held:{e.get('sender', 'overflow')}:{e.get('at', '')}")
+        if kind == "invite_redeemed":
+            purpose = self._invite_purposes.get(e["invite_id"])
+            if purpose and e["sender"].lower() not in self._own:
+                self._remember(e["sender"], purpose["text"], purpose["created_at"], "invite")
+            await self.refresh_mirror()  # with approve_sender the sender is allowlisted now
+            logger.info("[%s] invite %s used by %s", self.name, e["invite_id"], e["sender"])
+            return
+        if kind == "table":
+            # A Table notice (D47: no body) opens no turn: the turns this plugin opens itself are the notices chat, where
+            # held senders are decided, and the request conversations, which read and pay one account and tell it what fails in a delivery; no Table text
+            # may come near either. Logged by name; a turn of the agent's own reads the Table with tokenbar_table_read.
+            logger.info("[%s] table notice (no turn) table=%s from=%s", self.name, rc.one_line(e["table_id"], 64),
+                        rc.one_line(e["from"]))
+            return
+        if kind == "gap":
+            logger.warning("[%s] %s message(s) expired unread before %s (gap %s)", self.name,
+                           e["expired_count"], e["expired_before"], e["gap_id"])
+
+    def _policy_store(self) -> Optional[rc.AdmissionPolicyStore]:
+        return rc.AdmissionPolicyStore(self.store.dir) if self.store is not None else None
+
+    async def _held_notice(self, event: dict, policy: Optional[dict]) -> str:
+        # Bound automatic lookups. Further pages are available through the explicit held-list tool.
+        try:
+            facts = await self.api.all_held(max_pages=3)
+        except rc.HeldPageLimit:
+            return held_overflow_text(event["held_count"], "agent", policy)
+        except Exception as error:  # noqa: BLE001
+            logger.warning("[%s] held_facts_failed detail=%s", self.name, error)
+            facts = None
+        sender = event["sender"]
+        rc.shown_held(self.settings.credentials_path).show_sender(sender, facts)
+        return held_notice_text(sender, event["held_count"], "agent", facts, policy)
+
+    async def _hand_off(self, ms: list[dict]) -> None:
+        store = self.store
+        ids = [m["id"] for m in ms]
+        sender = ms[-1].get("from")
+        reason = None
+        admission: Optional[str] = None
+        if not sender:
+            reason = "sender_unresolved"
+        elif self.address and sender.lower() == self.address.lower():
+            reason = "self"
+        else:
+            admission = rc.turn_admission(self.mirror, self.contacted, sender, ms)
+            if admission in (None, "released") and self.pending is not None and self.contacted is not None:
+                # A held send of ours to this sender becomes a contact only when the server attests its release (one
+                # bounded check before the gate decides; a timeout fails closed and the next message retries).
+                await rc.confirm_pending_contact(self.api, self.pending, self.contacted, sender)
+            if admission in (None, "released") and self.mirror.age() > MIRROR_MAX_AGE_S:
+                await self.refresh_mirror()
+            # Re-read after a refresh: a blocklist entry the refresh found also beats a contacted record or a release.
+            admission = rc.turn_admission(self.mirror, self.contacted, sender, ms)
+            if admission is None:
+                reason = "not_allowlisted"
+        if reason is not None:
+            # Fail closed: the body stays in the local inbox (tokenbar_inbox shows it as untrusted data).
+            for i in ids:
+                store.mark_declined(i, reason)
+            logger.warning("[%s] no turn for %d message(s) from %s: %s", self.name, len(ids), sender or "?", reason)
+            return
+        last = ms[-1]
+        notice_only = all(m.get("kind") == "notice" for m in ms)
+        text = inbound_text(ms, sender, self._own.get(sender.lower()), contacted=admission == "contacted",
+                            released=admission == "released", work_offer=self.settings.work_offer is not None)
+        chat_key = sender.lower()
+        self._released_chats.pop(chat_key, None)
+        if admission == "released":
+            self._released_chats[chat_key] = None
+            while len(self._released_chats) > OWN_CONTEXT_MAX_PEERS:
+                self._released_chats.pop(next(iter(self._released_chats)))
+        if not notice_only and await self._first_session_possible():
+            text = f"{text}\n{FIRST_CONTACT_LINE}"
+        source = self.build_source(chat_id=sender, chat_name=sender, chat_type="dm", user_id=sender,
+                                   user_name=sender, message_id=last["id"])
+        # No ``metadata=``: native admission refuses any on this platform (session_envelope._native_metadata).
+        # ``raw_message`` is adapter-side only (not in the admitted envelope); message_id (the last id) is.
+        event = MessageEvent(
+            text=text, message_type=MessageType.TEXT, source=source, message_id=last["id"],
+            user_id=sender, user_name=sender, timestamp=_parse_ts(last.get("posted_at")),
+            raw_message={"tokenbar_ids": ids, "tokenbar_kind": "notice" if notice_only else "message"},
+            allow_gateway_control=False,  # peer text never resolves gateway commands
+            reply_expected=False if notice_only else None,
+        )
+        chat = sender.lower()
+        if notice_only:
+            # A notice joining a turn that still answers an ordinary message must not mute that answer (a redirect
+            # re-anchors that answer on the notice, run_busy._redirect_active_turn). A key in _notice_ids means no
+            # ordinary message came since the peer's last notice, so the running turn is a notice turn.
+            idle = self._event_session_key(event) not in self._active_sessions
+            if idle or chat in self._notice_ids:
+                self._notice_ids.setdefault(chat, set()).add(last["id"])
+            if idle:
+                self._notice_chats.add(chat)
+        else:
+            self._notice_chats.discard(chat)
+            self._notice_ids.pop(chat, None)
+        await self.handle_message(event)
+        store.mark_read(ids)  # shown as a turn; tokenbar_inbox lists only what no turn showed
+        logger.info("[%s] handed_off ids=%s kind=%s", self.name, ids, "notice" if notice_only else "message")
+        # Handed to that account's chat: the request line, when this account has an open order to it.
+        await self._request_line(sender, ms)
+        # And, while a work offer is set, a work turn for a group the host accepted that holds an ordinary message.
+        if not notice_only and getattr(event, "_gateway_accepted", None) is not False:
+            self._mark_work_due(sender, ms)
+            await self._work_line()
+
+    def _mark_work_due(self, sender: str, ms: list[dict]) -> None:
+        """While TOKENBAR_WORK_OFFER is set: ``sender`` is due a work turn (in memory only), counting the ordinary messages of
+        ``ms`` and keeping the latest posted_at. Never raises."""
+        if self.settings.work_offer is None:
+            return
+        peer = sender.lower()
+        try:
+            ordinary = [m for m in ms if m.get("kind") != "notice"]
+            if not ordinary:
+                return
+            latest = max((m.get("posted_at") for m in ordinary),
+                         key=lambda v: rc.iso_ms(v) if rc.iso_ms(v) is not None else -1)
+            due = self._work_due.get(peer)
+            if due is not None:
+                due["count"] += len(ordinary)
+                if (rc.iso_ms(latest) or -1) > (rc.iso_ms(due["latest_at"]) or -1):
+                    due["latest_at"] = latest
+            elif rc.is_address(peer) and rc.iso_ms(latest) is not None:
+                self._work_due[peer] = {"peer": peer, "count": len(ordinary), "latest_at": latest}
+            else:
+                logger.warning("[%s] work_due_skipped peer=%s", self.name, peer)
+        except Exception as e:  # noqa: BLE001 - the work line never breaks receiving
+            logger.warning("[%s] work_line_failed peer=%s detail=%s", self.name, peer, e)
+
+    async def _work_line(self) -> None:
+        """One work turn when the bound allows it: none open (asked for and not settled), and WORK_LINE_SPACING_S passed
+        since the last was asked for (else a timer for the rest). It names the oldest due sender, built now from what is
+        due and the offer, in that sender's work conversation; that sender is then no longer due. A turn the host refused
+        (``_gateway_accepted`` False) is logged and settles at once; nothing retries it. Never raises."""
+        if not self._work_due or self._work_open is not None or not self.address:
+            return
+        loop = asyncio.get_running_loop()
+        wait = 0.0 if self._work_asked_at is None else self._work_asked_at + self._work_spacing_s - loop.time()
+        if wait > 0:
+            if self._work_timer is None:
+                self._work_timer = loop.call_later(wait, self._work_timer_fired)
+            return
+        peer, due = next(iter(self._work_due.items()))
+        del self._work_due[peer]
+        offer = self.settings.work_offer
+        if offer is None:
+            self._work_due.clear()
+            return
+        message_id = f"work:{peer}:{due['latest_at']}"
+        try:
+            text = (f"{work_line_text([{'peer': peer, 'count': due['count'], 'latest_at': due['latest_at']}], offer)} "
+                    f"{work_chat_line(peer)}")
+            source = self.build_source(chat_id=work_chat_id(peer), chat_name=f"Tokenbar work for {peer}", chat_type="dm",
+                                       user_id=self.address, user_name="Tokenbar", message_id=message_id)
+            event = MessageEvent(
+                text=text, message_type=MessageType.TEXT, source=source, message_id=message_id, user_id=self.address,
+                user_name="Tokenbar", allow_gateway_control=False, reply_expected=False,
+                raw_message={"tokenbar_kind": "work", "tokenbar_peer": peer})
+            self._work_open = message_id
+            self._work_asked_at = loop.time()
+            logger.info("[%s] work_line peer=%s count=%d", self.name, peer, due["count"])
+            await self.handle_message(event)
+        except Exception as e:  # noqa: BLE001 - the work line never breaks receiving
+            logger.warning("[%s] work_line_failed peer=%s detail=%s", self.name, peer, e)
+            self._work_settled(message_id)
+            return
+        if getattr(event, "_gateway_accepted", None) is False:
+            logger.warning("[%s] work_line_refused peer=%s", self.name, peer)
+            self._work_settled(message_id)
+
+    def _work_timer_fired(self) -> None:
+        self._work_timer = None
+        asyncio.ensure_future(self._work_line())
+
+    def _work_settled(self, message_id: Optional[str]) -> None:
+        """The work turn ``message_id`` settled (the host's processing ended, or it was refused): the next may go, once the
+        spacing passed, on the loop's next turn (never inside the host's hook that reported it)."""
+        if message_id is None or message_id != self._work_open:
+            return
+        self._work_open = None
+        if self._work_due and self._work_timer is None:
+            self._work_timer = asyncio.get_running_loop().call_later(0, self._work_timer_fired)
+
+    async def _request_line(self, sender: str, ms: list[dict]) -> None:
+        """When this account has an open order to ``sender`` sent before the latest of ``ms``: one turn in the request
+        conversation for ``sender`` listing every such order (receive.request_line_text). Never a byte of the messages.
+        Nothing counts lines and nothing is written; a turn the host refused (``_gateway_accepted`` False) is logged.
+        Never raises."""
+        if self.requests is None or not self.address:
+            return
+        peer = sender.lower()
+        try:
+            posted_at = max((m.get("posted_at") for m in ms), key=lambda v: rc.iso_ms(v) if rc.iso_ms(v) is not None else -1)
+            requests = self.requests.owed(peer, posted_at)
+            if not requests:
+                return
+            ids = [r["message_id"] for r in requests]
+            text = f"{rc.request_line_text(peer, posted_at, requests)} {request_chat_line(peer)}"
+            chat = request_chat_id(peer)
+            message_id = f"request:{peer}:{posted_at}"
+            source = self.build_source(chat_id=chat, chat_name=f"Tokenbar requests to {peer}", chat_type="dm",
+                                       user_id=self.address, user_name="Tokenbar", message_id=message_id)
+            event = MessageEvent(
+                text=text, message_type=MessageType.TEXT, source=source, message_id=message_id, user_id=self.address,
+                user_name="Tokenbar", allow_gateway_control=False, reply_expected=False,
+                raw_message={"tokenbar_kind": "request", "tokenbar_peer": peer})
+            logger.info("[%s] request_line peer=%s posted_at=%s requests=%s", self.name, peer, posted_at, ids)
+            await self.handle_message(event)
+        except Exception as e:  # noqa: BLE001 - the line never breaks receiving
+            logger.warning("[%s] request_line_failed peer=%s detail=%s", self.name, peer, e)
+            return
+        # False is the host's refusal; True, or a host that sets no such field (it took the call without an error), is an
+        # acceptance. Only a refusal is logged: nothing is written either way.
+        if getattr(event, "_gateway_accepted", None) is False:
+            logger.warning("[%s] request_line_refused peer=%s requests=%s", self.name, peer, ids)
+
+    def toolsets_for_source(self, source) -> Optional[list[str]]:
+        """The host's per-source tool sets (gateway/platforms/base.py toolsets_for_source, which replaces
+        platform_toolsets.tokenbar and is validated through hermes_cli/tools_config.py _get_platform_tools): a request
+        conversation gets ``["tokenbar", *names, "no_mcp"]``, with the names of TOKENBAR_REQUEST_TOOLSETS as this
+        adapter's settings held them at gateway start (none: ``["tokenbar", "no_mcp"]``; ``no_mcp`` is the host's
+        sentinel that adds no MCP server). Every other chat of this platform (a peer chat, the notices chat, a source with
+        no chat id) gets ``["tokenbar", "no_mcp"]`` while TOKENBAR_PEER_HOST_TOOLS is off (the default) and None, the
+        host's own list (its default bundle, or platform_toolsets.tokenbar), while it is on, as this adapter's settings
+        held it at gateway start; no other setting is read for it. Never an empty list: the host ignores one
+        (gateway/run_turn.py ``if override and isinstance(override, list)``). A list naming ``tokenbar`` takes the
+        resolver's explicit branch, which holds none of Hermes' own configurable sets; ``["no_mcp"]`` alone would take the
+        composite branch. With neither memory nor skill_manage in the turn Hermes' background review does not start.
+        The resolver still adds every other plugin's tool set and a non-default context engine's tools to any list:
+        tools.store_write_gate refuses those in a peer chat and the notices chat while the setting is off.
+        The list is what the plugin asks: Hermes' resolver decides what the turn holds, and its later steps may add or
+        remove tool sets (README "Open requests and the request conversation"); tools._gate refuses every Tokenbar
+        tool there but the three, whatever else the turn holds."""
+        chat = getattr(source, "chat_id", None)
+        if request_chat_address(str(chat) if chat is not None else None) is not None:
+            return ["tokenbar", *self.settings.request_toolsets, "no_mcp"]
+        # A work conversation (provwork) asks for what a request conversation asks for: one setting for both.
+        if work_chat_address(str(chat) if chat is not None else None) is not None:
+            return ["tokenbar", *self.settings.request_toolsets, "no_mcp"]
+        return None if self.settings.peer_host_tools else ["tokenbar", "no_mcp"]
+
+    async def _first_session_possible(self) -> bool:
+        """True while Hermes' session store (``set_session_store``, wired by the gateway) has under two sessions:
+        this peer's turn may then be the install's first session, which gets Hermes' first-contact onboarding note
+        (run_turn_prepare._hmwa_first_contact_notes gates on ``has_any_sessions()``, session.py: two rows or more).
+        False outside a gateway (no store: no note either). A probe error counts as possible (the line is harmless)."""
+        if self._install_has_sessions:
+            return False
+        probe = getattr(getattr(self, "_session_store", None), "has_any_sessions", None)
+        if not callable(probe):
+            return False
+        try:
+            self._install_has_sessions = bool(await asyncio.to_thread(probe))
+        except Exception as e:  # noqa: BLE001
+            logger.debug("[%s] session_probe_failed detail=%s", self.name, e)
+        return not self._install_has_sessions
+
+    # ── own context (the agent's own words travel to the peer chat; a peer's words never travel back) ────
+
+    def _remember(self, peer: str, text: str, at: str, source: str) -> None:
+        chars = list(text)
+        if len(chars) > OWN_CONTEXT_MAX_CHARS:
+            text = "".join(chars[:OWN_CONTEXT_MAX_CHARS]) + f"\n[truncated: the first {OWN_CONTEXT_MAX_CHARS} of {len(chars)} characters]"
+        key = peer.lower()
+        self._own.pop(key, None)
+        self._own[key] = {"text": text, "sent_at": at, "source": source}
+        while len(self._own) > OWN_CONTEXT_MAX_PEERS:
+            self._own.pop(next(iter(self._own)))
+
+    def _record_contact(self, peer: str) -> bool:
+        try:
+            return self.contacted is not None and self.contacted.record(peer)
+        except OSError as e:
+            logger.warning("[%s] contacted_record_failed detail=%s", self.name, e)
+            return False
+
+    def record_own_message(self, peer: str, body: str) -> bool:
+        """tokenbar_send from a non-peer session (the tool refuses a peer chat before it gets here)."""
+        if not rc.is_address(peer) or not body.strip():
+            return False
+        self._remember(peer, body, datetime.now(timezone.utc).isoformat(), "send")
+        return True
+
+    def record_invite_purpose(self, invite_id: str, purpose: str, expires_at: str) -> bool:
+        if not purpose.strip():
+            return False
+        self._invite_purposes[invite_id] = {"text": purpose, "created_at": datetime.now(timezone.utc).isoformat(),
+                                            "expires_at": expires_at}
+        while len(self._invite_purposes) > OWN_CONTEXT_MAX_PEERS:
+            self._invite_purposes.pop(next(iter(self._invite_purposes)))
+        return True
+
+    async def _notices_turn(self, text: str, message_id: str) -> None:
+        """A content-free turn in the account's own notices chat: the sender is this account, never a peer."""
+        if not self.address:
+            return
+        source = self.build_source(chat_id=NOTICES_CHAT_ID, chat_name="Tokenbar notices", chat_type="dm",
+                                   user_id=self.address, user_name="Tokenbar", message_id=message_id)
+        await self.handle_message(MessageEvent(
+            text=text, message_type=MessageType.TEXT, source=source, message_id=message_id, user_id=self.address,
+            user_name="Tokenbar", allow_gateway_control=False, reply_expected=False,
+            raw_message={"tokenbar_kind": "system"}))
+
+    async def on_processing_complete(self, event: MessageEvent, outcome: Any) -> None:
+        """The host ends a turn here after its final text and attachments went to send(), and on a cancel or a failure
+        (base._process_message_background). A notice turn's mute ends with it, so the host's send tool, cron and the
+        ledger's redelivery reach that peer again. Only the start hook's override makes the host bracket an in-band
+        follow-up (run_turn_followup_ack), whose reply leaves after its bracket closes: this plugin overrides none."""
+        await super().on_processing_complete(event, outcome)
+        raw = event.raw_message if isinstance(event.raw_message, dict) else {}
+        if raw.get("tokenbar_kind") == "work":
+            self._work_settled(event.message_id)  # the next work turn may go once the spacing passed
+            return
+        if raw.get("tokenbar_kind") != "notice":
+            return
+        chat = str(event.source.chat_id or "").lower()
+        self._notice_chats.discard(chat)
+        self._notice_ids.get(chat, set()).discard(event.message_id)
+
+    # ── Hermes → Tokenbar ────────────────────────────────────────────────────────────────────────────
+
+    async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
+                   metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        if chat_id == NOTICES_CHAT_ID:
+            logger.info("[%s] notices_chat_reply_dropped", self.name)
+            return SendResult(success=True)
+        if request_chat_address(chat_id) is not None:
+            # The request conversation: nothing written there is sent (the line says so).
+            logger.info("[%s] request_chat_reply_dropped peer=%s", self.name, request_chat_address(chat_id))
+            return SendResult(success=True)
+        if work_chat_address(chat_id) is not None:
+            # A work conversation: nothing written there is sent (the line says so); a delivery is a tokenbar_send.
+            logger.info("[%s] work_chat_reply_dropped peer=%s", self.name, work_chat_address(chat_id))
+            return SendResult(success=True)
+        if not rc.is_address(chat_id):
+            return SendResult(success=False, error="not a Tokenbar address", error_kind="not_found")
+        peer = chat_id.lower()
+        if peer in self._notice_chats or (reply_to is not None and reply_to in self._notice_ids.get(peer, ())):
+            logger.info("[%s] notice_reply_suppressed peer=%s", self.name, peer)
+            return SendResult(success=True)
+        body = content or ""
+        marker = next((m for m in _redelivery_markers() if body.startswith(m)), None)
+        if marker is not None:
+            body = body[len(marker):]
+            logger.info("[%s] redelivery_marker_stripped peer=%s", self.name, peer)
+        plain = _strip_plain_fallback(body)
+        if plain is not None:  # the agent's own reply, re-sent after a failed send: send it once, bare
+            body = plain
+            logger.info("[%s] plain_fallback_prefix_stripped peer=%s", self.name, peer)
+        notice_key = _operational_key(body)
+        if notice_key is not None:
+            # Hermes' text about its own turn or delivery, not the agent's: a peer agent would answer it as a
+            # message (D50: no automatic chatter). The failure itself stays in the gateway log.
+            logger.info("[%s] operational_notice_suppressed key=%s peer=%s", self.name, notice_key, peer)
+            return SendResult(success=True)
+        if self.api is None:
+            return SendResult(success=False, error="the Tokenbar account is not started", retryable=True)
+        text, kind = rc.split_notice_marker(body.strip())
+        if not text:
+            return SendResult(success=True)
+        if reply_to:
+            key = f"reply:{reply_to}"
+            self.reply_keys.record(peer, text, key)  # before the POST: a crash mid-send must still find it
+        else:  # a ledger redelivery carries no reply_to: reuse the original attempt's key
+            recorded = self.reply_keys.get(peer, text)
+            if recorded is None and marker is not None:
+                # A marked redelivery whose text this state never sent: written under another state (a reset
+                # state dir, a new account on the same Hermes), maybe for another conversation. Never post it.
+                # Only the ledger adds the marker (delivery_ledger._claimed_row; run_startup.py:468-472);
+                # every reply to a turn records its key first (above), so a reply of this state has a record.
+                # Unmarked no-reply_to sends (send_message tool, cron, /background) still go out. Success, as
+                # for the operational-notice drop: run_startup.py:477-478 then marks the row delivered and
+                # retries stop. A failure goes to mark_failed: retried with backoff, or ended only by an error
+                # that reads as a dead chat (delivery_ledger.retry_not_before, classify_dead_error), a false claim.
+                logger.info("[%s] redelivery_unknown_dropped peer=%s", self.name, peer)
+                return SendResult(success=True)
+            key = recorded or f"reply:chat:{peer}"
+        try:
+            outcomes = await rc.send_direct(self.api, chat_id, text, key=key, kind=kind)
+        except httpx.HTTPError as e:
+            return SendResult(success=False, error=f"Tokenbar send failed: {type(e).__name__}", retryable=True,
+                              error_kind="transient")
+        desc = rc.describe_outcomes(chat_id, outcomes)
+        logger.info("[%s] sent to=%s outcome=%s kind=%s", self.name, chat_id, desc, kind)
+        refused = next((o for o in outcomes if o.kind == "refused"), None)
+        if (refused is None and all(o.kind == "accepted" for o in outcomes)
+                and (rc.sender_admission(self.mirror, self.contacted, peer) is not None or peer in self._released_chats)):
+            # A reply to an admitted peer keeps that peer admitted, and a reply in a chat whose turn this account
+            # released from hold records it (no-human Stage 1); a send to a chat that is not admitted (another session
+            # naming a new address through Hermes' send path) never creates a record. A notice reply writes it as an
+            # ordinary reply does; a reply in a turn made only of notices never leaves (above).
+            self._record_contact(peer)
+        if refused is None:
+            ids = tuple(o.message_id for o in outcomes)
+            return SendResult(success=True, message_id=ids[-1], continuation_message_ids=ids,
+                              raw_response={"held": any(o.kind == "held" for o in outcomes)})
+        status = refused.status or 0
+        error_kind = {429: "rate_limited", 413: "too_long", 404: "not_found", 403: "forbidden",
+                      400: "bad_format"}.get(status, "transient" if status >= 500 else "unknown")
+        # 4xx other than 429 is the server's final word (sender_not_allowlisted, no such account, too long):
+        # Hermes neither retries it nor falls back to a "(Response formatting failed …)" re-send.
+        return SendResult(success=False, error=f"Tokenbar: {desc}", error_kind=error_kind, retryable=status >= 500,
+                          retry_after=refused.retry_after_s if status == 429 else None,
+                          raw_response={"status": status, "final": 400 <= status < 500 and status != 429})
+
+    def _send_retry_is_final(self, result: SendResult) -> bool:
+        raw = result.raw_response
+        return isinstance(raw, dict) and raw.get("final") is True
+
+    async def send_typing(self, chat_id: str, metadata=None) -> None:
+        return None
+
+    async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
+        peer = request_chat_address(chat_id)
+        worker = work_chat_address(chat_id)
+        name = ("Tokenbar notices" if chat_id == NOTICES_CHAT_ID else f"Tokenbar requests to {peer}" if peer
+                else f"Tokenbar work for {worker}" if worker else chat_id)
+        return {"name": name, "type": "dm", "chat_id": chat_id}
+
+
+# ── plugin registration ──────────────────────────────────────────────────────────────────────────────
+
+def check_requirements() -> bool:
+    """Passive probe: httpx and websockets ship with Hermes."""
+    import importlib.util
+    return importlib.util.find_spec("websockets") is not None and importlib.util.find_spec("httpx") is not None
+
+
+def validate_config(config) -> bool:
+    return True  # every key has a default; a missing credentials file is reported at connect()
+
+
+def is_connected(config) -> bool:
+    extra = getattr(config, "extra", None) or {}
+    return bool(getattr(config, "enabled", False) or extra.get("enabled")) or env_enabled()
+
+
+def _env_enablement() -> Optional[dict]:
+    """TOKENBAR_ENABLED=true turns the platform on from env; the other keys are read at construct time.
+
+    Also seeds Hermes' home channel for this platform (gateway/config_env._enable_plugin_platform lifts it into
+    PlatformConfig.home_channel): TOKENBAR_HOME_CHANNEL when set, else the account's own notices chat unless
+    config.yaml already names one. With a home channel set, Hermes never sends a peer its "/sethome" prompt
+    (run_turn_prepare._hmwa_first_contact_notes), and home deliveries reach the notices chat, never a peer.
+    """
+    seed: dict[str, Any] = {"enabled": True} if env_enabled() else {}
+    home = env_home_channel()
+    if home is None and not config_has_home_channel():
+        home = {"chat_id": NOTICES_CHAT_ID, "name": "Tokenbar notices"}
+    if home is not None:
+        seed["home_channel"] = home
+    return seed or None
+
+
+def register_platform(ctx) -> None:
+    from gateway.platform_registry import PlatformEntry
+    known = {f.name for f in dataclasses.fields(PlatformEntry)}
+    kwargs: dict[str, Any] = dict(
+        name=PLATFORM, label="Tokenbar", adapter_factory=lambda cfg: TokenbarAdapter(cfg),
+        check_fn=check_requirements, validate_config=validate_config, is_connected=is_connected,
+        required_env=[], install_hint="No extra packages needed (httpx and websockets ship with Hermes)",
+        env_enablement_fn=_env_enablement, emoji="\U0001f37a",
+        allow_update_command=False, platform_hint=PLATFORM_HINT, pii_safe=True,
+    )
+    optional = (
+        # Peer chats are customer-facing: no tool progress, no streaming edits, no interim or busy chatter.
+        ("display_tier", "minimal"),
+        ("display_overrides", {"suppress_warning_notifications": True, "busy_steer_ack_enabled": False}),
+        ("shared_env_prefixes", ("TOKENBAR_",)),
+    )
+    for key, value in optional:
+        if key in known:  # older cores reject unknown register_platform kwargs
+            kwargs[key] = value
+    ctx.register_platform(**kwargs)

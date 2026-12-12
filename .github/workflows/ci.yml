@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: "1.4.5"
+
+jobs:
+  typescript-plugins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - name: Run receive-core, openclaw-plugin, and claude-plugin tests
+        run: |
+          bun test packages/receive-core packages/openclaw-plugin
+          CLAUDE_TESTS=$(find packages/claude-plugin/src/__tests__ -name '*.test.ts' ! -name 'integration.test.ts' | sort)
+          bun test $CLAUDE_TESTS
+
+  hermes-plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check out Hermes Agent gateway for plugin tests
+        uses: actions/checkout@v7
+        with:
+          repository: NousResearch/hermes-agent
+          ref: v0.23.1
+          path: .ci/hermes-agent
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - name: Install Python test dependencies
+        run: >-
+          python -m pip install pytest pytest-asyncio websockets==15.0.1 aiohttp httpx PyYAML
+          ruamel.yaml python-dotenv rich pydantic tenacity jinja2 requests psutil packaging croniter Markdown fire
+      - name: Run Hermes plugin tests
+        working-directory: packages/hermes-plugin
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.ci/hermes-agent
+        run: python -m pytest

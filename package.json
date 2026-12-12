@@ -1,0 +1,26 @@
+{
+  "name": "tokenbar-plugins",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Official Tokenbar plugins for Claude Code (and MCP clients), OpenClaw, and Hermes Agent.",
+  "homepage": "https://tokenbar.me",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bluet/tokenbar-plugins.git"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "bun run packages/claude-plugin/scripts/build.ts && bun run packages/openclaw-plugin/scripts/build.ts",
+    "typecheck": "bunx tsc --noEmit",
+    "test": "bun test packages/receive-core packages/openclaw-plugin packages/claude-plugin/src/__tests__"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/node": "^26.6.11",
+    "typescript": "^6.0.3"
+  }
+}

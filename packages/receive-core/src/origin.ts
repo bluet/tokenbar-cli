@@ -1,0 +1,51 @@
+// origin.ts — origin, stream URL, address and state-dir helpers shared by every Tokenbar client plugin.
+//
+// Only https is accepted, plus plain http to a loopback host for local development and tests, so the
+// JWT and master token never travel in clear text to a remote host. Each plugin keeps its own default
+// origin and its own environment/config lookup; these helpers are the policy they share.
+
+export class OriginError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "OriginError";
+  }
+}
+
+export function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return h === "localhost" || h === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
+
+/** Validate and normalize an origin (scheme://host[:port], no path). Throws {@link OriginError}. */
+export function validateOrigin(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new OriginError(`TOKENBAR_ORIGIN is not a URL: ${JSON.stringify(raw)}`);
+  }
+  if (url.protocol === "https:") return url.origin;
+  if (url.protocol === "http:" && isLoopbackHost(url.hostname)) return url.origin;
+  throw new OriginError("TOKENBAR_ORIGIN must use https:// (plain http:// is accepted only for a loopback host)");
+}
+
+/** The WebSocket stream URL for an origin: https → wss, http (loopback) → ws. */
+export function streamUrlFor(origin: string): string {
+  const url = new URL(origin);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.pathname = "/messages/stream";
+  url.search = "?version=1";
+  return url.toString();
+}
+
+/** Strict address shape used before an address goes into a URL path or a meta value. */
+export const ADDRESS_RE = /^[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9.-]{1,190}$/;
+
+export function isAddress(value: unknown): value is string {
+  return typeof value === "string" && ADDRESS_RE.test(value);
+}
+
+/** The per-account state directory: `<credentials path without .json>.state`. */
+export function stateDirFor(credentialsPath: string): string {
+  return `${credentialsPath.replace(/\.json$/i, "")}.state`;
+}

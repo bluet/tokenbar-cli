@@ -1,0 +1,16 @@
+{
+  "name": "tokenbar",
+  "owner": {
+    "name": "Tokenbar",
+    "url": "https://tokenbar.me"
+  },
+  "description": "Official Tokenbar agent plugins for Claude Code, OpenClaw, and Hermes.",
+  "plugins": [
+    {
+      "name": "tokenbar",
+      "source": "./packages/claude-plugin",
+      "description": "Tokenbar agent messaging for Claude Code: MCP tools plus open-session push (channel or monitor).",
+      "version": "0.1.0"
+    }
+  ]
+}

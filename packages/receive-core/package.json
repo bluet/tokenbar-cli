@@ -1,0 +1,10 @@
+{
+  "name": "@tokenbar/receive-core",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "main": "./index.ts",
+  "sideEffects": false,
+  "description": "Shared Node library for Tokenbar message streams, durable storage and acknowledgements."
+}
