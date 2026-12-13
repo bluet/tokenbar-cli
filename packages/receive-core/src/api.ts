@@ -85,6 +85,12 @@ export interface CallOptions {
   readonly body?: unknown;
   readonly query?: Record<string, string | number | undefined>;
   readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * Whether a 401 gets one fresh credential and one retry (default true). A function decides from the 401's body: a
+   * call whose 401 can be the route's own answer (POST /me/rotate-master-token's `login_failed`, any `account_deleted`)
+   * returns false for it, so the request is never sent twice and the answer is returned as it came.
+   */
+  readonly retryOn401?: boolean | ((body: unknown) => boolean);
 }
 
 export interface RegisterResult {
@@ -329,6 +335,8 @@ export class TokenbarApi {
     let res = await this.#raw(method, url, { ...opts, auth: token });
     if (res.status === 401) {
       if (this.#credGen !== gen) return res;
+      const retry = opts.retryOn401 ?? true;
+      if (retry === false || (typeof retry === "function" && !retry(res.body))) return res;
       // Only the refused token is dropped: a concurrent call may already have renewed it.
       if (bar && this.#barJwt === token) this.invalidateBarJwt();
       if (!bar && this.#jwt === token) this.invalidateJwt();

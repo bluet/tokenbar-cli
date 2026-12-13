@@ -17,7 +17,7 @@ import { ACCOUNT_DELETE_TOOL_NAME, ADMISSION_POLICY_TOOL_NAMES, APPROVAL_TIGHTEN
 import { startFakeTokenbar, type FakeTokenbar } from "@tokenbar/receive-core/testing/fake-tokenbar.ts";
 import { AccountRuntime } from "../account.ts";
 import { resolveTokenbarAccount } from "../config.ts";
-import { ACCOUNT_CREATE_TOOL_NAME, COMMAND_SCOPES, HELD_TOOL_NAMES, INVITE_TOOL_NAMES, PAUSED_TOOL_NAME, QUARANTINE_TOOL_NAME, SELF_TOOL_NAMES, heldToolFactories, registerTokenbarTools, tokenbarCommand } from "../tools.ts";
+import { ACCOUNT_CREATE_TOOL_NAME, COMMAND_SCOPES, HELD_TOOL_NAMES, HITL_COMMAND_NAMES, INVITE_TOOL_NAMES, PAUSED_TOOL_NAME, QUARANTINE_TOOL_NAME, SELF_TOOL_NAMES, heldToolFactories, registerTokenbarTools, tokenbarCommand } from "../tools.ts";
 import { HELD_LIST_GUIDANCE, heldNoticeText, heldOverflowNoticeText } from "../text.ts";
 import { createFakeHost, type FakeHost } from "./fake-host.ts";
 
@@ -167,7 +167,8 @@ describe("tool gating per mode", () => {
     const commands: any[] = [];
     registerTokenbarTools({ registerTool: (_f: unknown, o: any) => tools.push(o.name), registerCommand: (c: any) => commands.push(c), runtime: { config: { current: () => ({}) } } } as never);
     expect(tools).toEqual([...HELD_TOOL_NAMES, PAUSED_TOOL_NAME, QUARANTINE_TOOL_NAME, ...INVITE_TOOL_NAMES, MESSAGE_STATUS_TOOL_NAME, CONVERSATION_TOOL_NAME, ...SELF_TOOL_NAMES, ...DARTS_TOOL_NAMES, ...TABLE_TOOL_NAMES, ...COUPON_TOOL_NAMES, BEER_TRANSFER_TOOL_NAME, OTK_CREATE_TOOL_NAME, ...DISCOVERY_TOOL_NAMES, ...ADMISSION_POLICY_TOOL_NAMES, ...COMM_PREFS_TOOL_NAMES, ...BAR_PREFS_TOOL_NAMES, ACCOUNT_DELETE_TOOL_NAME, APPROVAL_TIGHTEN_TOOL_NAME, ACCOUNT_CREATE_TOOL_NAME]);
-    expect(commands.map((c) => c.name)).toEqual(["tokenbar"]);
+    // The legacy "/tokenbar" and the person's five noun commands beside it (hitl-commands.test.ts).
+    expect(commands.map((c) => c.name)).toEqual(["tokenbar", ...HITL_COMMAND_NAMES]);
   });
 });
 

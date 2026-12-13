@@ -267,7 +267,10 @@ export function createTokenbarChannel(deps: ChannelDeps = {}): ChannelPlugin<Tok
         const key = ctx.deliveryQueueId ? `send:${ctx.deliveryQueueId}:${ctx.deliveryPartIndex ?? 0}` : `send:${randomUUID()}`;
         // A text that starts with "[notice]" goes out as a notice (text.ts PEER_REPLY_LINE), without the marker.
         const { text, kind } = splitNoticeMarker(ctx.text);
-        const outcomes = await rt.send(to, text, key, { kind });
+        // Inside a peer's conversation (the session its latest turn was routed to) the send answers that turn's message;
+        // a retry of the same queued delivery answers what its first attempt answered (pinned by deliveryQueueId).
+        const replyTo = rt.replyParent(to, ctx.sessionKey, typeof ctx.deliveryQueueId === "string" && ctx.deliveryQueueId !== "" ? ctx.deliveryQueueId : undefined);
+        const outcomes = await rt.sendReply(to, text, key, { kind, ...(replyTo !== undefined ? { replyTo } : {}) });
         const refused = outcomes.find((o) => o.kind === "refused");
         if (refused) throw new Error(`Tokenbar send ${describeOutcomes(to, outcomes)}`);
         const last = outcomes[outcomes.length - 1]!;

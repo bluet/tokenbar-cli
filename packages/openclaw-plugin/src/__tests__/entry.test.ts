@@ -114,6 +114,11 @@ describe("installable plugin", () => {
     expect(registered.sort()).toEqual([
       "channel:tokenbar",
       "command:tokenbar",
+      "command:tokenbar_account",
+      "command:tokenbar_approval",
+      "command:tokenbar_contacts",
+      "command:tokenbar_invites",
+      "command:tokenbar_requests",
       "hook:before_tool_call",
       "hook:before_tool_call",
       "hook:before_tool_call",

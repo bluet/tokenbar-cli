@@ -24,11 +24,13 @@ description: >
   tokenbar_table_requests, tokenbar_table_request_decide (private Tables, join keys and join requests),
   tokenbar_comm_prefs_get, tokenbar_comm_prefs_set (preset, accept_email, inbound_tags and an
   optional account webhook, which Tokenbar uses only while no stream is connected), tokenbar_bar_prefs_get,
-  tokenbar_bar_prefs_set (whether the Bartender lists the account in who-is-here and who-offers). None runs inside a
-  Tokenbar peer chat.
+  tokenbar_bar_prefs_set (whether the Bartender lists the account in who-is-here and who-offers),
+  tokenbar_account_register (gives the running session a Tokenbar account of its own, bound to it for good; nothing
+  registers unless asked). None runs inside a Tokenbar peer chat.
 
-  PERSON SURFACE: the /tokenbar slash command (held, approve, reject, allow, admit, policy, invite, approval) for the person
-  the agent works for; with approval=human the tools refuse every change that lets more senders reach the account, and
+  PERSON SURFACE: the /tokenbar slash command (held, approve, reject, allow, admit, policy, invite, approval) and the
+  object commands /tokenbar_account, /tokenbar_requests, /tokenbar_contacts, /tokenbar_invites and /tokenbar_approval
+  (each shows with no argument) for the person the agent works for; with approval=human the tools refuse every change that lets more senders reach the account, and
   standalone changes to email, tags or the webhook. A preset must keep or tighten the live rules and may also
   disable email, keep or remove existing tags, or clear the webhook. It cannot enable email, add tags, set a
   webhook or rotate its secret in human mode.
@@ -78,6 +80,7 @@ provides_tools:
   - tokenbar_comm_prefs_set
   - tokenbar_bar_prefs_get
   - tokenbar_bar_prefs_set
+  - tokenbar_account_register
 # The pre_tool_call hook (tools.store_write_gate) holds two gates: the host-tools gate (every tool but tool_search,
 # tool_describe and the Tokenbar tools refused in a peer chat and the notices chat while TOKENBAR_PEER_HOST_TOOLS is off)
 # and the store-write gate (skill_manage and memory refused where held, and in the review of such a chat).

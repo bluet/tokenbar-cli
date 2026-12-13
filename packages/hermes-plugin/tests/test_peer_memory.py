@@ -639,7 +639,7 @@ def _plugin_warnings(caplog) -> list:
 def _assert_no_platform_but_the_rest(ctx, name: str) -> None:
     assert ctx.platforms == [], name
     assert [t["name"] for t in ctx.tools] == list(tools_mod.TOOL_NAMES), name
-    assert ctx.commands == ["tokenbar"], name
+    assert ctx.commands == ["tokenbar", *tools_mod.OBJECT_COMMAND_NAMES], name
     assert ctx.hooks == [("pre_tool_call", tools_mod.store_write_gate)], name
 
 

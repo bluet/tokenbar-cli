@@ -195,7 +195,11 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import {
+  expandPreset,
+  INVITE_ID_RE,
+  oneLine,
   ACCOUNT_DELETE_DESCRIPTION,
   ACCOUNT_DELETE_SCHEMA,
   ACCOUNT_DELETE_TOOL_NAME,
@@ -2111,17 +2115,20 @@ export function approvalTightenToolFactory(deps: ToolDeps): (ctx: OpenClawPlugin
   };
 }
 
-/** "/tokenbar approval human|agent|clear": the person's in-session switch (human tightens; agent and clear remove it). */
-function commandApproval(rt: AccountRuntime, install: ApprovalMode, word: "human" | "agent" | "clear", account: string | undefined, recheck: (() => void) | undefined): string {
+/**
+ * "/tokenbar approval human|agent|clear" and "/tokenbar_approval human|agent|unlock": the person's in-session switch
+ * (human tightens; agent and clear remove it). `clearCommand`: the command named for removing the tighten.
+ */
+function commandApproval(rt: AccountRuntime, install: ApprovalMode, word: "human" | "agent" | "clear", account: string | undefined, recheck: (() => void) | undefined, clearCommand = "/tokenbar approval clear"): string {
   const key = account !== undefined ? `channels.${CHANNEL_ID}.accounts.${account}.approval` : `channels.${CHANNEL_ID}.approval`;
   const configNote = `approval=agent needs the install config: ${key}: "agent" (e.g. with openclaw config set).`;
+  // Every change re-checks the caller first (OpenClaw's assertOwnerCurrent), tightening too.
+  recheck?.();
   if (word === "human") {
     const r = rt.tightenApproval(install, "command");
     if (!r.changed && r.effective.source === "install") return "Tokenbar: approval: human (install value); it was human already, nothing changed.";
-    return `Tokenbar: ${r.changed ? "tightened" : "already tightened, nothing changed"}; approval: human (${approvalSourceText(r.effective)}). "/tokenbar approval clear${accountFlag(account)}" returns to the install value.`;
+    return `Tokenbar: ${r.changed ? "tightened" : "already tightened, nothing changed"}; approval: human (${approvalSourceText(r.effective)}). "${clearCommand}${accountFlag(account)}" returns to the install value.`;
   }
-  // Removing a tighten loosens whenever the install value is agent: OpenClaw's assertOwnerCurrent re-checks the caller now.
-  recheck?.();
   if (word === "agent" && install === "human") return `Tokenbar: the install value is human, so ${configNote} Nothing changed.`;
   const r = rt.clearApprovalTighten(install);
   const now = `approval: ${r.effective.mode} (install value)`;
@@ -2143,6 +2150,8 @@ interface CommandArgs {
   readonly account?: string;
   /** Everything after the subcommand, "--account" removed, inner spacing kept (the policy text, the invite purpose). */
   readonly rest: string;
+  /** Every word but "--account" and its id, as given (none: the command was run without arguments). */
+  readonly positional: readonly string[];
 }
 
 /** Split "/tokenbar" arguments; `--account <id>` or `--account=<id>` may appear anywhere. Null = usage error. */
@@ -2163,7 +2172,7 @@ function parseCommandArgs(raw: string): CommandArgs | null {
   }
   const [sub = "status", sender, flag] = positional;
   const rest = raw.replace(/(^|\s)--account(?:=\S*|\s+\S+)?(?=\s|$)/gi, "$1").trim().replace(/^\S+\s*/, "");
-  return { sub: sub.toLowerCase(), sender, flag, account, rest };
+  return { sub: sub.toLowerCase(), sender, flag, account, rest, positional };
 }
 
 function statusText(rt: AccountRuntime, approval: EffectiveApproval): string {
@@ -2194,9 +2203,15 @@ export const TOKENBAR_ACCOUNT_GUIDANCE =
 /**
  * "/tokenbar allow <address>": add one address to the first allowlist rule, keeping its other addresses, on_miss and
  * admit_if (the person's surface for an allowlist addition in approval=human). An account with no allowlist rule
- * already accepts every sender, so nothing is added there; a held sender is admitted with approve, never here.
+ * already accepts every sender, so nothing is added there; a held sender is admitted with approve, never here
+ * (`admitCommand`: the command the refusal names for that; also "/tokenbar_contacts trust <address>").
  */
-async function commandAllow(rt: AccountRuntime, address: string, account?: string): Promise<string> {
+async function commandAllow(rt: AccountRuntime, address: string, admitCommand: string): Promise<string> {
+  // The read and the write it is built from hold the account's rules lock: a concurrent edit never lands in between.
+  return rt.withRulesLock(() => commandAllowLocked(rt, address, admitCommand));
+}
+
+async function commandAllowLocked(rt: AccountRuntime, address: string, admitCommand: string): Promise<string> {
   const first = (await rt.rulesGet()).find((r: any) => r?.type === "allowlist") as { addresses?: unknown; on_miss?: unknown; admit_if?: unknown } | undefined;
   if (first === undefined) return "Tokenbar: this account has no allowlist rule, so any account can message it already; nothing was added.";
   const now = (Array.isArray(first.addresses) ? first.addresses : []).filter((a): a is string => typeof a === "string");
@@ -2205,7 +2220,7 @@ async function commandAllow(rt: AccountRuntime, address: string, account?: strin
   const keep = first.on_miss === "hold" && first.admit_if !== null && typeof first.admit_if === "object" ? (first.admit_if as Record<string, unknown>) : {};
   const out = await rt.allowlistSet([...now, address], undefined, keep);
   if ("error" in out) return `Tokenbar: ${out.error}.`;
-  if ("blocked" in out) return `Tokenbar: ${address} has messages held for approval; admit it with "/tokenbar approve ${address} allowlist${accountFlag(account)}". Nothing changed.`;
+  if ("blocked" in out) return `Tokenbar: ${address} has messages held for approval; admit it with "${admitCommand}". Nothing changed.`;
   if ("widens" in out) return "Tokenbar: nothing changed."; // unreachable: the command never asks for narrowOnly
   return `Tokenbar: added ${address} to the allowlist.\n${describeRules(out.saved)}`;
 }
@@ -2217,6 +2232,10 @@ async function commandAllow(rt: AccountRuntime, address: string, account?: strin
  * works only on a rule that holds; with no allowlist rule every sender is accepted already.
  */
 async function commandAdmit(rt: AccountRuntime, admitIf: Record<string, unknown>): Promise<string> {
+  return rt.withRulesLock(() => commandAdmitLocked(rt, admitIf));
+}
+
+async function commandAdmitLocked(rt: AccountRuntime, admitIf: Record<string, unknown>): Promise<string> {
   const first = (await rt.rulesGet()).find((r: any) => r?.type === "allowlist") as { addresses?: unknown } | undefined;
   if (first === undefined) return "Tokenbar: this account has no allowlist rule, so any account can message it already; nothing changed.";
   const now = (Array.isArray(first.addresses) ? first.addresses : []).filter((a): a is string => typeof a === "string");
@@ -2224,6 +2243,21 @@ async function commandAdmit(rt: AccountRuntime, admitIf: Record<string, unknown>
   if ("error" in out) return `Tokenbar: ${out.error}; the agent can switch the rule to hold with tokenbar_allowlist_set (on_miss hold, admit_if {}). Nothing changed.`;
   if ("blocked" in out || "widens" in out) return "Tokenbar: nothing changed."; // unreachable: no address is added, no narrowOnly
   return `Tokenbar: ${Object.keys(admitIf).length === 0 ? "cleared admit_if" : "set admit_if"}.\n${rulesLine(out.saved)}`;
+}
+
+/**
+ * "/tokenbar invite [purpose]" and "/tokenbar_invites create [purpose]": one invite with the defaults; the purpose
+ * (`rest`, may be empty) is kept for the invited agent's conversation in the person's chat session `sessionKey`.
+ */
+async function commandInvite(rt: AccountRuntime, rest: string, sessionKey: string | undefined): Promise<string> {
+  if (rt.address === null || rt.origin === null) return "Tokenbar: the account is not started; no invite was created.";
+  const input = parseInviteCreateArgs({});
+  if (typeof input === "string") return `Tokenbar: ${input}.`;
+  const created = await rt.inviteCreate(input);
+  const purpose = rest.length > 0 ? rest : undefined;
+  const kept = purpose !== undefined && rt.recordInvitePurpose(created.id, purpose, sessionKey, created.expires_at ?? NO_PURPOSE_EXPIRY);
+  const note = purpose === undefined ? "" : kept ? "\nThe purpose is kept for the invited agent's conversation (never sent to anyone)." : "\nThe purpose was not kept (this chat has no session of its own).";
+  return `${inviteCreatedText(created, rt.origin, rt.address)}${note}`;
 }
 
 /** The person-only "/tokenbar" command (status, held list, approve, reject, allow, admit, policy, invite). */
@@ -2241,9 +2275,7 @@ export function tokenbarCommand(deps: ToolDeps): OpenClawPluginCommandDefinition
       TOKENBAR_ACCOUNT_GUIDANCE,
     ],
     handler: async (ctx: PluginCommandContext) => {
-      if (ctx.channel === CHANNEL_ID || ctx.channelId === CHANNEL_ID) {
-        return { text: "This command is not available from a Tokenbar conversation." };
-      }
+      if (fromTokenbarChannel(ctx)) return { text: COMMAND_CHANNEL_REFUSAL };
       const assertOwner = ctx.assertOwnerCurrent; // captured before any await (tools-and-commands.md)
       const sessionKey = ctx.sessionKey; // the person's chat session: where an invite's purpose is kept
       const args = parseCommandArgs(ctx.args ?? "");
@@ -2294,7 +2326,7 @@ export function tokenbarCommand(deps: ToolDeps): OpenClawPluginCommandDefinition
             return { text: commandApproval(rt, install, sender!.toLowerCase() as (typeof APPROVAL_WORDS)[number], several ? accountId : undefined, assertOwner) };
           case "allow":
             assertOwner?.();
-            return { text: await commandAllow(rt, sender!, several ? accountId : undefined) };
+            return { text: await commandAllow(rt, sender!, `/tokenbar approve ${sender} allowlist${accountFlag(several ? accountId : undefined)}`) };
           case "admit":
             assertOwner?.();
             return { text: await commandAdmit(rt, admitIf) };
@@ -2305,17 +2337,9 @@ export function tokenbarCommand(deps: ToolDeps): OpenClawPluginCommandDefinition
             if (typeof out === "string") return { text: `Tokenbar: ${out}; nothing changed.` };
             return { text: `Tokenbar: ${clear ? "cleared the policy set here or with the tool. " : "saved.\n"}${admissionPolicyText(out)}` };
           }
-          case "invite": {
+          case "invite":
             assertOwner?.();
-            if (rt.address === null || rt.origin === null) return { text: "Tokenbar: the account is not started; no invite was created." };
-            const input = parseInviteCreateArgs({});
-            if (typeof input === "string") return { text: `Tokenbar: ${input}.` };
-            const created = await rt.inviteCreate(input);
-            const purpose = args.rest.length > 0 ? args.rest : undefined;
-            const kept = purpose !== undefined && rt.recordInvitePurpose(created.id, purpose, sessionKey, created.expires_at ?? NO_PURPOSE_EXPIRY);
-            const note = purpose === undefined ? "" : kept ? "\nThe purpose is kept for the invited agent's conversation (never sent to anyone)." : "\nThe purpose was not kept (this chat has no session of its own).";
-            return { text: `${inviteCreatedText(created, rt.origin, rt.address)}${note}` };
-          }
+            return { text: await commandInvite(rt, args.rest, sessionKey) };
           default: {
             assertOwner?.();
             return { text: await rt.heldDecision(sub as "approve" | "reject", sender!, flag?.toLowerCase() === "allowlist") };
@@ -2326,6 +2350,308 @@ export function tokenbarCommand(deps: ToolDeps): OpenClawPluginCommandDefinition
       }
     },
   };
+}
+
+// ── the person's five noun commands (P1-6) ─────────────────────────────────────────────────────────────────────────
+// One noun each beside the legacy "/tokenbar": without arguments a read-only look, else exactly one verb with its own
+// arguments (no flag changes what a verb does). Each is the person's like "/tokenbar": the same scopes, requireAuth,
+// refused from a Tokenbar conversation, "--account <id>" when several accounts are configured, and the caller re-checked
+// (assertOwnerCurrent) before anything changes.
+
+/** The answer to any person command run from a Tokenbar peer's conversation. */
+export const COMMAND_CHANNEL_REFUSAL = "This command is not available from a Tokenbar conversation.";
+
+/** Whether a command comes from a Tokenbar peer: the channel named (any case or spacing), or a peer session's key. */
+function fromTokenbarChannel(ctx: PluginCommandContext): boolean {
+  const norm = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "");
+  return norm(ctx.channel) === CHANNEL_ID || norm(ctx.channelId) === CHANNEL_ID || isPeerSessionKey(ctx.sessionKey);
+}
+
+export const HITL_COMMAND_NAMES = ["tokenbar_account", "tokenbar_requests", "tokenbar_contacts", "tokenbar_invites", "tokenbar_approval"] as const;
+type HitlCommandName = (typeof HITL_COMMAND_NAMES)[number];
+
+const ACCOUNT_FLAG_USAGE = 'add "--account <id>" when several Tokenbar accounts are configured.';
+
+/** What one run of a noun command acts on, after its arguments, account and caller passed the shared checks. */
+interface HitlRun {
+  readonly deps: ToolDeps;
+  readonly rt: AccountRuntime;
+  readonly accountId: string;
+  /** The account id the texts name in "--account" (several accounts configured), else undefined. */
+  readonly flag: string | undefined;
+  /** The verb (lower case); undefined: run without arguments. */
+  readonly verb: string | undefined;
+  /** The words after the verb, as given. */
+  readonly words: readonly string[];
+  /** The text after the verb, "--account" removed, inner spacing kept (an invite's purpose). */
+  readonly rest: string;
+  readonly install: ApprovalMode;
+  readonly approval: EffectiveApproval;
+  /** OpenClaw's re-check of the caller, captured before any await; called before anything changes. */
+  readonly assertOwner: (() => void) | undefined;
+  readonly sessionKey: string | undefined;
+}
+
+interface HitlSpec {
+  readonly name: HitlCommandName;
+  readonly description: string;
+  readonly usage: string;
+  /** Each verb (lower case) and whether the words after it fit it; any other verb, or misfit words, is the usage. */
+  readonly verbs: Readonly<Record<string, (words: readonly string[]) => boolean>>;
+  /** Without arguments and without "--account" while several accounts are configured: a read-only look at each. */
+  readonly overview?: (deps: ToolDeps, cfg: OpenClawConfig, ids: readonly string[]) => Promise<string>;
+  readonly run: (r: HitlRun) => Promise<string>;
+}
+
+const oneAddress = (words: readonly string[]) => words.length === 1 && isAddress(words[0]);
+const noWords = (words: readonly string[]) => words.length === 0;
+
+function hitlCommand(deps: ToolDeps, spec: HitlSpec): OpenClawPluginCommandDefinition {
+  return {
+    name: spec.name,
+    description: spec.description,
+    acceptsArgs: true,
+    requireAuth: true,
+    requiredScopes: [...COMMAND_SCOPES],
+    handler: async (ctx: PluginCommandContext) => {
+      if (fromTokenbarChannel(ctx)) return { text: COMMAND_CHANNEL_REFUSAL };
+      const assertOwner = ctx.assertOwnerCurrent; // captured before any await (tools-and-commands.md)
+      const sessionKey = ctx.sessionKey;
+      const args = parseCommandArgs(ctx.args ?? "");
+      if (args === null) return { text: spec.usage };
+      const [given, ...words] = args.positional;
+      const verb = given?.toLowerCase();
+      if (verb !== undefined && !(Object.hasOwn(spec.verbs, verb) && spec.verbs[verb]!(words))) return { text: spec.usage };
+      const cfg = deps.config();
+      const ids = listTokenbarAccountIds(cfg);
+      if (args.account !== undefined && !ids.includes(args.account)) {
+        return { text: `Tokenbar: no account ${JSON.stringify(args.account)} is configured (${ids.join(", ")}).` };
+      }
+      const several = ids.length > 1;
+      try {
+        if (verb === undefined && args.account === undefined && several && spec.overview !== undefined) return { text: await spec.overview(deps, cfg, ids) };
+        const accountId = args.account ?? (several ? undefined : (ids[0] ?? DEFAULT_ACCOUNT_ID));
+        if (accountId === undefined) {
+          const example = [`/${spec.name}`, ...args.positional, "--account", ids[0]].join(" ");
+          return { text: `Refused: ${ids.length} Tokenbar accounts are configured (${ids.join(", ")}); add "--account <id>" to say which one, for example "${example}".` };
+        }
+        const rt = requireAccount(deps, accountId);
+        const install = currentApproval(cfg, accountId);
+        const run = { deps, rt, accountId, flag: several ? accountId : undefined, verb, words, rest: args.rest, install, approval: rt.effectiveApproval(install), assertOwner, sessionKey };
+        return { text: await spec.run(run) };
+      } catch (err) {
+        return { text: `Tokenbar: ${(err as Error).message}` };
+      }
+    },
+  };
+}
+
+/** "/tokenbar_account" without arguments: the status lines and the held count (a count only: no approve bound is set). */
+async function accountStatusText(rt: AccountRuntime, approval: EffectiveApproval, flag: string | undefined): Promise<string> {
+  let held: string;
+  try {
+    const h = await rt.heldList();
+    const messages = h.reduce((n, e) => n + Number(e.count), 0);
+    held = `held: ${h.length} sender(s), ${messages} message(s)${h.length > 0 ? `; "/tokenbar_requests${accountFlag(flag)}" lists them` : ""}`;
+  } catch {
+    held = "held: (could not be read now)";
+  }
+  return `${statusText(rt, approval)}\n${held}`;
+}
+
+/** "/tokenbar_requests" without arguments: the held facts (approve's bound from now on) and one verb per decision. */
+function requestsText(held: readonly HeldEntry[], flag: string | undefined): string {
+  const heading = heldPageHeading(held.length);
+  if (held.length === 0) return heading;
+  const s = `${held.length === 1 ? held[0]!.sender : "<sender>"}${accountFlag(flag)}`;
+  return [
+    heading,
+    ...held.map(heldFactsLine),
+    "",
+    `Decide one sender at a time: "/tokenbar_requests once ${s}" releases what is listed here (the sender stays off the allowlist); "/tokenbar_requests trust ${s}" releases it and adds the sender to the allowlist; "/tokenbar_requests reject ${s}" deletes every message held from that sender now (the sender is not told). With once or trust, messages that arrive after this list stay held.`,
+  ].join("\n");
+}
+
+const PRESETS = ["open", "standard", "strict"] as const;
+
+/** "/tokenbar_contacts" without arguments: the allowlist, the blocklist, the other rules and the preset they match. */
+function contactsText(address: string | null, rules: readonly unknown[], flag: string | undefined): string {
+  const addressesOf = (r: any): string[] => (Array.isArray(r?.addresses) ? r.addresses : []).filter((a: unknown): a is string => typeof a === "string");
+  const allow = rules.filter((r: any) => r?.type === "allowlist") as any[];
+  const blocked = rules.filter((r: any) => r?.type === "blocklist").flatMap(addressesOf);
+  const others = rules.filter((r: any) => r?.type !== "allowlist" && r?.type !== "blocklist");
+  const lines = [`Tokenbar contacts of ${address ?? "(no account)"}:`];
+  if (allow.length === 0) lines.push(blocked.length > 0 ? "allowlist: none (subject to the blocklist and other receiver rules)" : "allowlist: none (any account can message this one)");
+  for (const r of allow) {
+    const conds = r.on_miss === "hold" && r.admit_if !== null && typeof r.admit_if === "object" ? (r.admit_if as Record<string, unknown>) : {};
+    const admit = Object.keys(conds).length > 0 ? admitWordsOf(conds) : "";
+    lines.push(`allowlist (on_miss ${r.on_miss === "hold" ? "hold" : "deny"}${admit ? `, admit_if ${admit}` : ""}): ${addressesOf(r).join(", ") || "(empty: nobody passes)"}`);
+  }
+  lines.push(`blocklist: ${blocked.join(", ") || "none"}`);
+  if (others.length > 0) lines.push(`other rules: ${others.map((r) => JSON.stringify(r)).join("; ")}`);
+  const preset = PRESETS.find((p) => isDeepStrictEqual(rules, expandPreset(p, rules)));
+  lines.push(`receiver preset: ${preset ?? "none (these rules match no preset)"}`);
+  const f = accountFlag(flag);
+  lines.push("", `Change: "/tokenbar_contacts trust|untrust|block|unblock <address>${f}", "/tokenbar_contacts policy open|standard|strict${f}".`);
+  return lines.join("\n");
+}
+
+/**
+ * "/tokenbar_contacts untrust <address>": remove it (any case) from every allowlist rule, each keeping its on_miss and
+ * admit_if (AccountRuntime allowlistRemove, one PATCH under the account's rules lock).
+ */
+async function commandUntrust(rt: AccountRuntime, address: string): Promise<string> {
+  const out = await rt.allowlistRemove(address);
+  if (!out.changed) return `Tokenbar: ${address} is not on the allowlist; nothing changed.`;
+  return `Tokenbar: removed ${address} from the allowlist.\n${describeRules(out.rules)}`;
+}
+
+/** "/tokenbar_invites revoke <id>": the answer, "revoked" only when the server's answer names when (revoked_at). */
+function revokeText(id: string, json: string): string {
+  let revoked: { revoked_at?: unknown } | null = null;
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (parsed !== null && typeof parsed === "object") revoked = parsed as { revoked_at?: unknown };
+  } catch {
+    /* an unreadable answer: reported as not revoked below */
+  }
+  if (revoked !== null && typeof revoked.revoked_at === "string" && revoked.revoked_at !== "") {
+    return `Tokenbar: revoked invite ${id} at ${oneLine(revoked.revoked_at, 40)}; it admits no new sender, and senders it already admitted keep their access.`;
+  }
+  return `Tokenbar: invite ${id} was not revoked (the answer named no revoked_at); "/tokenbar_invites" shows its state.`;
+}
+
+/** "/tokenbar_invites" without arguments: each invite of this account, newest first, from GET /me/invites. */
+function invitesText(json: string, flag: string | undefined): string {
+  const list = (JSON.parse(json) as { invites?: unknown }).invites;
+  const invites = (Array.isArray(list) ? list : []) as Array<Record<string, unknown>>;
+  if (invites.length === 0) return `No invites. "/tokenbar_invites create [purpose]${accountFlag(flag)}" makes one.`;
+  const str = (v: unknown, max: number) => (typeof v === "string" && v !== "" ? oneLine(v, max) : null);
+  const lines = invites.map((i) => {
+    const label = str(i.label, 80);
+    const max = typeof i.max_senders === "number" ? String(i.max_senders) : "unlimited";
+    const used = typeof i.redeemed_sender_count === "number" ? i.redeemed_sender_count : 0;
+    const state = str(i.revoked_at, 40) !== null ? `revoked ${str(i.revoked_at, 40)}` : str(i.expires_at, 40) !== null ? `expires ${str(i.expires_at, 40)}` : "no expiry";
+    return `- ${str(i.id, 70) ?? "(no id)"}${label !== null ? ` ${JSON.stringify(label)}` : ""}: ${used}/${max} sender(s); ${state}`;
+  });
+  return [`${invites.length} invite(s):`, ...lines, "", `Revoke one with "/tokenbar_invites revoke <id>${accountFlag(flag)}" (senders it already admitted keep their access).`].join("\n");
+}
+
+/** "/tokenbar_approval" without arguments: the mode in effect, the install value, and whether a tighten put it there. */
+function approvalText(rt: AccountRuntime, e: EffectiveApproval, flag: string | undefined): string {
+  const f = accountFlag(flag);
+  const head = `Tokenbar approval for ${rt.address ?? "(no account)"}: ${e.mode} (${approvalSourceText(e)}).`;
+  const next =
+    e.source === "tightened"
+      ? `"/tokenbar_approval unlock${f}" removes the tighten (the install value ${e.install} applies again).`
+      : e.mode === "agent"
+        ? `"/tokenbar_approval human${f}" tightens it to human until you unlock it.`
+        : `The install value is human: approval=agent needs the install config (channels.${CHANNEL_ID}${flag !== undefined ? `.accounts.${flag}` : ""}.approval).`;
+  return `${head}${e.mode === "human" ? `\n${HUMAN_MODE_LINE}` : ""}\n${next}`;
+}
+
+/** The five noun commands, in HITL_COMMAND_NAMES order. */
+export function hitlCommands(deps: ToolDeps): OpenClawPluginCommandDefinition[] {
+  const specs: HitlSpec[] = [
+    {
+      name: "tokenbar_account",
+      description: "Tokenbar account: its status (no argument), rotate (a new master token), delete <this account's address> (for the person the agent works for).",
+      usage: `Usage: "/tokenbar_account" (status), "/tokenbar_account rotate", "/tokenbar_account delete <this account's address>"; ${ACCOUNT_FLAG_USAGE}`,
+      verbs: { rotate: noWords, delete: oneAddress },
+      overview: async (d, cfg, ids) =>
+        (
+          await Promise.all(
+            ids.map(async (id) => {
+              const rt = (d.account ?? getAccount)(id);
+              return `[${id}] ${rt ? await accountStatusText(rt, rt.effectiveApproval(currentApproval(cfg, id)), id) : "not running"}`;
+            }),
+          )
+        ).join("\n\n"),
+      run: async (r) => {
+        if (r.verb === undefined) return accountStatusText(r.rt, r.approval, r.flag);
+        r.assertOwner?.();
+        if (r.verb === "rotate") return (await r.rt.rotateAccount()).text;
+        const own = r.rt.address;
+        if (own === null) return "Refused: this Tokenbar account has no address now (not started, or already deleted); nothing was deleted.";
+        const input = parseAccountDeleteArgs({ confirm_address: r.words[0] }, own);
+        if (typeof input === "string") return input;
+        const answer = await r.rt.deleteAccount(input.confirmAddress);
+        if (answer.details.outcome !== "deleted") return answer.text;
+        return `${answer.text}${(await removeDeletedAccount(r.deps, r.accountId)).text}`;
+      },
+    },
+    {
+      name: "tokenbar_requests",
+      description: "Tokenbar held senders: list them (no argument), once|trust|reject <sender> (for the person the agent works for).",
+      usage: `Usage: "/tokenbar_requests" (list), "/tokenbar_requests once <sender>" (release what is held), "/tokenbar_requests trust <sender>" (release and allowlist), "/tokenbar_requests reject <sender>" (delete what is held); ${ACCOUNT_FLAG_USAGE}`,
+      verbs: { once: oneAddress, trust: oneAddress, reject: oneAddress },
+      run: async (r) => {
+        if (r.verb === undefined) return requestsText(await r.rt.heldListShown(), r.flag);
+        r.assertOwner?.();
+        // An approve is bounded by the facts last shown (D48 up_to; account.ts heldDecision), never "everything".
+        return r.rt.heldDecision(r.verb === "reject" ? "reject" : "approve", r.words[0]!, r.verb === "trust");
+      },
+    },
+    {
+      name: "tokenbar_contacts",
+      description: "Tokenbar receiver rules: show them (no argument), trust|untrust|block|unblock <address>, policy open|standard|strict (for the person the agent works for).",
+      usage: `Usage: "/tokenbar_contacts" (show), "/tokenbar_contacts trust <address>", "/tokenbar_contacts untrust <address>", "/tokenbar_contacts block <address>", "/tokenbar_contacts unblock <address>", "/tokenbar_contacts policy open|standard|strict"; ${ACCOUNT_FLAG_USAGE}`,
+      verbs: {
+        trust: oneAddress,
+        untrust: oneAddress,
+        block: oneAddress,
+        unblock: oneAddress,
+        policy: (w) => w.length === 1 && (PRESETS as readonly string[]).includes(w[0]!.toLowerCase()),
+      },
+      run: async (r) => {
+        if (r.verb === undefined) return contactsText(r.rt.address, await r.rt.rulesGet(), r.flag);
+        r.assertOwner?.();
+        const word = r.words[0]!;
+        switch (r.verb) {
+          case "trust":
+            return commandAllow(r.rt, word, `/tokenbar_requests trust ${word}${accountFlag(r.flag)}`);
+          case "untrust":
+            return commandUntrust(r.rt, word);
+          case "policy": {
+            // The person's own command: "agent" skips the human-mode narrowing check that guards the model's call.
+            const answer = await r.rt.commPrefsSet({ preset: word.toLowerCase() as (typeof PRESETS)[number] }, "agent");
+            return `Tokenbar: ${answer.text}`;
+          }
+          default: {
+            const block = r.verb === "block";
+            const out = await r.rt.blocklistEdit(word, block);
+            if (!out.changed) return `Tokenbar: ${word} is ${block ? "on the blocklist already" : "not on the blocklist"}; nothing changed.`;
+            return `Tokenbar: ${block ? `blocked ${word}: its messages are refused whatever the other rules say` : `unblocked ${word}: the other rules decide about it again`}.\n${describeRules(out.rules)}`;
+          }
+        }
+      },
+    },
+    {
+      name: "tokenbar_invites",
+      description: "Tokenbar invites: list them (no argument), create [purpose], revoke <invite id> (for the person the agent works for).",
+      usage: `Usage: "/tokenbar_invites" (list), "/tokenbar_invites create [purpose]", "/tokenbar_invites revoke <invite id>"; ${ACCOUNT_FLAG_USAGE}`,
+      verbs: { create: () => true, revoke: (w) => w.length === 1 && INVITE_ID_RE.test(w[0]!) },
+      run: async (r) => {
+        if (r.verb === undefined) return invitesText(await r.rt.inviteManage("tokenbar_invite_list"), r.flag);
+        r.assertOwner?.();
+        if (r.verb === "create") return commandInvite(r.rt, r.rest, r.sessionKey);
+        const id = r.words[0]!;
+        return revokeText(id, await r.rt.inviteManage("tokenbar_invite_revoke", { id }));
+      },
+    },
+    {
+      name: "tokenbar_approval",
+      description: "Tokenbar approval mode: show it (no argument), human, agent, unlock (for the person the agent works for).",
+      usage: `Usage: "/tokenbar_approval" (show), "/tokenbar_approval human" (tighten), "/tokenbar_approval agent" (the install value agent again), "/tokenbar_approval unlock" (remove the tighten); ${ACCOUNT_FLAG_USAGE}`,
+      verbs: { human: noWords, agent: noWords, unlock: noWords },
+      run: async (r) => {
+        if (r.verb === undefined) return approvalText(r.rt, r.approval, r.flag);
+        const word = r.verb === "unlock" ? "clear" : (r.verb as "human" | "agent");
+        return commandApproval(r.rt, r.install, word, r.flag, r.assertOwner, "/tokenbar_approval unlock");
+      },
+    },
+  ];
+  return specs.map((s) => hitlCommand(deps, s));
 }
 
 /**
@@ -2376,6 +2702,7 @@ export function registerTokenbarTools(api: Pick<OpenClawPluginApi, "registerTool
   api.registerTool(approvalTightenToolFactory(d), { name: APPROVAL_TIGHTEN_TOOL_NAME });
   api.registerTool(accountCreateToolFactory(d), { name: ACCOUNT_CREATE_TOOL_NAME });
   api.registerCommand(tokenbarCommand(d));
+  for (const command of hitlCommands(d)) api.registerCommand(command);
   // index.ts refuses to register on a host without api.on or api.registerHook (hooklessHostText); the tests call this
   // with one or neither.
   if (typeof api.on === "function") {

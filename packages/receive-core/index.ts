@@ -17,7 +17,7 @@ export type { FrameSink, Logger, ReceiveCoreOptions, ReceiveEvent, ReceiveLoopOp
 export { DEFAULT_BURST_MAX_BYTES, DEFAULT_BURST_MAX_MESSAGES, DEFAULT_BURST_MAX_WAIT_MS } from "./src/burst.ts";
 export { dialStream } from "./src/wsclient.ts";
 export type { DialError, StreamSocket } from "./src/wsclient.ts";
-export { QUARANTINE_READ_TOOL, UNTRUSTED_PREAMBLE, attr, hookLabelLine, neutralize, oneLine, quarantinedText, threadWrap, wrapUntrusted } from "./src/untrusted.ts";
+export { QUARANTINE_READ_TOOL, UNTRUSTED_PREAMBLE, attr, hookLabelLine, neutralize, oneLine, quarantinedText, stripInvisible, threadWrap, wrapUntrusted } from "./src/untrusted.ts";
 export type { WrapInput } from "./src/untrusted.ts";
 // Conversation threads (communication-layer §9, migration 047): thread_id, subject and reply_to, received and sent.
 export {
@@ -460,3 +460,6 @@ export {
   parseAccountDeleteArgs,
 } from "./src/account-delete.ts";
 export type { AccountDeleteAnswer } from "./src/account-delete.ts";
+// Master token rotation (identity-and-sso §11): the shared call, its texts, and saving the credentials file atomically.
+export { MASTER_TOKEN_RE, accountRotate, accountRotatedTail, rotatedNotSavedText, writeRotatedCredentials } from "./src/account-rotate.ts";
+export type { AccountRotateOutcome, AccountRotateRefusal } from "./src/account-rotate.ts";

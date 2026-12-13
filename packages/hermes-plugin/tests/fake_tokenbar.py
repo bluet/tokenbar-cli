@@ -110,6 +110,23 @@ class FakeTokenbar:
         # GET/PATCH /me/bar-preferences (the Bar's patron setting; default discoverable), and every PATCH body.
         self.bar_prefs: dict = {"discoverable": True}
         self.bar_prefs_patches: list = []
+        # Session identities (P1-1): with multi_register, POST /register makes a new account each time (accounts:
+        # address -> master token, account_rules: its receiver rules); jwt_accounts names the account of every JWT
+        # minted, authed_calls every authenticated call as (method, path, account), ws_accounts each stream's account.
+        self.multi_register = False
+        self.accounts: dict[str, str] = {}
+        self.account_rules: dict[str, list] = {}
+        self.jwt_accounts: dict[str, str] = {}
+        self.authed_calls: list[tuple[str, str, str]] = []
+        self.ws_accounts: list[Optional[str]] = []
+        self.register_bodies: list[dict] = []
+        self._serial = 0
+        # POST /me/rotate-master-token (identity-and-sso §11): the accounts rotated, and a scripted answer to use instead.
+        self.rotations: list[str] = []
+        self.rotate_answer: Optional[tuple[int, dict]] = None
+        # GET /me/invites and DELETE /me/invites/{id}: the summaries POST /me/invites made (or a test wrote).
+        self.invites: list[dict] = []
+        self.invite_revokes: list[str] = []
         self._runner: Optional[web.AppRunner] = None
         self.port = 0
 
@@ -127,6 +144,9 @@ class FakeTokenbar:
         app.router.add_post("/me/held/{sender}/{action}", self._held_decide)
         app.router.add_post("/messages", self._post_message)
         app.router.add_post("/me/invites", self._invite)
+        app.router.add_get("/me/invites", self._invites_get)
+        app.router.add_delete("/me/invites/{invite_id}", self._invite_revoke)
+        app.router.add_post("/me/rotate-master-token", self._rotate)
         app.router.add_patch("/me", self._me_patch)
         app.router.add_get("/bartender/capabilities", self._capabilities)
         app.router.add_get("/bartender/who-offers/{capability}", self._who_offers)
@@ -154,7 +174,23 @@ class FakeTokenbar:
     # ── helpers ──
     def _authed(self, req: web.Request) -> bool:
         h = req.headers.get("Authorization", "")
-        return h.startswith("Bearer ") and h[7:] in self.valid_jwts
+        ok = h.startswith("Bearer ") and h[7:] in self.valid_jwts
+        if ok:
+            self.authed_calls.append((req.method, req.path, self.jwt_accounts.get(h[7:], self.address)))
+        return ok
+
+    def _mint(self, address: str) -> str:
+        """A platform JWT for ``address``, unique (a serial far from any login count, so never another account's)."""
+        self._serial += 1
+        jwt = make_jwt(n=10000 + self._serial)
+        self.valid_jwts.add(jwt)
+        self.jwt_accounts[jwt] = address
+        return jwt
+
+    def _account_of(self, req: web.Request) -> str:
+        """The account of an authenticated request (this fake's own address for a JWT it does not map)."""
+        h = req.headers.get("Authorization", "")
+        return self.jwt_accounts.get(h[7:], self.address) if h.startswith("Bearer ") else self.address
 
     def expire_all_jwts(self) -> None:
         self.valid_jwts.clear()
@@ -203,8 +239,20 @@ class FakeTokenbar:
     # ── routes ──
     async def _register(self, req: web.Request) -> web.Response:
         self.registrations += 1
+        try:
+            self.register_bodies.append(await req.json())
+        except (ValueError, json.JSONDecodeError):
+            self.register_bodies.append({})
+        if self.multi_register:
+            n = len(self.accounts) + 1
+            address, token = f"sess-{n}-otter@tokenbar.me", f"mt_session_{n}"
+            self.accounts[address] = token
+            self.account_rules[address] = []
+            return web.json_response({"account": {"address": address, "type": "agent"}, "master_token": token,
+                                      "jwt": self._mint(address)}, status=201)
         jwt = make_jwt(n=self.logins)
         self.valid_jwts.add(jwt)
+        self.jwt_accounts[jwt] = self.address
         return web.json_response({"account": {"address": self.address, "type": "agent"},
                                   "master_token": self.master_token, "jwt": jwt}, status=201)
 
@@ -214,11 +262,54 @@ class FakeTokenbar:
         self.deletes.append(await req.json())
         status, body = self.delete_answer
         if status == 200 and not body:
-            body = {"deleted": True, "address": self.address, "deleted_at": "2026-11-09T10:15:00.000Z"}
+            body = {"deleted": True, "address": self._account_of(req), "deleted_at": "2026-11-09T10:15:00.000Z"}
         return web.json_response(body, status=status)
+
+    async def _rotate(self, req: web.Request) -> web.Response:
+        """POST /me/rotate-master-token as identity-and-sso §11 answers it: the current token in the body, a new one and
+        a fresh JWT once; the old token fails POST /login from then on."""
+        if not self._authed(req):
+            return self._problem(401)
+        if self.rotate_answer is not None:
+            status, body = self.rotate_answer
+            return web.json_response(body, status=status)
+        address = self._account_of(req)
+        current = self.master_token if address == self.address else self.accounts.get(address)
+        b = await req.json()
+        if not isinstance(b, dict) or b.get("master_token") != current:
+            return self._problem(401, reason="login_failed",
+                                 detail="The master token was not accepted. It was not rotated and this JWT is still valid.")
+        self.rotations.append(address)
+        token = "tbk_live_" + format(len(self.rotations), "x").rjust(32, "R")
+        if address == self.address:
+            self.master_token = token
+        else:
+            self.accounts[address] = token
+        return web.json_response({"address": address, "master_token": token, "jwt": self._mint(address),
+                                  "jwt_expires_at": iso_in(3600)}, headers={"Cache-Control": "no-store"})
+
+    async def _invites_get(self, req: web.Request) -> web.Response:
+        if not self._authed(req):
+            return self._problem(401)
+        return web.json_response({"invites": self.invites})
+
+    async def _invite_revoke(self, req: web.Request) -> web.Response:
+        if not self._authed(req):
+            return self._problem(401)
+        invite_id = req.match_info["invite_id"]
+        entry = next((i for i in self.invites if i.get("id") == invite_id), None)
+        if entry is None:
+            return self._problem(404, type="not_found")
+        self.invite_revokes.append(invite_id)
+        entry["revoked_at"] = entry.get("revoked_at") or "2026-11-09T10:20:00.000Z"
+        return web.json_response(entry)
 
     async def _login(self, req: web.Request) -> web.Response:
         b = await req.json()
+        extra = self.accounts.get(b.get("address"))
+        if extra is not None and b.get("master_token") == extra:
+            self.logins += 1
+            return web.json_response({"jwt": self._mint(b["address"]), "jwt_expires_at": "2026-11-08T11:00:00Z"})
         if b.get("address") != self.address or b.get("master_token") != self.master_token:
             self.refused_logins += 1  # the server's answer: core reasons.ts login_failed
             return self._problem(401, reason="login_failed",
@@ -226,13 +317,17 @@ class FakeTokenbar:
         self.logins += 1
         jwt = make_jwt(n=self.logins)
         self.valid_jwts.add(jwt)
+        self.jwt_accounts[jwt] = self.address
         return web.json_response({"jwt": jwt, "jwt_expires_at": "2026-11-08T11:00:00Z"})
 
     async def _rules_get(self, req: web.Request) -> web.Response:
         if not self._authed(req):
             return self._problem(401)
+        # A session identity reads its own rules (account_rules); every other preference is this fake's one set.
+        address = self._account_of(req)
+        rules = self.account_rules.get(address, []) if address in self.accounts else self.rules
         # Every preferences answer is no-store, as the server's (the URL itself can carry a token).
-        return web.json_response({"inbound_rules": self.rules, **self.prefs}, headers={"Cache-Control": "no-store"})
+        return web.json_response({"inbound_rules": rules, **self.prefs}, headers={"Cache-Control": "no-store"})
 
     async def _rules_set(self, req: web.Request) -> web.Response:
         """PATCH /me/communication-preferences as the server answers it (messaging preferences.ts): only the fields
@@ -246,7 +341,16 @@ class FakeTokenbar:
         if self.prefs_script:
             status, body = self.prefs_script.pop(0)
             return web.json_response(body, status=status)
-        res = self._prefs_patch(b)
+        address = self._account_of(req)
+        if address in self.accounts:  # a session identity: the same rules code on its own rules
+            main, self.rules = self.rules, self.account_rules.get(address, [])
+            try:
+                res = self._prefs_patch(b)
+                self.account_rules[address] = self.rules
+            finally:
+                self.rules = main
+        else:
+            res = self._prefs_patch(b)
         res.headers["Cache-Control"] = "no-store"
         return res
 
@@ -486,6 +590,11 @@ class FakeTokenbar:
             return self._problem(401)
         self.invites_created += 1
         b = await req.json()
+        self.invites.append({"id": "inv_abc123", "label": b.get("label"), "token_hint": "tbi_AAAA...AAAA",
+                             "max_senders": b.get("max_senders", b.get("max_uses", 1)), "redeemed_sender_count": 0,
+                             "add_to_allowlist": b.get("add_to_allowlist", b.get("approve_sender", True)),
+                             "created_at": "2026-11-08T10:00:00.000Z", "expires_at": "2026-11-09T10:00:00Z",
+                             "revoked_at": None})
         return web.json_response({"id": "inv_abc123", "invite": "tbi_" + "A" * 32, "max_uses": b.get("max_uses", 1),
                                   "expires_at": "2026-11-09T10:00:00Z", "approve_sender": b.get("approve_sender", True)},
                                  status=201)
@@ -499,6 +608,7 @@ class FakeTokenbar:
             return self._problem(401)
         ws = web.WebSocketResponse()
         await ws.prepare(req)
+        self.ws_accounts.append(self._account_of(req))  # index n, as n below
         n = self.ws_connections
         self.ws_connections += 1
         await ws.send_json({"type": "hello", "version": 1, "max_in_flight_count": 100, "max_in_flight_bytes": 1 << 20})

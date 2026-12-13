@@ -47,6 +47,11 @@ export interface SendOptions {
   readonly kind?: "message" | "notice";
   /** The thread members of the send (receive-core parseSendThreadArgs output): only the ones given are sent. */
   readonly thread?: ThreadFields;
+  /**
+   * false: the later pieces of a split text never carry the thread_id the first one's answer names (a resend that must
+   * repeat bodies first sent without one, so the server replays them). Default: they continue that thread.
+   */
+  readonly continueThread?: boolean;
 }
 
 /** A reply or message-tool text that starts with this goes out as a notice, without the marker. */
@@ -205,7 +210,7 @@ export async function sendDirect(api: TokenbarApi, to: string, text: string, opt
     const r = await sendOne(api, to, parts[i]!, i, { ...opts, ...(thread !== undefined ? { thread } : {}) });
     out.push(r);
     if (r.kind === "refused") break;
-    if (i === 0 && r.kind === "accepted" && r.thread_id !== undefined) thread = { thread_id: r.thread_id };
+    if (i === 0 && opts.continueThread !== false && r.kind === "accepted" && r.thread_id !== undefined) thread = { thread_id: r.thread_id };
   }
   return out;
 }

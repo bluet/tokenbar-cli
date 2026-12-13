@@ -1,0 +1,517 @@
+"""Per-session Tokenbar identities (P1-1): explicit, durable, isolated.
+
+A Hermes session (a Telegram DM or forum topic, a Discord thread, a CLI session that survives --resume) has no Tokenbar
+account of its own until it asks for one (tokenbar_account_register or "/tokenbar_account register [name]"); nothing here
+registers on its own. Once it has one, ``session_bindings.json`` beside the default credentials file binds the session's
+key to that account for good: the same session resumes the same identity weeks later or after a gateway restart, and every
+Tokenbar tool and command it runs acts as that identity (tools._settings). Each identity keeps its own
+``sessions/<id>/credentials.json`` (0600) and ``credentials.state/`` (0700), so no inbox, mirror, approval record, policy,
+contacted or request record is shared. A session without a binding keeps the default account. Only the agent's own
+sessions have a key: a Tokenbar chat, or one whose place cannot be read, never binds.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import fcntl
+import hashlib
+import json
+import logging
+import os
+import re
+import secrets
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator, Optional
+
+import httpx
+
+from . import receive as rc
+from .settings import PLATFORM, Settings
+
+logger = logging.getLogger("hermes_plugins.tokenbar")
+
+BINDINGS_FILE = "session_bindings.json"
+BINDINGS_VERSION = 1
+LOCK_FILE = "session_bindings.lock"
+SESSIONS_DIR = "sessions"
+CREDENTIALS_FILE = "credentials.json"
+SAFE_ACCOUNT_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")  # fullmatch: one path segment, never "." or ".."
+SESSION_KEY_MAX = 512
+MAX_SESSION_BINDINGS = 64  # new registrations past this many bindings are refused
+ACCOUNT_NAME_MAX = 200  # POST /register caps `name` at 200 characters, trimmed (identity-and-sso, 2026-11-17)
+REGISTER_DESCRIPTION = "Hermes agent session (Tokenbar platform plugin)"
+# The inbox reason of a message a session identity's receiver kept (adapter.SessionReceiver; tools.tokenbar_inbox).
+SESSION_KEPT_REASON = "session_identity"
+# C0 controls, DEL, C1 controls, LINE SEPARATOR and PARAGRAPH SEPARATOR (named, so the source stays ASCII).
+_CONTROL_RE = re.compile("[\x00-\x1f\x7f-\x9f\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}]")
+
+NOT_OWN_TEXT = ("Refused: a Tokenbar identity is bound only from the agent's own session, never from a Tokenbar chat; "
+                "nothing was registered.")
+NO_KEY_TEXT = ("Refused: this session has no key a Tokenbar identity can be bound to (no HERMES_SESSION_KEY, chat id or "
+               "session id); nothing was registered.")
+BUSY_TEXT = "Refused: another Tokenbar registration is changing the session bindings right now; try again in a moment."
+
+
+class SessionIdentityError(rc.CredentialsError):
+    """A session identity cannot be used or made; the text says why and never holds a secret or a session key."""
+
+
+# ── where am I ───────────────────────────────────────────────────────────────────────────────────────
+
+def _valid_part(value: str) -> bool:
+    return bool(value) and len(value) <= SESSION_KEY_MAX and "\x00" not in value and not _CONTROL_RE.search(value)
+
+
+def read_session_key(settings: Optional[Settings] = None, *, registering: bool = False) -> str:
+    """The running session's durable key, typed so no two sources can collide, or "" when it has none that may bind.
+
+    In this order: HERMES_SESSION_KEY as ``key:<key>``; ``["chat",<platform>,<chat id>,<thread id>]`` (compact JSON)
+    for a session of another platform than tokenbar; HERMES_SESSION_ID (a CLI session that survives --resume) as
+    ``sid:<id>``; else "". Never a key outside the agent's own session (tools.session_place() "own").
+
+    "No key at all" is "". A key that cannot be read (the host's reader raised) or is invalid (longer than
+    SESSION_KEY_MAX, holding NUL or another control character) raises SessionIdentityError where a binding could apply
+    (the bindings file of ``settings`` exists) or while ``registering``: it never falls back to the default account
+    silently. Elsewhere (no bindings, nothing to fall back from) it is "" as before."""
+    from .tools import session_place  # tools imports this module
+    if session_place() != "own":
+        return ""
+    strict = registering or (settings is not None and _bindings_present(settings))
+
+    def bad(why: str) -> str:
+        if strict:
+            raise SessionIdentityError(f"Refused: this session's key {why}; no Tokenbar account is chosen for it "
+                                       "(nothing falls back to the default account).")
+        return ""
+    try:
+        from gateway.session_context import get_session_env
+
+        def env_raw(name: str) -> str:
+            return str(get_session_env(name, "") or "")
+
+        raw_key, raw_platform, raw_chat = env_raw("HERMES_SESSION_KEY"), env_raw("HERMES_SESSION_PLATFORM"), env_raw("HERMES_SESSION_CHAT_ID")
+        raw_thread, raw_sid = env_raw("HERMES_SESSION_THREAD_ID"), env_raw("HERMES_SESSION_ID")
+    except Exception as e:  # noqa: BLE001 - an unreadable key never picks an account
+        return bad(f"cannot be read ({type(e).__name__})")
+    # Validate raw values BEFORE stripping so control chars like "alice\n" or "\t" never silently resolve to another key or fall through.
+    for raw in (raw_key, raw_platform, raw_chat, raw_thread, raw_sid):
+        if raw and any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+            return bad("is not valid (contains a control character)")
+    key, platform, chat = raw_key.strip(), raw_platform.strip().lower(), raw_chat.strip()
+    thread, sid = raw_thread.strip(), raw_sid.strip()
+    if key:
+        return f"key:{key}" if _valid_part(key) else bad("is not valid (too long or a control character)")
+    if platform and chat and platform != PLATFORM:
+        if not all(_valid_part(v) for v in (platform, chat)) or (thread and not _valid_part(thread)):
+            return bad("is not valid (too long or a control character)")
+        return json.dumps(["chat", platform, chat, thread], separators=(",", ":"))
+    if sid:
+        return f"sid:{sid}" if _valid_part(sid) else bad("is not valid (too long or a control character)")
+    return ""
+
+
+# ── the binding registry ─────────────────────────────────────────────────────────────────────────────
+
+def base_dir(settings: Settings) -> Path:
+    return settings.credentials_path.parent
+
+
+def bindings_path(settings: Settings) -> Path:
+    return base_dir(settings) / BINDINGS_FILE
+
+
+def sessions_root(settings: Settings) -> Path:
+    return base_dir(settings) / SESSIONS_DIR
+
+
+def _bindings_present(settings: Settings) -> bool:
+    try:
+        return os.path.lexists(bindings_path(settings))  # a dangling symlink counts: it is refused, never ignored
+    except (OSError, ValueError):
+        return True
+
+
+def _no_follow() -> int:
+    return getattr(os, "O_NOFOLLOW", 0)
+
+
+def check_sessions_root(settings: Settings) -> Path:
+    """``<base>/sessions`` as a real directory (never a symlink) at its canonical place; SessionIdentityError else."""
+    root = sessions_root(settings)
+    try:
+        if root.is_symlink():
+            raise SessionIdentityError(f"{root} is a symlink; session identities are not used through it")
+        canonical = base_dir(settings).resolve() / SESSIONS_DIR
+        if os.path.lexists(root) and root.resolve() != canonical:
+            raise SessionIdentityError(f"{root} does not resolve to {canonical}; session identities are not used")
+    except (OSError, ValueError, RuntimeError) as e:
+        raise SessionIdentityError(f"{root} cannot be checked ({type(e).__name__})") from e
+    return canonical
+
+
+def load_bindings(settings: Settings) -> dict:
+    """Every binding in session_bindings.json ({} when the file does not exist). Raises SessionIdentityError when it
+    is a symlink (a dangling one too), cannot be read or is not version 1's shape: never read as empty, which would hand
+    a bound session another account."""
+    path = bindings_path(settings)
+    try:
+        if path.is_symlink():
+            raise SessionIdentityError(f"the session bindings file {path} is a symlink; it is not used")
+        fd = os.open(path, os.O_RDONLY | _no_follow())
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        raise SessionIdentityError(f"the session bindings file {path} cannot be read ({type(e).__name__})") from e
+    try:
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
+            raw = f.read()
+    except (OSError, ValueError) as e:
+        raise SessionIdentityError(f"the session bindings file {path} cannot be read ({type(e).__name__})") from e
+    try:
+        data = json.loads(raw)
+    except ValueError as e:
+        raise SessionIdentityError(f"the session bindings file {path} is not valid JSON; it is kept as it is") from e
+    if not (isinstance(data, dict) and data.get("version") == BINDINGS_VERSION and isinstance(data.get("bindings"), dict)):
+        raise SessionIdentityError(f"the session bindings file {path} is not version {BINDINGS_VERSION} of its format")
+    return data["bindings"]
+
+
+def checked_binding(settings: Settings, rec: object) -> dict:
+    """``rec`` with its ``credentials_path`` made canonical, when it names exactly
+    ``<canonical base>/sessions/<account_id>/credentials.json`` for a safe account id, with no symlink on the way (not
+    sessions/, not the account's directory, not the file) and no NUL in any field; else SessionIdentityError (a
+    traversal, a symlink, a malformed entry). Never raises anything else, so one corrupt entry cannot stop the others."""
+    if not isinstance(rec, dict):
+        raise SessionIdentityError("a session binding is malformed")
+    account_id, cred = rec.get("account_id"), rec.get("credentials_path")
+    if not (isinstance(account_id, str) and SAFE_ACCOUNT_ID_RE.fullmatch(account_id)) or not isinstance(cred, str):
+        raise SessionIdentityError("a session binding names no safe account id or credentials file")
+    if any(isinstance(v, str) and "\x00" in v for v in rec.values()):
+        raise SessionIdentityError(f"the session binding of {account_id} holds a NUL character; it is not used")
+    try:
+        root = check_sessions_root(settings)
+        expected = root / account_id / CREDENTIALS_FILE
+        if (not Path(cred).is_absolute() or Path(cred) != expected or (root / account_id).is_symlink()
+                or expected.is_symlink() or expected.resolve() != expected):
+            raise SessionIdentityError(f"the session binding of {account_id} points outside {root}; it is not used")
+    except SessionIdentityError:
+        raise
+    except (OSError, ValueError, RuntimeError) as e:
+        raise SessionIdentityError(f"the session binding of {account_id} cannot be resolved ({type(e).__name__})") from e
+    return {**rec, "credentials_path": str(expected)}
+
+
+def check_binding_matches(rec: dict, creds: rc.Credentials) -> None:
+    """The credentials file a binding names holds that binding's account: the same address (case-insensitive) on the
+    same canonical origin. SessionIdentityError else, before anything authenticates with it."""
+    want_addr, want_origin = rec.get("address"), rec.get("origin")
+    try:
+        same_origin = (isinstance(want_origin, str)
+                       and rc.validate_origin(want_origin) == rc.validate_origin(creds.origin))
+    except rc.OriginError:
+        same_origin = False
+    if not (isinstance(want_addr, str) and want_addr.lower() == creds.address.lower() and same_origin):
+        raise SessionIdentityError(
+            f"the credentials file of the session binding {rc.one_line(str(rec.get('account_id')))} holds another "
+            "account or origin than the binding names; it is not used")
+
+
+def _write_bindings(settings: Settings, bindings: dict) -> None:
+    """session_bindings.json, atomically (temp 0600, fsync, os.replace), the directory 0700 when created. A symlink in
+    its place is refused (os.replace would swap the link, never write through it, but it must not be there at all)."""
+    path = bindings_path(settings)
+    if path.is_symlink():
+        raise SessionIdentityError(f"the session bindings file {path} is a symlink; nothing was written")
+    data = {"version": BINDINGS_VERSION, "bindings": bindings}
+    rc.write_private_atomic(path, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode())
+
+
+@contextmanager
+def _bindings_lock(settings: Settings) -> Iterator[None]:
+    """An exclusive lock on the bindings for one read-modify-write, across processes (flock). Never waits: a lock held
+    elsewhere raises SessionIdentityError(BUSY_TEXT), so an event loop never blocks on another registration. The lock
+    file is never opened through a symlink (O_NOFOLLOW)."""
+    base = base_dir(settings)
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        fd = os.open(base / LOCK_FILE, os.O_RDWR | os.O_CREAT | _no_follow(), 0o600)
+    except OSError as e:
+        raise SessionIdentityError(f"the session bindings lock cannot be opened ({type(e).__name__})") from e
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            raise SessionIdentityError(BUSY_TEXT) from e
+        yield
+    finally:
+        os.close(fd)  # closing the descriptor releases the lock
+
+
+def current_binding(settings: Settings, key: Optional[str] = None) -> Optional[dict]:
+    """The checked binding of ``key`` (default: this session's), or None when it has none. Raises SessionIdentityError
+    for a key that cannot be read, a binding that fails checked_binding (a null entry too) or a registry that cannot be
+    read."""
+    key = read_session_key(settings) if key is None else key
+    if not key:
+        return None
+    bindings = load_bindings(settings)
+    if key not in bindings:
+        return None
+    return checked_binding(settings, bindings[key])
+
+
+def resolve_session_credentials(settings: Settings) -> tuple[Path, Optional[dict]]:
+    """(credentials file, binding) for the running session: its bound identity's file and binding, else the default
+    ``settings.credentials_path`` and None (an unbound session, a Tokenbar chat, a process with no session). A binding
+    whose credentials file is gone, or holds another account or origin than the binding names, raises
+    SessionIdentityError instead of falling back: a bound session never acts as another account; "/tokenbar_account
+    register" binds it anew."""
+    rec = current_binding(settings)
+    if rec is None:
+        return settings.credentials_path, None
+    path = Path(rec["credentials_path"])
+    if not path.exists():
+        raise SessionIdentityError(
+            f"this session is bound to {rc.one_line(str(rec.get('address') or rec['account_id']))}, whose credentials file "
+            f"{path} is missing; nothing falls back to another account. \"/tokenbar_account register [name]\" binds a "
+            "new account to this session.")
+    creds = rc.load_credentials(path)
+    if creds is None:
+        raise SessionIdentityError(f"the credentials file {path} of this session's binding cannot be read")
+    check_binding_matches(rec, creds)
+    return path, rec
+
+
+def session_settings(settings: Settings) -> Settings:
+    """``settings`` with the running session's bound credentials file, unchanged for an unbound session."""
+    path, rec = resolve_session_credentials(settings)
+    return settings if rec is None else dataclasses.replace(settings, credentials_path=path)
+
+
+def _checked_entries(settings: Settings) -> Iterator[dict]:
+    """Every binding that passes checked_binding; one that fails is skipped with one warning naming no secret."""
+    for rec in load_bindings(settings).values():
+        try:
+            yield checked_binding(settings, rec)
+        except SessionIdentityError as e:
+            logger.warning("[tokenbar] session_binding_skipped detail=%s", e)
+
+
+def bound_credentials_paths(settings: Settings) -> list[Path]:
+    """The credentials file of every binding that passes checked_binding and exists, once each, in file order (the
+    adapter's receivers). A binding that fails the check is skipped with one warning naming its account id only."""
+    out: list[Path] = []
+    for rec in _checked_entries(settings):
+        path = Path(rec["credentials_path"])
+        try:
+            exists = path.exists()
+        except (OSError, ValueError):
+            exists = False
+        if exists and path not in out:
+            out.append(path)
+    return out
+
+
+def binding_for_path(settings: Settings, path: Path) -> dict:
+    """The checked binding naming the credentials file ``path`` (compared as written, canonical); SessionIdentityError
+    when none does, so a receiver never starts for a file no binding names."""
+    try:
+        want = Path(path).resolve()
+    except (OSError, ValueError, RuntimeError) as e:
+        raise SessionIdentityError(f"{path} cannot be resolved ({type(e).__name__})") from e
+    for rec in _checked_entries(settings):
+        if Path(rec["credentials_path"]) == want:
+            return rec
+    raise SessionIdentityError(f"no session binding names {path}")
+
+
+UNBIND_ATTEMPTS = 10
+UNBIND_RETRY_S = 0.05
+
+
+def unbind_credentials(settings: Settings, *, session_key: Optional[str] = None,
+                       account_id: Optional[str] = None) -> int:
+    """Remove the binding of exactly ``session_key`` (when ``account_id`` is given too, only if it names that account;
+    with ``account_id`` alone, the bindings naming that account id) after its account was deleted; how many were
+    removed. Never resolves another binding's path. A lock held elsewhere is retried briefly before BUSY_TEXT."""
+    if not session_key and not account_id:
+        return 0
+    for attempt in range(UNBIND_ATTEMPTS):
+        try:
+            with _bindings_lock(settings):
+                bindings = load_bindings(settings)
+
+                def named(k: str, v: object) -> bool:
+                    if session_key and k != session_key:
+                        return False
+                    return account_id is None or (isinstance(v, dict) and v.get("account_id") == account_id)
+                keep = {k: v for k, v in bindings.items() if not named(k, v)}
+                removed = len(bindings) - len(keep)
+                if removed:
+                    _write_bindings(settings, keep)
+                return removed
+        except SessionIdentityError as e:
+            if str(e) != BUSY_TEXT or attempt == UNBIND_ATTEMPTS - 1:
+                raise
+            time.sleep(UNBIND_RETRY_S)
+    return 0
+
+
+# ── registration ─────────────────────────────────────────────────────────────────────────────────────
+
+def parse_account_name(raw: object) -> tuple[Optional[str], Optional[str]]:
+    """(name or None, None) or (None, refusal): absent or blank is no name; else one line of at most 200 characters."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, str):
+        return None, "Refused: name must be text; nothing was registered."
+    name = raw.strip()
+    if not name:
+        return None, None
+    if len(name) > ACCOUNT_NAME_MAX or _CONTROL_RE.search(name):
+        return None, f"Refused: name must be one line of at most {ACCOUNT_NAME_MAX} characters; nothing was registered."
+    return name, None
+
+
+def _account_dir_id(root: Path, address: str) -> str:
+    """A free, safe directory name under ``root`` for ``address``: its local part, else a digest of the address, else
+    either with a numbered suffix. Never fails: it runs after Tokenbar minted the account's token, which must be kept."""
+    local = address.split("@", 1)[0].lower()
+    digest = "a-" + hashlib.sha256(address.lower().encode("utf-8")).hexdigest()[:16]
+    bases = [c for c in (local, digest) if SAFE_ACCOUNT_ID_RE.fullmatch(c)] or [digest]
+
+    def free(candidate: str) -> bool:
+        return SAFE_ACCOUNT_ID_RE.fullmatch(candidate) is not None and not os.path.lexists(root / candidate)
+    for candidate in bases:
+        if free(candidate):
+            return candidate
+    for n in range(2, 10_000):
+        for base in bases:
+            candidate = f"{base[:64 - len(str(n)) - 1]}-{n}"
+            if free(candidate):
+                return candidate
+    while True:  # practically unreachable: a fresh random name
+        candidate = "a-" + secrets.token_hex(12)
+        if free(candidate):
+            return candidate
+
+
+def _inherit_tighten(settings: Settings, new_path: Path) -> bool:
+    """Copy an active tighten of the install's default account onto the new session account (its own state dir), so
+    registering a session identity never loosens approval=human. True when a record was written."""
+    base = rc.ApprovalStateStore(rc.state_dir_for(settings.credentials_path)).effective(settings.approval)
+    if base["source"] != "tightened":
+        return False
+    at = base["tightenedAt"] or datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    target = rc.ApprovalStateStore(rc.state_dir_for(new_path))
+    rc.write_private_atomic(target.path, rc.format_approval_state(settings.approval, at).encode())
+    return True
+
+
+async def register_session_account(settings: Settings, name: Optional[str] = None) -> tuple[dict, rc.Credentials]:
+    """Register a new account on ``settings.origin_raw`` and bind it to the running session for good.
+
+    Refused (SessionIdentityError, nothing registered) outside the agent's own session, for a session without a key or
+    with a key that cannot be read, for a session bound to an account whose credentials file exists, for a binding entry
+    that is malformed (it is never overwritten), past MAX_SESSION_BINDINGS bindings, and while sessions/ is a symlink or
+    not at its canonical place. The new account's credentials go to ``sessions/<id>/credentials.json`` (0600), the
+    binding to session_bindings.json (0600) at once, and an active tighten of the default account to the new account's
+    state dir (a copy that fails unbinds it again), in that order and under the bindings lock; then, with the lock released, the plugin's default rules are set
+    (strangers held, the Bartender allowlisted, replies admitted). When this process runs the gateway adapter, it starts
+    receiving for the account at once. Returns (the binding as written, plus the transient ``rules`` and ``receiving``
+    outcomes; the credentials)."""
+    from .tools import session_place  # tools imports this module
+    if session_place() != "own":
+        raise SessionIdentityError(NOT_OWN_TEXT)
+    key = read_session_key(settings, registering=True)
+    if not key:
+        raise SessionIdentityError(NO_KEY_TEXT)
+    name, err = parse_account_name(name)
+    if err:
+        raise SessionIdentityError(err)
+    with _bindings_lock(settings):
+        bindings = load_bindings(settings)
+        if key in bindings:
+            existing = checked_binding(settings, bindings[key])  # a null or malformed entry fails closed, never replaced
+            if Path(existing["credentials_path"]).exists():
+                raise SessionIdentityError(
+                    f"Refused: this session already has its own Tokenbar account, "
+                    f"{rc.one_line(str(existing.get('address') or existing.get('account_id')))}; nothing was registered. "
+                    "\"/tokenbar_account\" shows it.")
+        elif len(bindings) >= MAX_SESSION_BINDINGS:
+            raise SessionIdentityError(f"Refused: this install has {MAX_SESSION_BINDINGS} session identities already; "
+                                       "nothing was registered.")
+        origin = rc.validate_origin(settings.origin_raw)
+        # Before the account exists, so nothing that can fail on disk runs between POST /register and saving its token.
+        check_sessions_root(settings)
+        root_path = sessions_root(settings)
+        root_path.mkdir(exist_ok=True, mode=0o700)  # its own call: mkdir(parents=True) gives a parent the default mode
+        root = check_sessions_root(settings)
+        os.chmod(root, 0o700)
+        async with httpx.AsyncClient(timeout=rc.REQUEST_TIMEOUT_S, follow_redirects=False) as client:
+            api = rc.TokenbarApi(origin, client, bar_origin=rc.validate_bar_origin(settings.bar_origin_raw, origin))
+            address, token, jwt = await api.register(name, REGISTER_DESCRIPTION)
+            _redact_secrets(token, jwt)
+            account_id = _account_dir_id(root, address)
+            path = root / account_id / CREDENTIALS_FILE
+            creds = rc.Credentials(origin, address, token)
+            rc.save_credentials(path, creds)
+            # Persist any inherited approval tighten BEFORE publishing the binding so a crash can never expose an
+            # untightened binding for this session.
+            try:
+                tightened = _inherit_tighten(settings, path)
+            except (OSError, rc.StoreCorrupt) as e:
+                logger.warning("[tokenbar] session_tighten_copy_failed error=%s", type(e).__name__)
+                raise SessionIdentityError(
+                    f"the default account's approval tighten could not be copied to {address} ({type(e).__name__}), so "
+                    f"it was not bound to this session; its credentials stay in {path} (mode 0600).") from e
+            record = {"account_id": account_id, "address": address, "credentials_path": str(path),
+                      "origin": origin, "bound_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            _write_bindings(settings, {**bindings, key: record})  # at once: the minted token is bound before network PATCH
+    # The lock is released before the network PATCH: another session's registration never waits on it.
+    async with httpx.AsyncClient(timeout=rc.REQUEST_TIMEOUT_S, follow_redirects=False) as client:
+        api = rc.TokenbarApi(origin, client, creds, bar_origin=rc.validate_bar_origin(settings.bar_origin_raw, origin))
+        api.set_credentials(creds, jwt)
+        try:
+            res = await api.call("PATCH", "/me/communication-preferences",
+                                 body={"inbound_rules": rc.default_hold_rules(address)})
+            rules = "set" if 200 <= res.status < 300 else f"not set (HTTP {res.status})"
+        except (rc.ApiError, httpx.HTTPError) as e:
+            rules = f"not set ({type(e).__name__})"
+    logger.info("[tokenbar] session_account_registered address=%s account_id=%s rules=%s tightened=%s", address,
+                account_id, rules, "yes" if tightened else "no")
+    return {**record, "rules": rules, "tightened": tightened, "receiving": await _start_receiving(path)}, creds
+
+
+def _redact_secrets(*secrets: Optional[str]) -> None:
+    """Hand new secrets to the gateway adapter's log redactor where this process runs one."""
+    try:
+        from .adapter import _redact
+    except Exception:  # noqa: BLE001 - the adapter module needs the gateway; this module must not
+        return
+    _redact.secrets.update(s for s in secrets if s)
+
+
+async def _start_receiving(path: Path) -> str:
+    """The live adapter's receiver for ``path`` ("started", "running", "own" or "failed: ..."), or "no adapter"."""
+    try:
+        from .adapter import active_adapter
+        a = active_adapter()
+    except Exception:  # noqa: BLE001 - the adapter module needs the gateway
+        a = None
+    if a is None:
+        return "no adapter"
+    try:
+        return await a.ensure_account_listener(path)
+    except Exception as e:  # noqa: BLE001 - the binding stands; receiving starts at the gateway's next connect
+        logger.warning("[tokenbar] session_receiver_failed error=%s", type(e).__name__)
+        return f"failed: {type(e).__name__}"
+
+
+__all__ = ["read_session_key", "resolve_session_credentials", "session_settings", "register_session_account",
+           "bound_credentials_paths", "binding_for_path", "unbind_credentials", "current_binding", "load_bindings",
+           "checked_binding", "check_binding_matches", "check_sessions_root", "SessionIdentityError", "BINDINGS_FILE",
+           "SESSIONS_DIR", "MAX_SESSION_BINDINGS"]

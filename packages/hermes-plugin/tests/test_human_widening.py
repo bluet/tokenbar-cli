@@ -122,7 +122,9 @@ def test_register_adds_the_tokenbar_slash_command():
         def register_command(self, name, handler, description="", args_hint=""):
             seen.append((name, handler, args_hint))
     plugin.register(Ctx())
-    assert [(n, h) for n, h, _ in seen] == [("tokenbar", tools_mod.tokenbar_command)]
+    # /tokenbar first, then the person's object commands (P1-6).
+    assert [(n, h) for n, h, _ in seen] == [("tokenbar", tools_mod.tokenbar_command),
+                                           *((n, h) for n, h, _, _ in tools_mod.OBJECT_COMMANDS)]
     assert "allow <address>" in seen[0][2] and "admit <conditions|clear>" in seen[0][2] and "policy <text|clear>" in seen[0][2]
 
 

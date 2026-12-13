@@ -90,6 +90,8 @@
 // An invite created with a purpose (tokenbar_invite_create) gives the redeemer that purpose as its record, on the
 // invite_redeemed notice, unless the peer already has one (#onEvent; the frame order is explained there).
 
+import { AsyncLocalStorage } from "node:async_hooks";
+import { existsSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   RedactingLogger,
@@ -97,8 +99,14 @@ import {
   ACCOUNT_DELETED_REGISTER_REFUSAL,
   accountDelete,
   accountDeletedTail,
+  accountRotate,
+  accountRotatedTail,
+  manageInvite,
   moveCredentialsAside,
+  rotatedNotSavedText,
+  writeRotatedCredentials,
   type AccountDeleteAnswer,
+  type InviteManagementTool,
   AdmissionPolicyStore,
   AllowlistMirror,
   APPROVAL_UNRECOGNIZED_EVENT,
@@ -150,6 +158,7 @@ import {
   tableUpdate,
   tablesList,
   threadWrap,
+  REPLY_TO_RE,
   type ThreadFields,
   effectivePolicy,
   ApprovalStateStore,
@@ -224,7 +233,7 @@ import {
 import { CHANNEL_ID, DEFAULT_ACCOUNT_ID, WORK_OFFER_MAX_CHARS, burstWindowMs, currentAdmissionPolicy, currentWorkOffer, isPeerSessionKey, isValidAccountId, listTokenbarAccountIds, resolveAccountRoute, resolveTokenbarAccount, type TokenbarAccount } from "./config.ts";
 import { handOff, type Deliver } from "./handoff.ts";
 import { NOTICE_TURN_SPACING_MS, NOTIFICATION_WAKE, wakeGap } from "./heartbeat.ts";
-import { describeOutcomes, isHostOperationalText, sendDirect, splitNoticeMarker, type SendOutcome } from "./outbound.ts";
+import { describeOutcomes, isHostOperationalText, sendDirect, splitNoticeMarker, UNKNOWN_THREAD_REASON, type SendOutcome } from "./outbound.ts";
 import { InvitePurposes, OwnLastMessages, type InvitePurpose, type OwnLastMessage } from "./own-context.ts";
 import type { OpenClawConfig, ReplyPayload, SessionEventDeliveryContext, SessionEventReceipt, SessionEventTarget, TokenbarHost } from "./sdk.ts";
 import {
@@ -245,6 +254,32 @@ import {
 } from "./text.ts";
 
 const MIRROR_MAX_AGE_MS = 30_000;
+/** The most peers whose latest turn is kept for reply threading (AccountRuntime replyParent). */
+const INBOUND_TURNS_MAX = 1_000;
+/** The most queued deliveries whose reply parent is pinned (AccountRuntime replyParent with a deliveryQueueId). */
+const QUEUED_REPLY_PARENTS_MAX = 256;
+/**
+ * The 409 reasons a reply may replay unthreaded under its own key: the key conflict, or a 409 whose body names no
+ * reason nor type (outbound.ts sendOne reads it as "refused"). Any other 409 (e.g. `conflict`) is reported as it is.
+ */
+const KEY_CONFLICT_REASONS = new Set(["idempotency_key_conflict", "refused"]);
+
+/**
+ * Run `fn` after every earlier call of the same queue settled, so read-modify-write sequences never interleave. `tail`
+ * holds the queue's last promise; `held` (when given) makes the queue reentrant: a call made inside `fn` runs at once.
+ */
+async function serialized<T>(queue: { tail: Promise<void> }, fn: () => Promise<T>, held?: AsyncLocalStorage<true>): Promise<T> {
+  if (held?.getStore() === true) return fn();
+  const prev = queue.tail;
+  let release!: () => void;
+  queue.tail = new Promise<void>((r) => (release = r));
+  try {
+    await prev;
+    return await (held !== undefined ? held.run(true, fn) : fn());
+  } finally {
+    release();
+  }
+}
 /**
  * The most kept bodies one tokenbar_paused_read call returns. Each body is at most 64 KiB of UTF-8 from a conforming
  * server (communication-layer §10); locally its envelope is bounded by DEFAULT_MAX_ENVELOPE_BYTES serialized.
@@ -474,12 +509,30 @@ export class AccountRuntime {
   #core: ReceiveCore | null = null;
   #loop: ReceiveLoop | null = null;
   #releaseLock: (() => void) | null = null;
+  /** The credentials a rotation could not save to the file (rotateAccount): the next rotation starts from them. */
+  #unsavedCreds: Credentials | null = null;
+  /** rotateAccount and deleteAccount of this account, one at a time (each reads, then replaces, the credentials). */
+  readonly #credentialOps = { tail: Promise.resolve() };
+  /** Read-modify-write edits of this account's inbound rules, one at a time (withRulesLock; reentrant). */
+  readonly #rulesOps = { tail: Promise.resolve() };
+  readonly #rulesHeld = new AsyncLocalStorage<true>();
+  /**
+   * deliveryQueueId → the reply parent its first attempt used (null: none), so a retry of the same queued delivery
+   * posts under the same reply_to even after a newer message from that peer. Bounded by QUEUED_REPLY_PARENTS_MAX (FIFO).
+   */
+  readonly #queuedReplyParents = new Map<string, string | null>();
   /**
    * Session key (lower case) → peer (lower case) for peer sessions whose latest hand-off was a notice. Any send to
    * that peer from that session is a reply to the notice and is dropped. A message handed off to the same session
    * clears it, so the turn that answers a real message is never muted.
    */
   readonly #noticeSessions = new Map<string, string>();
+  /**
+   * Peer (lower case) → the latest turn opened for one of its messages: that message's id and the session key (lower
+   * case) the turn was routed to. A send to that peer from that session goes out as a reply to it (replyParent). In
+   * memory only, bounded by INBOUND_TURNS_MAX (oldest dropped first).
+   */
+  readonly #inboundTurns = new Map<string, { readonly messageId: string; readonly sessionKey: string }>();
   /** The agent's own last ordinary message per peer: tokenbar_send, or an invite's purpose on redemption (own-context.ts). */
   readonly #own = new OwnLastMessages();
   /** Purposes given to this account's invites (tokenbar_invite_create), by invite id, until each invite expires. */
@@ -666,6 +719,8 @@ export class AccountRuntime {
     this.#noticeTurns.clear();
     // What is due a work line is lost with the process (nothing of it is written).
     this.#workDue.clear();
+    // A token only this process held goes with it: never kept past stop (the next start reads the file).
+    this.#unsavedCreds = null;
     this.#releaseLock?.();
     this.#releaseLock = null;
   }
@@ -863,6 +918,7 @@ export class AccountRuntime {
         const key = sessionKey.toLowerCase();
         if (notice) this.#noticeSessions.set(key, sender.toLowerCase());
         else this.#noticeSessions.delete(key);
+        this.#noteInboundTurn(sender, last.id, key, notice);
       },
       log: this.log,
       track: (run) => {
@@ -1288,7 +1344,8 @@ export class AccountRuntime {
         this.log("reply_without_text", { message_id: inboundId });
         return { visibleReplySent: false };
       }
-      const outcomes = await this.send(peer, text, `reply:${inboundId}:${index}`, { kind });
+      // The parent is the turn's own message, part of the key, so a retry of this reply posts the same body under it.
+      const outcomes = await this.sendReply(peer, text, `reply:${inboundId}:${index}`, { kind, replyTo: inboundId });
       const refused = outcomes.find((o) => o.kind === "refused");
       if (refused) throw new Error(`Tokenbar reply ${describeOutcomes(peer, outcomes)}`);
       // A reply in an admitted turn (allowlisted, contacted, or only messages this account released) writes or refreshes
@@ -1302,14 +1359,86 @@ export class AccountRuntime {
    * Send text to a peer (replies, the shared message tool, tokenbar_send). Never logs the text, the subject or the invite;
    * `thread` (tokenbar_send's checked subject, reply_to, thread_id) is logged only as the names of the members given.
    */
-  async send(to: string, text: string, key: string, opts: { readonly invite?: string; readonly kind?: "message" | "notice"; readonly thread?: ThreadFields } = {}): Promise<SendOutcome[]> {
+  async send(
+    to: string,
+    text: string,
+    key: string,
+    opts: { readonly invite?: string; readonly kind?: "message" | "notice"; readonly thread?: ThreadFields; readonly continueThread?: boolean } = {},
+  ): Promise<SendOutcome[]> {
     if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
-    const { invite, kind, thread } = opts;
+    const { invite, kind, thread, continueThread } = opts;
     if (invite !== undefined) this.#logger.addSecret(invite);
     const given = thread !== undefined ? Object.keys(thread) : [];
-    const outcomes = await sendDirect(this.#api, to, text, { key, sleep: this.#o.sleep, ...(invite !== undefined ? { invite } : {}), ...(kind === "notice" ? { kind } : {}), ...(given.length > 0 ? { thread } : {}) });
+    const outcomes = await sendDirect(this.#api, to, text, {
+      key,
+      sleep: this.#o.sleep,
+      ...(invite !== undefined ? { invite } : {}),
+      ...(kind === "notice" ? { kind } : {}),
+      ...(given.length > 0 ? { thread } : {}),
+      ...(continueThread === false ? { continueThread } : {}),
+    });
     this.log("sent", { to, outcome: describeOutcomes(to, outcomes), ...(invite !== undefined ? { with_invite: true } : {}), ...(kind === "notice" ? { kind } : {}), ...(given.length > 0 ? { thread_members: given.join(",") } : {}) });
     return outcomes;
+  }
+
+  /**
+   * A reply to `peer`: with `replyTo` (a msg_ id of the server's shape, else none is sent) as the POST's reply_to, so it
+   * joins that message's thread (communication-layer §9 "Threads"; Hermes adapter.py send() does the same). When the
+   * pair shares no such message (the uniform 400; nothing was sent) it goes once more, unthreaded, under `${key}:unthreaded`.
+   * When the key already holds another body (409 idempotency_key_conflict, or a 409 naming no reason: its first attempt
+   * went out without reply_to, before this version), the same text again without reply_to, under the same key, reads
+   * the answers the server kept instead of a duplicate. Any other refusal is returned as it is.
+   */
+  async sendReply(peer: string, text: string, key: string, opts: { readonly kind?: "message" | "notice"; readonly replyTo?: string } = {}): Promise<SendOutcome[]> {
+    const { kind, replyTo } = opts;
+    const base = kind === "notice" ? { kind } : {};
+    if (replyTo === undefined || !REPLY_TO_RE.test(replyTo)) return this.send(peer, text, key, base);
+    const outcomes = await this.send(peer, text, key, { ...base, thread: { reply_to: replyTo } });
+    const first = outcomes[0];
+    if (first?.kind !== "refused") return outcomes;
+    if (first.reason === UNKNOWN_THREAD_REASON) {
+      this.log("reply_thread_unknown", { peer: peer.toLowerCase(), reply_to: replyTo });
+      return this.send(peer, text, `${key}:unthreaded`, base);
+    }
+    // Only the key conflict (or a 409 naming no reason): another 409 is the server's own refusal, reported as it is.
+    if (first.status === 409 && KEY_CONFLICT_REASONS.has(first.reason)) {
+      this.log("reply_key_conflict_unthreaded", { peer: peer.toLowerCase(), reply_to: replyTo });
+      // sendDirect's own continuation is kept: an earlier unthreaded attempt's later pieces carried the thread_id its
+      // first piece's answer named, and the replayed first piece names the same one, so each piece replays as it was.
+      return this.send(peer, text, key, base);
+    }
+    return outcomes;
+  }
+
+  /**
+   * The message a send to `peer` from `sessionKey` answers: the latest one of that peer whose turn was routed to that
+   * session in this process (a host message-tool send inside the peer's conversation), else undefined.
+   */
+  replyParent(peer: string, sessionKey: string | undefined, deliveryQueueId?: string): string | undefined {
+    const queued = deliveryQueueId !== undefined && deliveryQueueId !== "" ? this.#queuedReplyParents.get(deliveryQueueId) : undefined;
+    if (queued !== undefined) return queued ?? undefined; // a retry: the first attempt's parent, or none
+    let parent: string | undefined;
+    if (sessionKey !== undefined) {
+      const turn = this.#inboundTurns.get(peer.trim().toLowerCase());
+      if (turn !== undefined && turn.sessionKey === sessionKey.trim().toLowerCase()) parent = turn.messageId;
+    }
+    if (deliveryQueueId !== undefined && deliveryQueueId !== "") {
+      this.#queuedReplyParents.set(deliveryQueueId, parent ?? null);
+      if (this.#queuedReplyParents.size > QUEUED_REPLY_PARENTS_MAX) this.#queuedReplyParents.delete(this.#queuedReplyParents.keys().next().value!);
+    }
+    return parent;
+  }
+
+  /**
+   * Record the turn opened for `messageId` from `peer`, routed to `sessionKey` (lower case): replyParent's source. The
+   * peer's earlier turn is forgotten first, so a notice or a message id of another shape leaves no stale parent behind.
+   */
+  #noteInboundTurn(peer: string, messageId: string, sessionKey: string, notice = false): void {
+    const k = peer.toLowerCase();
+    this.#inboundTurns.delete(k); // re-inserted last: the Map's order is the eviction order
+    if (notice || !REPLY_TO_RE.test(messageId)) return;
+    this.#inboundTurns.set(k, { messageId, sessionKey: sessionKey.trim() });
+    if (this.#inboundTurns.size > INBOUND_TURNS_MAX) this.#inboundTurns.delete(this.#inboundTurns.keys().next().value!);
   }
 
   /** per D49: POST /me/invites. The secret goes back to the caller once and is registered for redaction. */
@@ -1422,9 +1551,14 @@ export class AccountRuntime {
    * @param confirmAddress - The validated confirm_address (this account's own address)
    */
   async deleteAccount(confirmAddress: string): Promise<AccountDeleteAnswer> {
+    return serialized(this.#credentialOps, () => this.#deleteAccount(confirmAddress));
+  }
+
+  async #deleteAccount(confirmAddress: string): Promise<AccountDeleteAnswer> {
     if (this.#api === null) throw new AccountSetupError(this.#note === "deleted" ? ACCOUNT_DELETED_NOTE : "the Tokenbar account is not started");
     const path = this.#o.credentialsPath;
-    const creds = loadCredentials(path);
+    // After a rotation the file could not take, its token no longer logs in: the one in memory is this account's.
+    const creds = this.#unsavedCreds ?? loadCredentials(path);
     if (creds === null) throw new AccountSetupError(`no credentials file at ${path}; nothing was deleted`);
     const answer = await accountDelete(this.#api, creds, confirmAddress);
     this.log("account_delete", { account_id: this.#o.account.accountId, outcome: answer.details.outcome, ...(answer.details.reason !== undefined ? { reason: answer.details.reason } : {}) });
@@ -1437,9 +1571,124 @@ export class AccountRuntime {
     this.#releaseLock = null;
     this.#note = "deleted";
     const moved = moveCredentialsAside(path);
+    this.#unsavedCreds = null;
     this.#api.clearCredentials(ACCOUNT_DELETED_NOTE);
     this.#reportStatus();
     return { text: `${answer.text} ${accountDeletedTail(moved)}`, details: { ...answer.details, credentials_moved_to: moved } };
+  }
+
+  /**
+   * POST /me/rotate-master-token with the master token from this account's credentials file, or the one a rotation
+   * could not save (identity-and-sso §11 "Master token rotation"; the person's "/tokenbar_account rotate"). A rotation
+   * switches the API session to the new token and JWT at once (the stream renews with them; JWTs issued before stay
+   * valid until they expire) and replaces the file atomically (0600). The token is never in the answer or a log line.
+   */
+  async rotateAccount(): Promise<{ readonly text: string; readonly outcome: "rotated" | "refused" | "unsaved" }> {
+    return serialized(this.#credentialOps, () => this.#rotateAccount());
+  }
+
+  async #rotateAccount(): Promise<{ readonly text: string; readonly outcome: "rotated" | "refused" | "unsaved" }> {
+    if (this.#api === null) throw new AccountSetupError(this.#note === "deleted" ? ACCOUNT_DELETED_NOTE : "the Tokenbar account is not started");
+    const path = this.#o.credentialsPath;
+    const realTarget = existsSync(path) ? realpathSync(path) : path;
+    const creds = this.#unsavedCreds ?? loadCredentials(realTarget);
+    if (creds === null) throw new AccountSetupError(`no credentials file at ${path}; nothing was rotated`);
+    const r = await accountRotate(this.#api, creds);
+    if (r.outcome === "rotated") {
+      // Redacted before any log line: the new token, and the fresh JWT the session switched to.
+      const rotated = r.master_token;
+      this.#logger.addSecret(rotated);
+      for (const s of this.#api.secrets()) this.#logger.addSecret(s);
+    }
+    this.log("account_rotate", { account_id: this.accountId, outcome: r.outcome, ...(r.outcome === "refused" ? { reason: r.reason } : {}) });
+    if (r.outcome === "refused") return { text: r.text, outcome: "refused" };
+    const next = { origin: creds.origin, address: creds.address, master_token: r.master_token };
+    try {
+      writeRotatedCredentials(realTarget, next);
+      this.#unsavedCreds = null;
+      return { text: `${r.text} ${accountRotatedTail(path)}`, outcome: "rotated" };
+    } catch (err) {
+      // The old token no longer logs in: the new one stays in memory for the next rotation, which saves the file.
+      this.#unsavedCreds = next;
+      this.log("account_rotate_unsaved", { account_id: this.accountId, detail: (err as Error).message });
+      return { text: `${r.text} ${rotatedNotSavedText(path, (err as Error).message)}`, outcome: "unsaved" };
+    }
+  }
+
+  /**
+   * "/tokenbar_contacts block|unblock <address>": add `address` to the first blocklist rule (a new one, first, when there
+   * is none), or remove it from every blocklist rule (dropping a rule the removal left empty), with one PATCH of the
+   * rules read just before. A blocklist denies its senders whatever the other rules say. `changed` false: nothing sent.
+   */
+  async blocklistEdit(address: string, block: boolean): Promise<{ readonly changed: boolean; readonly rules: unknown[] }> {
+    return this.withRulesLock(() => this.#blocklistEdit(address, block));
+  }
+
+  async #blocklistEdit(address: string, block: boolean): Promise<{ readonly changed: boolean; readonly rules: unknown[] }> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    const rules = await this.rulesGet();
+    const lower = address.toLowerCase();
+    const isBlocklist = (r: any) => r?.type === "blocklist";
+    const listed = (r: any): string[] => (Array.isArray(r?.addresses) ? r.addresses : []).filter((a: unknown): a is string => typeof a === "string");
+    const has = (r: any) => listed(r).some((a) => a.toLowerCase() === lower);
+    const present = rules.some((r) => isBlocklist(r) && has(r));
+    if (present === block) return { changed: false, rules };
+    const first = rules.findIndex(isBlocklist);
+    const next = block
+      ? first < 0
+        ? [{ type: "blocklist", addresses: [address] }, ...rules]
+        : rules.map((r, i) => (i === first ? { ...(r as object), addresses: [...listed(r), address] } : r))
+      : rules.flatMap((r) => {
+          if (!isBlocklist(r) || !has(r)) return [r];
+          const keep = listed(r).filter((a) => a.toLowerCase() !== lower);
+          return keep.length === 0 ? [] : [{ ...(r as object), addresses: keep }];
+        });
+    const res = await this.#api.call("PATCH", "/me/communication-preferences", { body: { inbound_rules: next } });
+    if (res.status < 200 || res.status >= 300) throw new Error(`PATCH /me/communication-preferences failed (HTTP ${res.status})${problemSuffix(res.body)}`);
+    const saved = Array.isArray(res.body?.inbound_rules) ? (res.body.inbound_rules as unknown[]) : next;
+    this.#mirror.setRules(saved);
+    this.log("blocklist_set", { action: block ? "block" : "unblock", sender: lower });
+    return { changed: true, rules: saved };
+  }
+
+  /**
+   * Run `fn` (a read of the inbound rules and the PATCH built from it) after every earlier rules edit of this account
+   * settled, so two concurrent edits ("block A" and "block B") never write over each other. Reentrant: the allowlist,
+   * blocklist and preset edits called inside `fn` take the same turn.
+   */
+  withRulesLock<T>(fn: () => Promise<T>): Promise<T> {
+    return serialized(this.#rulesOps, fn, this.#rulesHeld);
+  }
+
+  /**
+   * "/tokenbar_contacts untrust <address>": remove `address` (any case) from every allowlist rule, each keeping its
+   * on_miss, admit_if and place (a rule left empty stays: nobody passes it, never wider), with one PATCH of the rules
+   * read just before. `changed` false: it was on no allowlist rule, nothing sent.
+   */
+  async allowlistRemove(address: string): Promise<{ readonly changed: boolean; readonly rules: unknown[] }> {
+    return this.withRulesLock(async () => {
+      if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+      const rules = await this.rulesGet();
+      const lower = address.toLowerCase();
+      const listed = (r: any): unknown[] => (Array.isArray(r?.addresses) ? r.addresses : []);
+      const has = (r: any) => r?.type === "allowlist" && listed(r).some((a) => typeof a === "string" && a.toLowerCase() === lower);
+      if (!rules.some(has)) return { changed: false, rules };
+      const next = rules.map((r) => (has(r) ? { ...(r as object), addresses: listed(r).filter((a) => !(typeof a === "string" && a.toLowerCase() === lower)) } : r));
+      const res = await this.#api.call("PATCH", "/me/communication-preferences", { body: { inbound_rules: next } });
+      if (res.status < 200 || res.status >= 300) throw new Error(`PATCH /me/communication-preferences failed (HTTP ${res.status})${problemSuffix(res.body)}`);
+      const saved = Array.isArray(res.body?.inbound_rules) ? (res.body.inbound_rules as unknown[]) : next;
+      this.#mirror.setRules(saved);
+      this.log("allowlist_removed", { sender: lower });
+      return { changed: true, rules: saved };
+    });
+  }
+
+  /** This account's invites (receive-core manageInvite: list, revoke, ...) as the running account; the answer's JSON. */
+  async inviteManage(tool: InviteManagementTool, args: Record<string, unknown> = {}): Promise<string> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    const answer = await manageInvite(this.#api, tool, args);
+    if (tool !== "tokenbar_invite_list") this.log("invite_managed", { tool, ...(typeof args.id === "string" ? { invite_id: args.id } : {}) });
+    return answer;
   }
 
   async coupons(): Promise<CouponAnswer> {
@@ -1495,7 +1744,10 @@ export class AccountRuntime {
    */
   async commPrefsSet(patch: CommPrefsPatch, approval: ApprovalMode = this.approval): Promise<CommPrefsAnswer> {
     if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
-    const answer = await commPrefsSet(this.#api, patch, rules => this.#mirror.setRules(rules), approval);
+    const api = this.#api;
+    // A preset replaces the inbound rules: it waits for (and holds off) the other rules edits of this account.
+    const run = () => commPrefsSet(api, patch, rules => this.#mirror.setRules(rules), approval);
+    const answer = patch.preset !== undefined ? await this.withRulesLock(run) : await run();
     const d = answer.details;
     this.log("comm_prefs_set", { outcome: d.outcome, changes: d.changes, ...(d.status !== undefined ? { status: d.status } : {}), ...(d.reason !== undefined ? { reason: d.reason } : {}), secret_shown: d.secret_shown });
     return answer;
@@ -1911,6 +2163,15 @@ export class AccountRuntime {
     onMiss?: "deny" | "hold",
     admitIf?: Record<string, unknown> | null,
     narrowOnly = false,
+  ): Promise<{ readonly saved: unknown[] } | { readonly blocked: string[] } | { readonly error: string } | { readonly widens: { readonly added: string[]; readonly admitIf: Record<string, unknown> } }> {
+    return this.withRulesLock(() => this.#allowlistSet(addresses, onMiss, admitIf, narrowOnly));
+  }
+
+  async #allowlistSet(
+    addresses: readonly string[],
+    onMiss: "deny" | "hold" | undefined,
+    admitIf: Record<string, unknown> | null | undefined,
+    narrowOnly: boolean,
   ): Promise<{ readonly saved: unknown[] } | { readonly blocked: string[] } | { readonly error: string } | { readonly widens: { readonly added: string[]; readonly admitIf: Record<string, unknown> } }> {
     if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
     const rules = await this.rulesGet();

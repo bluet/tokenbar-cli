@@ -1211,7 +1211,8 @@ def held_overflow_text(count: int, approval: str, policy: Optional[dict] = None)
 
 
 def format_held(held: list[dict], approval: str, policy: Optional[dict] = None, *, total: Optional[int] = None,
-                paged: bool = False) -> str:
+                paged: bool = False, guidance: Optional[str] = None) -> str:
+    """The held list; ``guidance`` replaces the closing lines for the mode (the person's "/tokenbar_requests" view)."""
     heading = f"{len(held)} sender(s) awaiting approval (bodies withheld):"
     if type(total) is int and len(held) < total <= 2**53 - 1:
         heading = f"{len(held)} of {total} matching sender(s) shown (bodies withheld):"
@@ -1219,7 +1220,8 @@ def format_held(held: list[dict], approval: str, policy: Optional[dict] = None, 
         return "No held senders on this page." if paged else "No held messages."
     if not held:
         return heading
-    guidance = agent_held_list_guidance(policy) if approval == "agent" else HELD_LIST_GUIDANCE[approval]
+    if guidance is None:
+        guidance = agent_held_list_guidance(policy) if approval == "agent" else HELD_LIST_GUIDANCE[approval]
     return "\n".join([heading,
                       *(held_facts_line(h) for h in held), "", guidance])
 

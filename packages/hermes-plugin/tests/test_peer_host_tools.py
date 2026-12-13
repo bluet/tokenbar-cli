@@ -514,7 +514,7 @@ def _plugin_warnings(caplog) -> list:
 def _assert_no_platform_but_the_rest(ctx, name: str) -> None:
     assert ctx.platforms == [], name
     assert [t["name"] for t in ctx.tools] == list(tools_mod.TOOL_NAMES), name
-    assert ctx.commands == ["tokenbar"], name
+    assert ctx.commands == ["tokenbar", *tools_mod.OBJECT_COMMAND_NAMES], name
 
 
 def test_register_without_register_hook_or_with_one_that_raises_registers_no_platform_and_logs_one_warning(caplog):
@@ -621,5 +621,6 @@ def test_a_session_reader_answering_empty_values_at_load_registers_the_platform(
     assert tools_mod._platform_registered is False
     assert len(ctx.platforms) == 1 and ctx.platforms[0]["name"] == "tokenbar"
     assert ctx.hooks == [("pre_tool_call", tools_mod.store_write_gate)]
-    assert [t["name"] for t in ctx.tools] == list(tools_mod.TOOL_NAMES) and ctx.commands == ["tokenbar"]
+    assert [t["name"] for t in ctx.tools] == list(tools_mod.TOOL_NAMES)
+    assert ctx.commands == ["tokenbar", *tools_mod.OBJECT_COMMAND_NAMES]
     assert _plugin_warnings(caplog) == []

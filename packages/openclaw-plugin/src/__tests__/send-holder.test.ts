@@ -24,11 +24,15 @@ afterEach(() => {
 function stubAccount(id: string) {
   const sends: Array<{ to: string; text: string }> = [];
   const logs: Array<{ event: string; fields?: Record<string, unknown> }> = [];
+  const send = async (to: string, text: string) => {
+    sends.push({ to, text });
+    return [{ kind: "accepted", message_id: `m${sends.length}` }];
+  };
   const rt = {
-    send: async (to: string, text: string) => {
-      sends.push({ to, text });
-      return [{ kind: "accepted", message_id: `m${sends.length}` }];
-    },
+    send,
+    // No turn ran here, so no send answers one (reply-threading.test.ts covers the threaded path).
+    replyParent: () => undefined,
+    sendReply: send,
     log: (event: string, fields?: Record<string, unknown>) => logs.push({ event, fields }),
   } as unknown as AccountRuntime;
   registerAccount(id, rt);

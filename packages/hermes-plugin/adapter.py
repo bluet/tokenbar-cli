@@ -74,6 +74,13 @@ the released messages; the sender's next message still needs the allowlist or th
 chat records the contact (the chat is admitted), so the follow-up is admitted by the contacted record.
 tokenbar_held_approve sends ``up_to``, the last_at of the facts last shown (the held turn here, or the last
 tokenbar_held_list), so a release never exceeds what the decision saw (D48; receive.resolve_up_to).
+
+Session identities (P1-1, session_identity.py): beside its own account the adapter runs one SessionReceiver per account a
+session bound for itself (every binding at connect(), and a new one at once through ensure_account_listener), each with
+its own stream, inbox, consumer lock and mirror under its own state dir, all stopped by disconnect(). A session receiver
+keeps every message in its own inbox and opens no turn: a chat here is named by the peer's address and answers as this
+adapter's account, so a session identity's peer chat would join two identities in one chat. The session that owns it reads
+what arrived with tokenbar_inbox and tokenbar_conversation; its notices are logged only.
 """
 
 from __future__ import annotations
@@ -83,10 +90,12 @@ import dataclasses
 import functools
 import json
 import logging
+import os
 import re
 import string
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Optional
 
 import httpx
@@ -96,6 +105,7 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 
 from . import receive as rc
+from . import session_identity as si
 from .settings import (APPROVAL_UNRECOGNIZED_EVENT, PLATFORM, WORK_OFFER_MAX_CHARS, Settings, config_has_home_channel,
                        env_enabled, env_home_channel)
 from .tools import mark_platform_registered
@@ -297,11 +307,193 @@ def _parse_ts(value: Any) -> datetime:
         return datetime.now(tz=timezone.utc)
 
 
+class _NoDefaultAccount(rc.CredentialsError):
+    """connect(): no default credentials file and no auto-registration (session identities may still run)."""
+
+
+def _path_key(path: Any) -> str:
+    """One credentials file's identity for lookups: its absolute path with symlinks resolved."""
+    try:
+        return str(Path(path).expanduser().resolve())
+    except (OSError, RuntimeError):
+        return str(path)
+
+
+class SessionReceiver:
+    """One session identity's receiving (session_identity.py): its own stream, durable inbox, consumer lock and allowlist
+    mirror under its own state dir, and nothing shared with the adapter's account. Every message is kept in its inbox and
+    opens no turn (the adapter docstring says why); held, invite, Table and gap notices are logged only."""
+
+    opens_turns = False  # tools: a session identity keeps no own context and no invite purpose for a peer chat
+
+    def __init__(self, path: Path, settings: Settings, *, dial: Any, reconnect: tuple[float, float], name: str,
+                 binding: Optional[dict] = None) -> None:
+        self.path = Path(path)
+        self.settings = dataclasses.replace(settings, credentials_path=self.path)
+        self.name = name
+        self.binding = binding  # the session binding naming this file: its address and origin must match the file's
+        self.mirror = rc.AllowlistMirror()
+        self.api: Optional[rc.TokenbarApi] = None
+        self.store: Optional[rc.InboxStore] = None
+        self.core: Optional[rc.ReceiveCore] = None
+        self.loop_runner: Optional[rc.ReceiveLoop] = None
+        self._http: Optional[httpx.AsyncClient] = None
+        self._lock: Optional[rc.ConsumerLock] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._dial, self._reconnect = dial, reconnect
+        self.note = "not started"
+
+    @property
+    def address(self) -> Optional[str]:
+        return self.api.address if self.api else None
+
+    def _watch_jwt(self, api: rc.TokenbarApi) -> None:
+        """Every JWT a login of this receiver obtains goes to the log redactor too, not only the ones known at start."""
+        login = api._jwt_for  # jwt() and every authenticated call obtain their JWT here
+
+        async def jwt_for(gen: int) -> str:
+            token = await login(gen)
+            _redact.secrets.add(token)
+            return token
+        api._jwt_for = jwt_for  # type: ignore[method-assign]
+
+    async def start(self) -> bool:
+        """Open the stream for this identity; False (with ``note`` saying why) when its file, origin, binding, inbox or
+        consumer lock is not usable. Never raises: whatever fails, the consumer lock is released and the client closed."""
+        lock: Optional[rc.ConsumerLock] = None
+        http: Optional[httpx.AsyncClient] = None
+        try:
+            creds = rc.load_credentials(self.path)
+            if creds is None:
+                raise rc.CredentialsError(f"no credentials at {self.path}")
+            origin = rc.validate_origin(creds.origin)
+            if self.binding is not None:
+                si.check_binding_matches(self.binding, creds)
+            bar_origin = rc.validate_bar_origin(self.settings.bar_origin_raw, origin)
+            state_dir = rc.state_dir_for(self.path)
+            store = rc.InboxStore(state_dir)
+            lock = rc.ConsumerLock(state_dir)
+            if not lock.acquire():
+                lock = None
+                raise rc.CredentialsError(f"another process is already the stream consumer for {creds.address}")
+            http = httpx.AsyncClient(timeout=rc.REQUEST_TIMEOUT_S, follow_redirects=False)
+            api = rc.TokenbarApi(origin, http, rc.Credentials(origin, creds.address, creds.master_token),
+                                 bar_origin=bar_origin)
+            _redact.secrets.update(api.secrets())
+            self._watch_jwt(api)
+            core = rc.ReceiveCore(address=creds.address, store=store, on_event=self._on_event,
+                                  burst_window_ms=lambda: self.settings.burst_window_ms)
+            runner = rc.ReceiveLoop(api=api, core=core, stream_url=rc.stream_url_for(origin),
+                                    dial=self._dial, reconnect=self._reconnect,
+                                    on_fatal=lambda why: logger.warning("[%s] session_receiver_stopped address=%s",
+                                                                        self.name, creds.address))
+            runner.start()
+        except Exception as e:  # noqa: BLE001 - one identity's receiver never fails the gateway or leaks its lock
+            if lock is not None:
+                lock.release()
+            if http is not None:
+                try:
+                    await http.aclose()
+                except Exception:  # noqa: BLE001
+                    pass
+            detail = str(e) if isinstance(e, (rc.CredentialsError, rc.OriginError, rc.StoreCorrupt)) else type(e).__name__
+            self.note = f"failed: {detail}"
+            logger.warning("[%s] session_receiver_failed path=%s detail=%s", self.name, self.path, detail)
+            return False
+        self.store, self._lock, self._http, self.api, self.core, self.loop_runner = store, lock, http, api, core, runner
+        self._loop = asyncio.get_running_loop()
+        self.note = "started"
+        logger.info("[%s] session_receiver_started address=%s", self.name, creds.address)
+        return True
+
+    async def _on_event(self, e: dict) -> None:
+        kind = e["kind"]
+        if kind == "messages":
+            ids = [m["id"] for m in e["messages"]]
+            for i in ids:
+                self.store.mark_declined(i, si.SESSION_KEPT_REASON)
+            logger.info("[%s] session_kept address=%s from=%s ids=%s", self.name, self.address,
+                        rc.one_line(str(e["messages"][-1].get("from") or "?")), ids)
+        elif kind == "gap":
+            logger.warning("[%s] session identity %s: %s message(s) expired unread before %s (gap %s)", self.name,
+                           self.address, e["expired_count"], e["expired_before"], e["gap_id"])
+        else:  # held, held_overflow, invite_redeemed, table, table_join_*: content-free, and no turn here
+            logger.info("[%s] session notice (no turn) address=%s kind=%s", self.name, self.address, kind)
+
+    def stream_state(self) -> str:
+        r = self.loop_runner
+        if r is None or self.note in ("stopped", "deleted"):
+            return self.note
+        return f"failed: {r.failure}" if r.failure else r.state
+
+    def running(self) -> bool:
+        r = self.loop_runner
+        return r is not None and self.note == "started" and r.state not in ("stopped", "failed")
+
+    async def stop(self) -> None:
+        """Stop receiving; each step runs whatever an earlier one raised, so the lock and the client never leak."""
+        try:
+            if self.loop_runner:
+                await self.loop_runner.stop()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[%s] session_receiver_stop_failed step=loop error=%s", self.name, type(e).__name__)
+        try:
+            if self.core:
+                self.core.stop()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[%s] session_receiver_stop_failed step=core error=%s", self.name, type(e).__name__)
+        try:
+            if self._lock:
+                self._lock.release()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[%s] session_receiver_stop_failed step=lock error=%s", self.name, type(e).__name__)
+        finally:
+            self._lock = None
+        try:
+            if self._http is not None:
+                await self._http.aclose()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[%s] session_receiver_stop_failed step=http error=%s", self.name, type(e).__name__)
+        finally:
+            self._http = None
+        self.note = "stopped"
+
+    async def stop_for_deleted_account(self) -> None:
+        await self.stop()
+        self.note = "deleted"
+
+    def record_own_message(self, peer: str, body: str) -> bool:
+        return False  # no peer chat for a session identity, so no own context to carry there
+
+    def record_invite_purpose(self, invite_id: str, purpose: str, expires_at: str) -> bool:
+        return False
+
+    def credentials_rotated(self, creds: rc.Credentials, jwt: Optional[str]) -> None:
+        """Hand the rotated credentials to this receiver's API on the loop its stream runs on (the API's login locks
+        belong to that loop), whatever thread or loop the rotation ran on."""
+        _redact.secrets.update(s for s in (creds.master_token, jwt) if s)
+
+        def apply() -> None:
+            if self.api is not None:
+                self.api.set_credentials(creds, jwt)
+                _redact.secrets.update(self.api.secrets())
+        loop = self._loop
+        try:
+            here = asyncio.get_running_loop()
+        except RuntimeError:
+            here = None
+        if loop is not None and loop is not here and loop.is_running():
+            loop.call_soon_threadsafe(apply)
+        else:
+            apply()
+
+
 class TokenbarAdapter(BasePlatformAdapter):
     """Tokenbar direct messages as Hermes chats (chat_id = peer address)."""
 
     splits_long_messages = True  # send() splits at 60 000 UTF-8 bytes itself
     interactive_resume = False  # a peer is not the person you work for: a restored session finishes work, never asks "what next?"
+    opens_turns = True  # tools: this account's peers get chats of their own (a SessionReceiver's do not)
 
     def __init__(self, config: PlatformConfig) -> None:
         # First, before anything here can raise: a chat of another account can exist in this process from now on, so a
@@ -345,6 +537,12 @@ class TokenbarAdapter(BasePlatformAdapter):
         self._work_asked_at: Optional[float] = None
         self._work_timer: Optional[asyncio.TimerHandle] = None
         self._work_spacing_s = WORK_LINE_SPACING_S  # tests may shorten it (the OpenClaw package's noticeTurnSpacingMs)
+        # Session identities (session_identity.py): one receiver per bound credentials file (_path_key), and the loop
+        # connect() ran on, where every receiver lives whatever loop a tool call runs on (_on_own_loop).
+        self._session_receivers: dict[str, SessionReceiver] = {}
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._receiver_lock: Optional[asyncio.Lock] = None  # serializes _ensure_receiver; made on connect()'s loop
+        self._closing = False  # set by disconnect(): no receiver starts any more
         self.note = "not started"
         self.dial = rc.default_dial  # tests may replace these two before connect()
         self.reconnect = (1.0, 60.0)
@@ -418,7 +616,7 @@ class TokenbarAdapter(BasePlatformAdapter):
                     # identity-and-sso §11 "Account deletion": never turn a deletion into a new identity silently.
                     raise rc.CredentialsError(rc.ACCOUNT_DELETED_REGISTER_REFUSAL)
                 if not s.auto_register:
-                    raise rc.CredentialsError(
+                    raise _NoDefaultAccount(
                         f"no Tokenbar credentials at {path}: write {{origin, address, master_token}} there (mode 0600) "
                         "or set TOKENBAR_AUTO_REGISTER=true")
                 creds = await self._register(rc.validate_origin(s.origin_raw), path)
@@ -438,6 +636,24 @@ class TokenbarAdapter(BasePlatformAdapter):
                 raise rc.CredentialsError(
                     f"another process is already the stream consumer for {creds.address}; give this gateway its own "
                     "credentials file (TOKENBAR_CREDENTIALS)")
+        except _NoDefaultAccount as e:
+            await self._close_http()
+            if not self._has_session_bindings():
+                logger.error("[%s] %s", self.name, e)
+                self.note = f"failed: {e}"
+                self._set_fatal_error("tokenbar_setup", str(e), retryable=False)
+                return False
+            # No default account, but sessions bound identities of their own: receive for those (self.api stays None,
+            # so receiver_for never answers this adapter for the default path and send() refuses).
+            logger.warning("[%s] %s; receiving for session identities only", self.name, e)
+            self.note = f"no default account: {e}"
+            self._closing = False
+            self._receiver_lock = asyncio.Lock()
+            self._mark_connected()
+            _ACTIVE = self
+            self._loop = asyncio.get_running_loop()
+            await self._start_session_receivers()
+            return True
         except (rc.CredentialsError, rc.OriginError, rc.StoreCorrupt, rc.ApiError, httpx.HTTPError) as e:
             logger.error("[%s] %s", self.name, e)
             self.note = f"failed: {e}"
@@ -457,8 +673,135 @@ class TokenbarAdapter(BasePlatformAdapter):
         self.loop_runner.start()
         self._mark_connected()
         self._wire_plugin_handlers(None)
+        self._closing = False
+        self._receiver_lock = asyncio.Lock()  # created on the loop connect() runs on, where every receiver lives
         _ACTIVE = self
+        self._loop = asyncio.get_running_loop()
         logger.info("[%s] account %s on %s, approval=%s", self.name, creds.address, origin, s.approval)
+        await self._start_session_receivers()
+        return True
+
+    def _has_session_bindings(self) -> bool:
+        """Whether session_bindings.json exists beside the default credentials file (so connect() has receivers to run
+        even without a default account)."""
+        try:
+            return os.path.lexists(si.bindings_path(self.settings))
+        except OSError:
+            return False
+
+    async def _start_session_receivers(self) -> None:
+        """A receiver for every session identity session_bindings.json names beside this account's own credentials
+        file (session_identity.bound_credentials_paths). Never fails connect(): an unreadable registry or a receiver that
+        cannot start is logged and the rest go on."""
+        try:
+            paths = si.bound_credentials_paths(self.settings)
+        except Exception as e:  # noqa: BLE001 - session identities never stop this account's receiving
+            logger.warning("[%s] session_bindings_unreadable detail=%s", self.name, e)
+            return
+        for path in paths:
+            try:
+                await self._ensure_receiver(path)
+            except Exception as e:  # noqa: BLE001 - one identity never stops the others
+                logger.warning("[%s] session_receiver_failed path=%s error=%s", self.name, path, type(e).__name__)
+
+    async def _ensure_receiver(self, path: Path) -> str:
+        """One receiver per bound credentials file, serialized (two registrations never start two streams for one
+        account) and refused once disconnect() began."""
+        if self._closing:
+            return "failed: adapter stopping"
+        lock = self._receiver_lock
+        if lock is None:
+            return "failed: adapter not running"
+        async with lock:
+            if self._closing:
+                return "failed: adapter stopping"
+            key = _path_key(path)
+            if key == _path_key(self.settings.credentials_path):
+                return "own"
+            current = self._session_receivers.get(key)
+            if current is not None and current.running():
+                return "running"
+            if current is not None:
+                try:
+                    await current.stop()  # a stopped or failed receiver is replaced, never run twice
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("[%s] session_receiver_stop_failed error=%s", self.name, type(e).__name__)
+                if self._closing:
+                    return "failed: adapter stopping"
+            try:
+                binding = si.binding_for_path(self.settings, Path(path))
+            except si.SessionIdentityError as e:  # no checked binding names this file: nothing starts for it
+                logger.warning("[%s] session_receiver_refused path=%s detail=%s", self.name, path, e)
+                return f"failed: {e}"
+            r = SessionReceiver(Path(path), self.settings, dial=self.dial, reconnect=self.reconnect, name=self.name,
+                                binding=binding)
+            self._session_receivers[key] = r
+            return "started" if await r.start() else r.note
+
+    async def _on_own_loop(self, coro: Any) -> Any:
+        """Await ``coro`` on the loop connect() ran on (where the receivers' tasks live), from whatever loop calls."""
+        loop = self._loop
+        try:
+            here = asyncio.get_running_loop()
+        except RuntimeError:
+            here = None
+        if loop is None or loop is here or not loop.is_running():
+            return await coro
+        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(coro, loop))
+
+    async def ensure_account_listener(self, path: Any) -> str:
+        """Receiving for the session identity whose credentials file is ``path`` (session_identity calls it after a
+        session bound a new account): "own" for this adapter's own file, "running" when a receiver runs already,
+        "started", or "failed: <why>". Never starts a receiver on a loop other than the adapter's own running one (a
+        tool's short-lived loop would take the stream down with it)."""
+        loop = self._loop
+        if loop is None or not loop.is_running() or self._closing:
+            return "failed: adapter not running"
+        return await self._on_own_loop(self._ensure_receiver(Path(path)))
+
+    def receiver_for(self, path: Any) -> Any:
+        """The receiver of the credentials file ``path``: this adapter for its own file, the session receiver of a bound
+        session identity, else None. Never another account's: the tools update a mirror or read a stream state only of
+        the account they act as."""
+        key = _path_key(path)
+        if key == _path_key(self.settings.credentials_path):
+            return self if self.api is not None else None
+        return self._session_receivers.get(key)
+
+    async def account_deleted(self, path: Any) -> None:
+        """tokenbar_account_delete succeeded for ``path``: this adapter stops for good when it is its own account
+        (stop_for_deleted_account), a session identity's receiver stops alone otherwise."""
+        r = self.receiver_for(path)
+        if r is not None:
+            await self._on_own_loop(r.stop_for_deleted_account())  # the receivers' tasks live on connect()'s loop
+
+    def credentials_rotated(self, path: Any, creds: rc.Credentials, jwt: Optional[str]) -> bool:
+        """The master token of ``path`` was rotated: its receiver logs in with the new one from now on (the open stream
+        stays up). False when no receiver here holds that account."""
+        r = self.receiver_for(path)
+        if r is self:
+            if self.api is None:
+                return False
+            _redact.secrets.update(s for s in (creds.master_token, jwt) if s)
+
+            def _apply() -> None:
+                if self.api is not None:
+                    self.api.set_credentials(creds, jwt)
+                    _redact.secrets.update(self.api.secrets())
+
+            loop = self._loop
+            try:
+                here = asyncio.get_running_loop()
+            except RuntimeError:
+                here = None
+            if loop is not None and loop.is_running() and loop is not here:
+                loop.call_soon_threadsafe(_apply)
+            else:
+                _apply()
+            return True
+        if r is None:
+            return False
+        r.credentials_rotated(creds, jwt)
         return True
 
     async def _register(self, origin: str, path) -> rc.Credentials:
@@ -480,6 +823,18 @@ class TokenbarAdapter(BasePlatformAdapter):
 
     async def disconnect(self) -> None:
         global _ACTIVE
+        # No new receiver from here on, and no tool finds this adapter any more, before anything is awaited.
+        self._closing = True
+        if _ACTIVE is self:
+            _ACTIVE = None
+        # Every session identity's receiver stops with the adapter: with no live adapter nothing could reach them. One
+        # that fails to stop never keeps the others (or this account's lock) running.
+        for receiver in list(self._session_receivers.values()):
+            try:
+                await receiver.stop()
+            except Exception as e:  # noqa: BLE001
+                logger.warning("[%s] session_receiver_stop_failed error=%s", self.name, type(e).__name__)
+        self._session_receivers.clear()
         if self.loop_runner:
             await self.loop_runner.stop()
         if self.core:
