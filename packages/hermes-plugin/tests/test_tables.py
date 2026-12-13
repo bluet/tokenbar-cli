@@ -317,11 +317,17 @@ def test_table_tool_names_schemas_and_texts_equal_receive_core_byte_for_byte():
     bun = shutil.which("bun")
     if bun is None:
         pytest.skip("bun not found: the TypeScript side was not compared")
-    cases = json.dumps([[c[0], c[1], c[2], c[3], c[4]] for c in CASES])
-    parse = json.dumps(PARSE)
+    stdin_data = json.dumps({
+        "cases": [[c[0], c[1], c[2], c[3], c[4]] for c in CASES],
+        "parse": PARSE,
+        "sinceValues": SINCE_VALUES,
+        "fn": TS_FN,
+        "notice": {"table_id": "team-r", "request_id": JR},
+    })
     script = (
         "import * as t from './packages/receive-core/src/tables.ts';"
         "import { TokenbarApi } from './packages/receive-core/src/api.ts';"
+        "const { cases, parse, sinceValues, fn: FN, notice: NOTICE } = await Bun.stdin.json();"
         "const O = 'https://t.example';"
         # The Bar sign-in (Step 3) answered as the server does: POST /tokens an OTK, POST /session a Bar JWT; every Table
         # route then answers the case.
@@ -331,15 +337,12 @@ def test_table_tool_names_schemas_and_texts_equal_receive_core_byte_for_byte():
         " if (p === '/tokens') return Response.json({ otk: 'tbo_parity' }, { status: 201 });"
         " if (p === '/session') return Response.json({ bar_jwt: 'b.e30.s', expires_at: '2100-01-01T00:00:00.000Z' });"
         " return new Response(JSON.stringify(json), { status, headers: { 'Content-Type': 'application/json', ...headers } }); } });"
-        f"const FN = {json.dumps(TS_FN)};"
         "const PARSE = {" + ",".join(f"{json.dumps(k)}: {v}" for k, v in TS_PARSE.items()) + "};"
-        f"const cases = {cases}; const parse = {parse}; const sinceValues = {json.dumps(SINCE_VALUES)};"
         "const answers = []; const details = []; const secrets = [];"
         "for (const [name, args, status, json, headers] of cases) {"
         " const input = PARSE[name](args);"
         " try { const r = await t[FN[name]](api(status, json, headers), input); answers.push(r.text); details.push(r.details); secrets.push(r.secret ?? null); }"
         " catch (e) { answers.push('ERR ' + e.message); details.push(null); secrets.push(null); } }"
-        f"const NOTICE = {json.dumps({'table_id': 'team-r', 'request_id': JR})};"
         "process.stdout.write(JSON.stringify({"
         " names: t.TABLE_TOOL_NAMES,"
         " tools: Object.fromEntries(t.TABLE_TOOL_NAMES.map((n) => [n, [t.TABLE_TOOLS[n].description, t.TABLE_TOOLS[n].inputSchema.properties, t.TABLE_TOOLS[n].inputSchema.required ?? []]])),"
@@ -352,7 +355,7 @@ def test_table_tool_names_schemas_and_texts_equal_receive_core_byte_for_byte():
         " sinceRule: t.TABLE_SINCE_RULE, sinceOk: sinceValues.map((v) => t.tableSinceOk(v)),"
         " answers, details, secrets }));"
     )
-    out = subprocess.run([bun, "-e", script], cwd=REPO, capture_output=True, text=True, timeout=60)
+    out = subprocess.run([bun, "-e", script], input=stdin_data, cwd=REPO, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     ts = json.loads(out.stdout)
     assert ts["names"] == TWELVE
