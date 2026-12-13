@@ -8,15 +8,18 @@
 //   - tokenbar_send presents the invite as the Tokenbar-Invite header, never echoes it, and refuses a
 //     malformed one without calling the server;
 //   - an invite_redeemed notice is a content-free system line in the main session (extra members dropped);
-//   - a 413 send reads refused: body_too_large with the server's limit.
+//   - a 413 send reads refused: body_too_large with the server's limit;
+//   - tokenbar_send's subject, reply_to and thread_id are checked before any request, and the answer and details name
+//     the thread (details never the subject; the log names only which members were given).
 import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveCredentials } from "@tokenbar/receive-core";
+import { SEND_THREAD_PROPERTIES, saveCredentials } from "@tokenbar/receive-core";
 import { startFakeTokenbar, type FakeTokenbar } from "@tokenbar/receive-core/testing/fake-tokenbar.ts";
 import { AccountRuntime } from "../account.ts";
 import { resolveTokenbarAccount } from "../config.ts";
+import { UNKNOWN_THREAD_REASON } from "../outbound.ts";
 import { INVITE_TOOL_NAMES, inviteToolFactories } from "../tools.ts";
 import { createFakeHost, type FakeHost } from "./fake-host.ts";
 
@@ -117,6 +120,33 @@ describe("invite and send tools (D49)", () => {
     const tool = inviteToolFactories({ config: () => s.host.cfg as never, account: () => s.rt }).tokenbar_send(MAIN_CTX)!;
     expect(textOf(await tool.execute("t1", { to: PEER, body: "x", invite: "tbi_short" }))).toStartWith("Refused: invite");
     expect(s.server.posts).toHaveLength(0);
+  });
+
+  it("tokenbar_send: subject, reply_to and thread_id are checked before any request; details name the thread, never the subject", async () => {
+    const s = await setup();
+    const THD = "thd_0123456789abcdefABCDEFGH";
+    const PARENT = "msg_0123456789abcdefABCDEFGH";
+    const tool = inviteToolFactories({ config: () => s.host.cfg as never, account: () => s.rt }).tokenbar_send(MAIN_CTX)!;
+    const props = (tool.parameters as unknown as { properties: Record<string, unknown> }).properties;
+    expect(props).toMatchObject({ subject: SEND_THREAD_PROPERTIES.subject, reply_to: SEND_THREAD_PROPERTIES.reply_to, thread_id: SEND_THREAD_PROPERTIES.thread_id });
+    for (const [args, refusal] of [
+      [{ subject: "a\nb" }, "Refused: `subject` must be 1-200 characters on one line."],
+      [{ reply_to: THD }, "Refused: `reply_to` must be a message id (msg_ and 24 letters or digits)."],
+      [{ thread_id: "thd_x" }, "Refused: `thread_id` must be a thread id (thd_ and 24 letters or digits)."],
+    ] as const) {
+      expect(textOf(await tool.execute("t0", { to: PEER, body: "x", order: false, ...args }))).toBe(refusal);
+    }
+    expect(s.server.posts).toHaveLength(0);
+    s.server.postAnswers.push(() => Response.json({ accepted: true, message_id: "msg_t1", thread_id: THD, reply_to: PARENT }, { status: 202 }));
+    const out = await tool.execute("t1", { to: PEER, body: "my answer", order: false, subject: " Re: plan ", reply_to: PARENT });
+    expect(s.server.posts[0]).toMatchObject({ subject: "Re: plan", reply_to: PARENT });
+    expect(textOf(out)).toBe(`Tokenbar: accepted by ${PEER} (msg_t1, thread_id ${THD}, reply_to ${PARENT}).`);
+    expect(out.details).toMatchObject({ to: PEER, outcomes: ["accepted"], thread_id: THD, reply_to: PARENT });
+    expect(JSON.stringify(out.details)).not.toContain("Re: plan");
+    for (const l of s.logs) expect(l).not.toContain("Re: plan");
+    expect(s.logs.some((l) => l.includes("thread_members") && l.includes("subject,reply_to"))).toBe(true);
+    s.server.postAnswers.push(() => Response.json({ type: "about:blank", status: 400, title: "Bad Request", detail: "Unknown or unavailable parent message or thread." }, { status: 400 }));
+    expect(textOf(await tool.execute("t2", { to: PEER, body: "again", order: false, thread_id: THD }))).toBe(`Tokenbar: refused by ${PEER}: HTTP 400 ${UNKNOWN_THREAD_REASON}.`);
   });
 
   it("a 413 reads refused: body_too_large with the server's limit", async () => {

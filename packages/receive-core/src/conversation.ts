@@ -13,7 +13,8 @@
 import { isAddress } from "./origin.ts";
 import type { BeerTransfer } from "./envelope.ts";
 import { beerMarkNote, withBeerMark } from "./beer.ts";
-import { UNTRUSTED_PREAMBLE, oneLine, wrapUntrusted } from "./untrusted.ts";
+import type { ThreadFields } from "./threads.ts";
+import { UNTRUSTED_PREAMBLE, oneLine, threadWrap, wrapUntrusted } from "./untrusted.ts";
 
 export const CONVERSATION_TOOL_NAME = "tokenbar_conversation";
 export const CONVERSATION_DEFAULT_LIMIT = 10;
@@ -45,7 +46,8 @@ export function parseConversationArgs(args: Readonly<Record<string, unknown>>): 
   return { peer, limit: raw };
 }
 
-export interface ConversationItem {
+/** One kept message; its thread fields (thread_id, subject, reply_to) are shown in the wrapper when present. */
+export interface ConversationItem extends ThreadFields {
   readonly id: string;
   readonly body: string;
   readonly posted_at: string;
@@ -66,7 +68,7 @@ export function conversationText(peer: string, items: readonly ConversationItem[
   const notices = items.some((m) => m.kind === "notice") ? ' Messages marked kind="notice" need no answer.' : "";
   const head = `${items.length} message(s) from ${who}, oldest first${more}, including those its own conversation already showed. ${UNTRUSTED_PREAMBLE} This read changes nothing: it marks nothing read and sends nothing.${notices}`;
   const blocks = items.map((m) =>
-    withBeerMark(m, wrapUntrusted({ id: m.id, from: peer, body: m.body, posted_at: m.posted_at, format: m.format, released_from_hold: m.released_from_hold === true, ...(m.kind === "notice" ? { kind: "notice" as const } : {}) })),
+    withBeerMark(m, wrapUntrusted({ id: m.id, from: peer, body: m.body, posted_at: m.posted_at, format: m.format, released_from_hold: m.released_from_hold === true, ...(m.kind === "notice" ? { kind: "notice" as const } : {}), ...threadWrap(m) })),
   );
   const note = beerMarkNote(items);
   return `${head}\n\n${blocks.join("\n\n")}${note === "" ? "" : `\n\n${note.trim()}`}`;

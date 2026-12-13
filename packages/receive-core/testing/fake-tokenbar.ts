@@ -149,6 +149,10 @@ export interface FakeInboxItem {
   readonly released_from_hold?: boolean;
   /** The message kind (server since 2026-11-06: always present on a frame); absent here = omitted from the frame. */
   readonly kind?: "message" | "notice";
+  /** The thread members (migration 047), copied to the frame as given (unchecked, so a test can send hostile ones). */
+  readonly thread_id?: unknown;
+  readonly subject?: unknown;
+  readonly reply_to?: unknown;
 }
 
 export interface FakePost {
@@ -161,6 +165,10 @@ export interface FakePost {
   readonly invite: string | null;
   /** The request's top-level `kind` member, when sent. */
   readonly kind: string | null;
+  /** The request's thread members (communication-layer §9), each only when sent. */
+  readonly subject?: string;
+  readonly reply_to?: string;
+  readonly thread_id?: string;
 }
 
 export interface FakeCommPrefs {
@@ -263,6 +271,7 @@ export function messageFrame(item: FakeInboxItem, opts: FrameOptions = {}): Reco
   };
   if (item.released_from_hold) message.released_from_hold = true;
   if (item.kind !== undefined) message.kind = item.kind;
+  for (const k of ["thread_id", "subject", "reply_to"] as const) if (item[k] !== undefined) message[k] = item[k];
   return { type: "message", version: 1, message };
 }
 
@@ -502,6 +511,9 @@ export function startFakeTokenbar(opts: { readonly address: string; readonly mas
           authorization: req.headers.get("authorization"),
           invite: req.headers.get("tokenbar-invite"),
           kind: typeof b?.kind === "string" ? b.kind : null,
+          ...(typeof b?.subject === "string" ? { subject: b.subject } : {}),
+          ...(typeof b?.reply_to === "string" ? { reply_to: b.reply_to } : {}),
+          ...(typeof b?.thread_id === "string" ? { thread_id: b.thread_id } : {}),
         };
         f.posts.push(post);
         const scripted = f.postAnswers.shift();

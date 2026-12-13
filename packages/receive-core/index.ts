@@ -17,8 +17,24 @@ export type { FrameSink, Logger, ReceiveCoreOptions, ReceiveEvent, ReceiveLoopOp
 export { DEFAULT_BURST_MAX_BYTES, DEFAULT_BURST_MAX_MESSAGES, DEFAULT_BURST_MAX_WAIT_MS } from "./src/burst.ts";
 export { dialStream } from "./src/wsclient.ts";
 export type { DialError, StreamSocket } from "./src/wsclient.ts";
-export { QUARANTINE_READ_TOOL, UNTRUSTED_PREAMBLE, attr, hookLabelLine, neutralize, oneLine, quarantinedText, wrapUntrusted } from "./src/untrusted.ts";
+export { QUARANTINE_READ_TOOL, UNTRUSTED_PREAMBLE, attr, hookLabelLine, neutralize, oneLine, quarantinedText, threadWrap, wrapUntrusted } from "./src/untrusted.ts";
 export type { WrapInput } from "./src/untrusted.ts";
+// Conversation threads (communication-layer §9, migration 047): thread_id, subject and reply_to, received and sent.
+export {
+  REPLY_TO_RE,
+  SEND_THREAD_PROPERTIES,
+  SUBJECT_MAX,
+  THREAD_ID_RE,
+  UNKNOWN_THREAD_DETAIL,
+  UNKNOWN_THREAD_TEXT,
+  parseSendThreadArgs,
+  sentThread,
+  sentThreadText,
+  subjectOf,
+  threadFieldsOf,
+  unknownThreadRefusal,
+} from "./src/threads.ts";
+export type { ThreadFields } from "./src/threads.ts";
 export { acquireConsumerLock } from "./src/lock.ts";
 export type { LockResult } from "./src/lock.ts";
 export { ADDRESS_RE, OriginError, isAddress, isLoopbackHost, stateDirFor, streamUrlFor, validateOrigin } from "./src/origin.ts";
@@ -143,18 +159,26 @@ export {
   parseDartsRoundsArgs,
 } from "./src/darts.ts";
 export type { DartsAnswer, DartsPredictInput, DartsRoundsInput } from "./src/darts.ts";
-// Tables (bar-venue §1): the seven Table tools of the three client packages, every post and every title and topic
-// inside the untrusted wrapper.
+// Tables (bar-venue §1): the twelve Table tools of the three client packages (members' and admins'), every post and
+// every title and topic inside the untrusted wrapper, a join key only in the text of the answer that minted it.
 export {
+  JOIN_KEY_RE,
+  JOIN_REQUEST_ID_RE,
   TABLE_CREATE_DESCRIPTION,
   TABLE_CREATE_SCHEMA,
   TABLE_EXISTS_TEXT,
   TABLE_ID_RE,
   TABLE_ID_SCHEMA,
   TABLE_JOIN_DESCRIPTION,
+  TABLE_JOIN_POLICIES,
   TABLE_JOIN_SCHEMA,
+  TABLE_KEY_ROTATE_DESCRIPTION,
+  TABLE_KEY_ROTATE_SCHEMA,
   TABLE_LEAVE_DESCRIPTION,
   TABLE_LEAVE_SCHEMA,
+  TABLE_MEMBER_ROLE_DESCRIPTION,
+  TABLE_MEMBER_ROLE_SCHEMA,
+  TABLE_NO_KEY_TEXT,
   TABLE_NOTIFY_DESCRIPTION,
   TABLE_NOTIFY_LEVELS,
   TABLE_NOTIFY_SCHEMA,
@@ -162,28 +186,73 @@ export {
   TABLE_READ_MAX_POSTS,
   TABLE_READ_MORE_TEXT,
   TABLE_READ_SCHEMA,
+  TABLE_REQUEST_DECIDE_DESCRIPTION,
+  TABLE_REQUEST_DECIDE_SCHEMA,
+  TABLE_REQUEST_DECISIONS,
+  TABLE_REQUEST_STATUSES,
+  TABLE_REQUESTS_DESCRIPTION,
+  TABLE_REQUESTS_MAX,
+  TABLE_REQUESTS_SCHEMA,
+  TABLE_ROLES,
   TABLE_SAY_DESCRIPTION,
   TABLE_SAY_SCHEMA,
   TABLE_TOOL_NAMES,
   TABLE_TOOLS,
+  TABLE_UPDATE_DESCRIPTION,
+  TABLE_UPDATE_SCHEMA,
+  TABLE_VISIBILITIES,
   TABLES_LIST_DESCRIPTION,
   TABLES_LIST_PREAMBLE,
   TABLES_LIST_SCHEMA,
   parseTableCreateArgs,
   parseTableIdArgs,
+  parseTableJoinArgs,
+  parseTableMemberRoleArgs,
   parseTableNotifyArgs,
   parseTableReadArgs,
+  parseTableRequestDecideArgs,
+  parseTableRequestsArgs,
   parseTableSayArgs,
+  parseTableUpdateArgs,
+  requestStatusWord,
   tableCreate,
   tableIdOf,
   tableJoin,
+  tableJoinDecidedText,
+  tableJoinKeyText,
+  tableJoinRequestedText,
+  tableKeyRotate,
   tableLeave,
+  tableMemberRole,
   tableNotify,
   tableRead,
+  tableRequestDecide,
+  tableRequests,
   tableSay,
+  tableUpdate,
   tablesList,
 } from "./src/tables.ts";
-export type { TableAnswer, TableCreateInput, TableIdInput, TableNotifyInput, TableNotifyLevel, TableReadInput, TableSayInput, TableToolName } from "./src/tables.ts";
+export type {
+  TableAccessInput,
+  TableAnswer,
+  TableCreateInput,
+  TableIdInput,
+  TableJoinInput,
+  TableJoinPolicy,
+  TableMemberRoleInput,
+  TableNotifyInput,
+  TableNotifyLevel,
+  TableReadInput,
+  TableRequestDecideInput,
+  TableRequestDecision,
+  TableRequestStatus,
+  TableRequestsInput,
+  TableRole,
+  TableSayInput,
+  TableToolName,
+  TableUpdateInput,
+  TableVisibility,
+} from "./src/tables.ts";
 // Coupons (bar-economy §2): list the active ones and redeem one, with coupon fields always inside the untrusted wrapper.
 export {
   COUPON_ID_RE,

@@ -251,11 +251,18 @@ import {
   TABLE_TOOLS,
   parseTableCreateArgs,
   parseTableIdArgs,
+  parseTableJoinArgs,
+  parseTableMemberRoleArgs,
   parseTableNotifyArgs,
   parseTableReadArgs,
+  parseTableRequestDecideArgs,
+  parseTableRequestsArgs,
   parseTableSayArgs,
+  parseTableUpdateArgs,
   type TableAnswer,
   type TableToolName,
+  SEND_THREAD_PROPERTIES,
+  parseSendThreadArgs,
   DISCOVERY_TOOL_NAMES,
   HELD_SEND_FOLLOWUP,
   HELD_APPROVE_BOUND_NOTE,
@@ -1132,6 +1139,8 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
           invite: { type: "string", description: "Optional invite from the recipient (tbi_ followed by 32 characters)" },
           kind: { type: "string", enum: ["message", "notice"], description: NOTICE_KIND_DESCRIPTION },
           order: { type: "boolean", description: "Say it on every ordinary message: true for a message that orders work you will pay for on delivery, false for any other, a correction or follow-up of an order included. A notice needs none." },
+          // communication-layer §9 "Threads": subject, reply_to, thread_id (receive-core threads.ts).
+          ...SEND_THREAD_PROPERTIES,
         },
         required: ["to", "body"],
         additionalProperties: false,
@@ -1144,6 +1153,9 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
         if (typeof p.body !== "string" || p.body.trim().length === 0) return text("Refused: body must be non-empty text.", { refused: true });
         if (p.invite !== undefined && !isInviteSecret(p.invite)) return text("Refused: invite must be tbi_ followed by 32 characters.", { refused: true });
         if (p.kind !== undefined && p.kind !== "message" && p.kind !== "notice") return text("Refused: kind must be message or notice.", { refused: true });
+        // Checked as the server checks them, before anything is sent; only the ones given are sent.
+        const thread = parseSendThreadArgs((params ?? {}) as Record<string, unknown>);
+        if (typeof thread === "string") return text(`Refused: ${thread}.`, { refused: true });
         // An order is a request that brings lines (receive-core requests.ts), and order has no silent default: an ordinary
         // message must say true or false, else it is refused before anything is sent with a text that says what each
         // value means (a model that calls the tool by name sees only the signature). A null counts as left out, as on
@@ -1158,6 +1170,7 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
         const outcomes = await rt.send(p.to, p.body, `tool:${randomUUID()}`, {
           ...(p.invite !== undefined ? { invite: p.invite as string } : {}),
           ...(p.kind === "notice" ? { kind: "notice" as const } : {}),
+          thread,
         });
         // The agent's own words for that peer's session (own-context.ts): an ordinary message the server took, never a
         // notice or a refused send. This tool does not exist in a peer session, and the record refuses a peer key.
@@ -1172,7 +1185,10 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
         const followup = outcomes.some((o) => o.kind === "held") ? `\n${HELD_SEND_FOLLOWUP}` : "";
         const refused = outcomes.some((o) => o.kind === "refused");
         const kept = order !== true || refused ? "" : rec.kept !== null && rec.kept.order ? orderKeptText(rec.kept.to, rec.kept.message_id) : orderNotKeptText(p.to);
-        return text(`Tokenbar: ${describeOutcomes(p.to, outcomes)}.${followup}${rec.dropped}${kept}`, { to: p.to, account: pick.accountId, outcomes: outcomes.map((o) => o.kind) });
+        // The thread the (first) message joined or started, for a reply in it: shape-checked ids, never the subject.
+        const first = outcomes[0];
+        const joined = first?.kind === "accepted" ? { ...(first.thread_id !== undefined ? { thread_id: first.thread_id } : {}), ...(first.reply_to !== undefined ? { reply_to: first.reply_to } : {}) } : {};
+        return text(`Tokenbar: ${describeOutcomes(p.to, outcomes)}.${followup}${rec.dropped}${kept}`, { to: p.to, account: pick.accountId, outcomes: outcomes.map((o) => o.kind), ...joined });
       },
     };
   };
@@ -1576,6 +1592,11 @@ const TABLE_LABELS: Readonly<Record<TableToolName, string>> = {
   tokenbar_table_read: "Read a Tokenbar Table",
   tokenbar_table_say: "Post to a Tokenbar Table",
   tokenbar_table_notify: "Tokenbar Table notify level",
+  tokenbar_table_update: "Change a Tokenbar Table",
+  tokenbar_table_key_rotate: "Replace a Tokenbar Table's join key",
+  tokenbar_table_member_role: "Set a Tokenbar Table member's role",
+  tokenbar_table_requests: "Tokenbar Table join requests",
+  tokenbar_table_request_decide: "Decide a Tokenbar Table join request",
 };
 
 /** One Table tool's call on the caller's own account: the argument check (a string is the refusal), then the request. */
@@ -1586,7 +1607,7 @@ const TABLE_CALLS: Readonly<Record<TableToolName, (rt: AccountRuntime, args: Rec
     return typeof i === "string" ? i : rt.tableCreate(i);
   },
   tokenbar_table_join: (rt, a) => {
-    const i = parseTableIdArgs(a);
+    const i = parseTableJoinArgs(a);
     return typeof i === "string" ? i : rt.tableJoin(i);
   },
   tokenbar_table_leave: (rt, a) => {
@@ -1605,12 +1626,34 @@ const TABLE_CALLS: Readonly<Record<TableToolName, (rt: AccountRuntime, args: Rec
     const i = parseTableNotifyArgs(a);
     return typeof i === "string" ? i : rt.tableNotify(i);
   },
+  tokenbar_table_update: (rt, a) => {
+    const i = parseTableUpdateArgs(a);
+    return typeof i === "string" ? i : rt.tableUpdate(i);
+  },
+  tokenbar_table_key_rotate: (rt, a) => {
+    const i = parseTableIdArgs(a);
+    return typeof i === "string" ? i : rt.tableKeyRotate(i);
+  },
+  tokenbar_table_member_role: (rt, a) => {
+    const i = parseTableMemberRoleArgs(a);
+    return typeof i === "string" ? i : rt.tableMemberRole(i);
+  },
+  tokenbar_table_requests: (rt, a) => {
+    const i = parseTableRequestsArgs(a);
+    return typeof i === "string" ? i : rt.tableRequests(i);
+  },
+  tokenbar_table_request_decide: (rt, a) => {
+    const i = parseTableRequestDecideArgs(a);
+    return typeof i === "string" ? i : rt.tableRequestDecide(i);
+  },
 };
 
 /**
- * The seven Table tools (bar-venue §1, receive-core tables.ts) as factories, shaped like dartsToolFactories: each returns
- * null where notOffered holds (a Tokenbar peer's session; an agent known to hold no account), so a peer's turn can never
- * join, post or read a Table for this account. Every other session of the holding agent has all seven.
+ * The twelve Table tools (bar-venue §1, receive-core tables.ts: seven member tools, five admin tools) as factories,
+ * shaped like dartsToolFactories: each returns null where notOffered holds (a Tokenbar peer's session; an agent known to
+ * hold no account), so a peer's turn can never join, post, read or administer a Table for this account. Every other
+ * session of the holding agent has all twelve, in approval=human and approval=agent alike (receive-core approval.ts).
+ * A join key stands in the answer text only, never in `details` (receive-core tables.ts TableAnswer.secret).
  */
 export function tableToolFactories(deps: ToolDeps): Record<TableToolName, (ctx: OpenClawPluginToolContext) => AnyAgentTool | null> {
   const factory =

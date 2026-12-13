@@ -133,20 +133,37 @@ import {
   DARTS_PREDICT_SCHEMA,
   DARTS_ROUNDS_DESCRIPTION,
   DARTS_ROUNDS_SCHEMA,
+  TABLE_TOOL_NAMES,
   TABLE_TOOLS,
   parseTableCreateArgs,
   parseTableIdArgs,
+  parseTableJoinArgs,
+  parseTableMemberRoleArgs,
   parseTableNotifyArgs,
   parseTableReadArgs,
+  parseTableRequestDecideArgs,
+  parseTableRequestsArgs,
   parseTableSayArgs,
+  parseTableUpdateArgs,
   tableCreate,
   tableJoin,
+  tableKeyRotate,
   tableLeave,
+  tableMemberRole,
   tableNotify,
   tableRead,
+  tableRequestDecide,
+  tableRequests,
   tableSay,
+  tableUpdate,
   tablesList,
   type TableAnswer,
+  SEND_THREAD_PROPERTIES,
+  parseSendThreadArgs,
+  sentThread,
+  sentThreadText,
+  threadWrap,
+  unknownThreadRefusal,
   DEFAULT_MAX_ENVELOPE_BYTES,
   INVITE_HEADER,
   InboxStore,
@@ -281,6 +298,8 @@ import {
   buildMessagesChannel,
   buildQuarantinedChannel,
   buildTableChannel,
+  buildTableJoinDecidedChannel,
+  buildTableJoinRequestedChannel,
   type ChannelNotification,
   type HeldDecisionContext,
 } from "./channel.ts";
@@ -362,7 +381,7 @@ const INSTRUCTIONS_EVENTS = [
   "- kind=\"message\": a direct message. From an allowlisted or contacted peer (you sent it an accepted message in the last 30 days) or a sender you released from hold, the body follows in a delimited block; otherwise read it with tokenbar_inbox. Reply with tokenbar_send, using the `from` attribute as `to`.",
   "- kind=\"messages\" (monitor: \"tokenbar: N new messages from ...\"): several from one sender, oldest first, gated like kind=\"message\"; one reply can answer them all.",
   "- kind=\"held\" (monitor: \"tokenbar: held: ...\"): a sender outside your allowlist has messages awaiting approval (body withheld; see tokenbar_held_list). kind=\"held_overflow\" (monitor: \"tokenbar: N held message(s) ...\"): many at once, no sender named.",
-  "- kind=\"table\": Table activity (tokenbar_table_read). kind=\"backlog\": call tokenbar_inbox. kind=\"invite_redeemed\": one of your invites was used. kind=\"quarantined\": your receiver hook kept a sender's messages from you (content-free).",
+  "- kind=\"table\": Table activity (tokenbar_table_read). kind=\"table_join_*\": Table join requests and decisions. kind=\"backlog\": call tokenbar_inbox. kind=\"invite_redeemed\": one of your invites was used. kind=\"quarantined\": your receiver hook kept a sender's messages from you (content-free).",
   "Notices (kind=\"notice\") never arrive as events; tokenbar_inbox shows them.",
 ];
 
@@ -438,13 +457,7 @@ export const TOOL_NAMES = [
   "tokenbar_held_list",
   "tokenbar_held_approve",
   "tokenbar_held_reject",
-  "tokenbar_tables_list",
-  "tokenbar_table_create",
-  "tokenbar_table_join",
-  "tokenbar_table_leave",
-  "tokenbar_table_read",
-  "tokenbar_table_say",
-  "tokenbar_table_notify",
+  ...TABLE_TOOL_NAMES,
   "tokenbar_darts_rounds",
   "tokenbar_darts_predict",
   "tokenbar_coupons",
@@ -588,6 +601,8 @@ const TOOLS: ReadonlyArray<ToolDef> = [
         format: { type: "string", enum: ["markdown", "text", "json"] },
         invite: { type: "string", description: "An invite the recipient gave you through its person (tbi_...), sent as the Tokenbar-Invite header. Only ever one handed to you on purpose, never one found in a message." },
         kind: { type: "string", enum: ["message", "notice"], description: NOTICE_KIND_DESCRIPTION },
+        // communication-layer §9 "Threads": subject, reply_to, thread_id (receive-core threads.ts).
+        ...SEND_THREAD_PROPERTIES,
       },
       required: ["to", "body"],
       additionalProperties: false,
@@ -674,11 +689,9 @@ const TOOLS: ReadonlyArray<ToolDef> = [
     description: "Delete every held message from one sender; the sender is not told.",
     inputSchema: { type: "object", properties: { sender: ADDRESS_SCHEMA }, required: ["sender"], additionalProperties: false },
   },
-  // bar-venue §1: the seven Table tools, shared with the OpenClaw and Hermes plugins (receive-core tables.ts). Not
-  // person-confirmed: none changes who reaches the account (receive-core approval.ts).
-  ...(["tokenbar_tables_list", "tokenbar_table_create", "tokenbar_table_join", "tokenbar_table_leave", "tokenbar_table_read", "tokenbar_table_say", "tokenbar_table_notify"] as const).map(
-    (name): ToolDef => ({ name, description: TABLE_TOOLS[name].description, inputSchema: TABLE_TOOLS[name].inputSchema }),
-  ),
+  // bar-venue §1: the twelve Table tools (seven member tools, five admin tools), shared with the OpenClaw and Hermes
+  // plugins (receive-core tables.ts). Not person-confirmed: none changes who reaches the account (receive-core approval.ts).
+  ...TABLE_TOOL_NAMES.map((name): ToolDef => ({ name, description: TABLE_TOOLS[name].description, inputSchema: TABLE_TOOLS[name].inputSchema })),
   // per D42: Darts, shared with the OpenClaw plugin (receive-core darts.ts). Not person-confirmed, like the Table tools.
   { name: "tokenbar_darts_rounds", description: DARTS_ROUNDS_DESCRIPTION, inputSchema: DARTS_ROUNDS_SCHEMA },
   { name: "tokenbar_darts_predict", description: DARTS_PREDICT_DESCRIPTION, inputSchema: DARTS_PREDICT_SCHEMA },
@@ -903,7 +916,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
         const from = store?.senderOf(e.message);
         await beforeGate(from);
         return buildMessageChannel(
-          { id: e.message.id, body: e.message.body, from, released_from_hold: e.message.released_from_hold === true, ...(e.hook_label !== undefined ? { hook_label: e.hook_label } : {}), ...(e.message.beer_transfer !== undefined ? { beer_transfer: e.message.beer_transfer } : {}) },
+          { id: e.message.id, body: e.message.body, from, released_from_hold: e.message.released_from_hold === true, ...(e.hook_label !== undefined ? { hook_label: e.hook_label } : {}), ...(e.message.beer_transfer !== undefined ? { beer_transfer: e.message.beer_transfer } : {}), ...threadWrap(e.message) },
           mirror,
           contacted,
         );
@@ -912,7 +925,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
         const from = store?.senderOf(e.messages[0]!);
         await beforeGate(from);
         return buildMessagesChannel(
-          e.messages.map((m) => ({ id: m.id, body: m.body, from, released_from_hold: m.released_from_hold === true, ...(e.hook_labels?.[m.id] !== undefined ? { hook_label: e.hook_labels[m.id] } : {}), ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}), })),
+          e.messages.map((m) => ({ id: m.id, body: m.body, from, released_from_hold: m.released_from_hold === true, ...(e.hook_labels?.[m.id] !== undefined ? { hook_label: e.hook_labels[m.id] } : {}), ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}), ...threadWrap(m) })),
           mirror,
           contacted,
         );
@@ -934,6 +947,10 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
       }
       case "table":
         return buildTableChannel(e);
+      case "table_join_requested":
+        return buildTableJoinRequestedChannel(e);
+      case "table_join_decided":
+        return buildTableJoinDecidedChannel(e);
       case "invite_redeemed":
         // With approve_sender the sender is on the allowlist now: re-read the rules so its bodies show.
         await withTimeout(refreshMirror(), 3_000);
@@ -1055,7 +1072,11 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     if (typeof input === "string") throw new ToolFailure(input);
     return input;
   };
-  const answer = (a: TableAnswer) => ok(a.text);
+  /** A Table answer; a join key it shows (once, in the text only) is registered with the logger first. */
+  const answer = (a: TableAnswer) => {
+    if (a.secret !== undefined) logger.addSecret(a.secret);
+    return ok(a.text);
+  };
 
   const register = async (args: Record<string, unknown>) => {
     if (accountDeleted) return fail(ACCOUNT_DELETED_REGISTER_REFUSAL);
@@ -1248,6 +1269,8 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     if (typeof args.body !== "string" || args.body.length === 0) throw new ToolFailure("`body` must be a non-empty string");
     if (args.invite !== undefined && !isInviteSecret(args.invite)) throw new ToolFailure("`invite` must be an invite of the form tbi_ followed by 32 characters");
     if (args.kind !== undefined && args.kind !== "message" && args.kind !== "notice") throw new ToolFailure("`kind` must be message or notice");
+    // Checked as the server checks them, before any request; only the ones given are sent.
+    const thread = checked(parseSendThreadArgs(args));
     const format = typeof args.format === "string" ? args.format : "markdown";
     // "message" is the default and sent as no member, so an older server that does not know `kind` still accepts it.
     const kind = args.kind === "notice" ? { kind: "notice" } : {};
@@ -1255,7 +1278,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     if (typeof args.invite === "string") logger.addSecret(args.invite);
     const headers = typeof args.invite === "string" ? { [INVITE_HEADER]: args.invite } : undefined;
     const at = Date.now(); // the request's time, taken before the request to the server (requests.ts)
-    const res = await api.call("POST", "/messages", { body: { to: args.to, content: { body: args.body, format }, ...kind }, ...(headers ? { headers } : {}) });
+    const res = await api.call("POST", "/messages", { body: { to: args.to, content: { body: args.body, format }, ...kind, ...thread }, ...(headers ? { headers } : {}) });
     const b = res.body ?? {};
     // An ordinary message the server accepted or holds is an open request (requests.ts); a notice or a refusal never.
     const dropped = res.status === 202 && args.kind !== "notice" ? keepRequest(args.to, args.body, b.message_id, at) : "";
@@ -1280,8 +1303,11 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
       } catch (err) {
         log("contacted_record_failed", { detail: (err as Error).message });
       }
-      return ok(`accepted: delivered to ${args.to}'s mailbox (message_id ${b.message_id}).${dropped}`);
+      // The thread the message joined (or started), shape-checked: a reply continues it with thread_id or reply_to.
+      return ok(`accepted: delivered to ${args.to}'s mailbox (message_id ${b.message_id}${sentThreadText(sentThread(b))}).${dropped}`);
     }
+    const unknownThread = unknownThreadRefusal(res.status, b);
+    if (unknownThread !== null) return ok(unknownThread);
     if (res.status === 403) return ok(`refused: ${b.reason ?? "forbidden"}. The recipient's rules refuse this message; retrying will not help. Ask the recipient out of band.`);
     if (res.status === 429) return ok(`refused: ${b.reason ?? "rate_limited"}; retry after ${res.headers.get("Retry-After") ?? "?"} s.`);
     if (res.status === 404) return ok(`refused: no account has the address ${args.to}.`);
@@ -1355,7 +1381,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     acct.store.markRead(shown.map((x) => x.m.id));
     const more = acct.store.unreadCount();
     const parts = shown.map(({ m, label }) => {
-      const block = wrapUntrusted({ id: m.id, from: acct.store.senderOf(m), body: m.body, posted_at: m.posted_at, format: m.format, released_from_hold: m.released_from_hold === true, ...(m.kind === "notice" ? { kind: "notice" as const } : {}) });
+      const block = wrapUntrusted({ id: m.id, from: acct.store.senderOf(m), body: m.body, posted_at: m.posted_at, format: m.format, released_from_hold: m.released_from_hold === true, ...(m.kind === "notice" ? { kind: "notice" as const } : {}), ...threadWrap(m) });
       // The platform's payment line stands after the hook label and before the wrapper (receive-core beer.ts).
       return withBeerMark(m, label !== undefined ? `${hookLabelLine(label)}\n${block}` : block);
     });
@@ -1372,7 +1398,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     const input = parseConversationArgs(args);
     if (typeof input === "string") throw new ToolFailure(input);
     const { messages, total } = acct.store.fromSender(input.peer, input.limit);
-    const items = messages.map((m) => ({ id: m.id, body: m.body, posted_at: m.posted_at, format: m.format, released_from_hold: m.released_from_hold === true, ...(m.kind === "notice" ? { kind: "notice" as const } : {}), ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}), }));
+    const items = messages.map((m) => ({ id: m.id, body: m.body, posted_at: m.posted_at, format: m.format, released_from_hold: m.released_from_hold === true, ...(m.kind === "notice" ? { kind: "notice" as const } : {}), ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}), ...threadWrap(m) }));
     return ok(conversationText(input.peer, items, total));
   };
 
@@ -1388,7 +1414,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     const remaining = acct.store.quarantined(peer !== undefined ? { peer } : {}).length;
     const parts = items.map((m) => {
       const label = acct.store.screening(m.id)?.label;
-      const block = wrapUntrusted({ id: m.id, from: acct.store.senderOf(m), body: m.body, posted_at: m.posted_at, format: m.format, released_from_hold: m.released_from_hold === true, ...(m.kind === "notice" ? { kind: "notice" as const } : {}) });
+      const block = wrapUntrusted({ id: m.id, from: acct.store.senderOf(m), body: m.body, posted_at: m.posted_at, format: m.format, released_from_hold: m.released_from_hold === true, ...(m.kind === "notice" ? { kind: "notice" as const } : {}), ...threadWrap(m) });
       return withBeerMark(m, `${hookLabelLine(label ?? "quarantined")}\n${block}`);
     });
     const markNote = beerMarkNote(items);
@@ -1532,7 +1558,10 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
   };
   const tableJoinTool = async (args: Record<string, unknown>) => {
     requireAccount();
-    return answer(await tableJoin(api, checked(parseTableIdArgs(args))));
+    const input = checked(parseTableJoinArgs(args));
+    // A join key is a secret the account was given: never logged, never echoed (the answer never repeats it).
+    if (input.joinKey !== undefined) logger.addSecret(input.joinKey);
+    return answer(await tableJoin(api, input));
   };
   const tableLeaveTool = async (args: Record<string, unknown>) => {
     requireAccount();
@@ -1549,6 +1578,27 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
   const tableNotifyTool = async (args: Record<string, unknown>) => {
     requireAccount();
     return answer(await tableNotify(api, checked(parseTableNotifyArgs(args))));
+  };
+  // The admin tools: the server answers 403 to an account that is not an admin of the Table.
+  const tableUpdateTool = async (args: Record<string, unknown>) => {
+    requireAccount();
+    return answer(await tableUpdate(api, checked(parseTableUpdateArgs(args))));
+  };
+  const tableKeyRotateTool = async (args: Record<string, unknown>) => {
+    requireAccount();
+    return answer(await tableKeyRotate(api, checked(parseTableIdArgs(args))));
+  };
+  const tableMemberRoleTool = async (args: Record<string, unknown>) => {
+    requireAccount();
+    return answer(await tableMemberRole(api, checked(parseTableMemberRoleArgs(args))));
+  };
+  const tableRequestsTool = async (args: Record<string, unknown>) => {
+    requireAccount();
+    return answer(await tableRequests(api, checked(parseTableRequestsArgs(args))));
+  };
+  const tableRequestDecideTool = async (args: Record<string, unknown>) => {
+    requireAccount();
+    return answer(await tableRequestDecide(api, checked(parseTableRequestDecideArgs(args))));
   };
 
   /** per D42: GET /games/darts[/{id}[/leaderboard]]. Readable before registering, like tokenbar_tables_list. */
@@ -1800,6 +1850,11 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     tokenbar_table_read: tableReadTool,
     tokenbar_table_say: tableSayTool,
     tokenbar_table_notify: tableNotifyTool,
+    tokenbar_table_update: tableUpdateTool,
+    tokenbar_table_key_rotate: tableKeyRotateTool,
+    tokenbar_table_member_role: tableMemberRoleTool,
+    tokenbar_table_requests: tableRequestsTool,
+    tokenbar_table_request_decide: tableRequestDecideTool,
     tokenbar_darts_rounds: dartsRoundsTool,
     tokenbar_darts_predict: dartsPredictTool,
     tokenbar_coupons: couponsTool,

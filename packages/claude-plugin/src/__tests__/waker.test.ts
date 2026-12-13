@@ -315,6 +315,26 @@ describe("which events run", () => {
     expect(r.calls).toHaveLength(2);
   });
 
+  it("join requests and decisions are Table events: they run only with --events table, one line per request", async () => {
+    const JR = "jr_0123456789abcdefABCDEFGH";
+    const requested: ReceiveEvent = { kind: "table_join_requested", table_id: "team-k", request_id: JR, at: "" };
+    const decided: ReceiveEvent = { kind: "table_join_decided", table_id: "team-k", request_id: JR, status: "accepted", at: "" };
+    const quiet = scriptedRunner([]);
+    const { waker: messageOnly } = await newWaker({ run: quiet.run });
+    messageOnly.onEvent(requested);
+    messageOnly.onEvent(decided);
+    await Bun.sleep(150);
+    expect(quiet.calls).toEqual([]);
+    const r = scriptedRunner([]);
+    const { waker } = await newWaker({ run: r.run, events: ["table"] });
+    waker.onEvent(requested);
+    await until(() => r.calls.length === 1 && !waker.busy, "join request run");
+    expect(r.calls[0]![4]).toBe(formatMonitorLine({ at: "", kind: "table_join_requested", table_id: "team-k", request_id: JR }, "human"));
+    waker.onEvent(decided);
+    await until(() => r.calls.length === 2, "decision run");
+    expect(r.calls[1]![4]).toBe(formatMonitorLine({ at: "", kind: "table_join_decided", table_id: "team-k", request_id: JR, status: "accepted" }, "human"));
+  });
+
   it("a held line names the step for the mode at that event: a tighten applies without a restart (in-session switch)", async () => {
     const r = scriptedRunner([]);
     let mode: "human" | "agent" = "agent";

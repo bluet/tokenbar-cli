@@ -14,9 +14,12 @@
 // A send may be a notice (`kind: "notice"`, needs no answer). "message" is the default and is sent as no
 // member, so an older server that does not know `kind` still accepts it. OpenClaw's Skill Workshop announcement is
 // never sent to a peer (isWorkshopNotice; channel.ts).
+// Threads (communication-layer §9): a send may carry subject, reply_to and thread_id (receive-core threads.ts, checked by
+// the caller). An accepted answer names the thread the message joined or started; a text split into several messages
+// keeps them in the first one's thread. A reply_to or thread_id this pair does not share is the server's uniform 400.
 
 import { createHash } from "node:crypto";
-import { INVITE_HEADER, isAddress, type TokenbarApi } from "@tokenbar/receive-core";
+import { INVITE_HEADER, isAddress, sentThread, sentThreadText, unknownThreadRefusal, type ThreadFields, type TokenbarApi } from "@tokenbar/receive-core";
 
 /** The server accepts bodies up to 64 KiB; longer text goes out as several messages. */
 export const MAX_BODY_BYTES = 60_000;
@@ -24,9 +27,13 @@ export const MAX_BODY_BYTES = 60_000;
 export const DEFAULT_MAX_RETRY_AFTER_MS = 30_000;
 
 export type SendOutcome =
-  | { readonly kind: "accepted"; readonly message_id: string }
+  /** `thread_id`/`reply_to`: the thread the server put the message in, shape-checked (absent from an older server). */
+  | { readonly kind: "accepted"; readonly message_id: string; readonly thread_id?: string; readonly reply_to?: string }
   | { readonly kind: "held"; readonly message_id: string }
   | { readonly kind: "refused"; readonly status: number; readonly reason: string; readonly retry_after_s?: number };
+
+/** The refusal reason of the server's uniform 400 for a reply_to or thread_id this pair does not share. */
+export const UNKNOWN_THREAD_REASON = "unknown_thread (the reply_to or thread_id is not a message or thread between you and this recipient; nothing was sent; send without them to start a new thread)";
 
 export interface SendOptions {
   /** Stable id of the logical send (e.g. the inbound message id plus reply index). */
@@ -38,6 +45,8 @@ export interface SendOptions {
   readonly invite?: string;
   /** "notice": the receiver never answers it automatically. Default: an ordinary message. */
   readonly kind?: "message" | "notice";
+  /** The thread members of the send (receive-core parseSendThreadArgs output): only the ones given are sent. */
+  readonly thread?: ThreadFields;
 }
 
 /** A reply or message-tool text that starts with this goes out as a notice, without the marker. */
@@ -155,11 +164,15 @@ export async function sendOne(api: TokenbarApi, to: string, text: string, part: 
   const maxWait = opts.maxRetryAfterMs ?? DEFAULT_MAX_RETRY_AFTER_MS;
   for (let attempt = 0; ; attempt += 1) {
     const res = await api.call("POST", "/messages", {
-      body: { to, content: { body: text, format: opts.format ?? "markdown" }, ...(opts.kind === "notice" ? { kind: "notice" } : {}) },
+      body: { to, content: { body: text, format: opts.format ?? "markdown" }, ...(opts.kind === "notice" ? { kind: "notice" } : {}), ...(opts.thread ?? {}) },
       headers: { "Idempotency-Key": idempotencyKey(opts.key, text, part, attempt), ...(opts.invite !== undefined ? { [INVITE_HEADER]: opts.invite } : {}) },
     });
     const b = res.body ?? {};
-    if (res.status === 202 && typeof b.message_id === "string") return { kind: b.held === true ? "held" : "accepted", message_id: b.message_id };
+    if (res.status === 202 && typeof b.message_id === "string") {
+      // A held send's answer names no thread (the message is not delivered yet).
+      return b.held === true ? { kind: "held", message_id: b.message_id } : { kind: "accepted", message_id: b.message_id, ...sentThread(b) };
+    }
+    if (unknownThreadRefusal(res.status, b) !== null) return { kind: "refused", status: 400, reason: UNKNOWN_THREAD_REASON };
     if (res.status === 429) {
       const seconds = Number(res.headers.get("Retry-After"));
       const waitMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : Number.POSITIVE_INFINITY;
@@ -178,15 +191,21 @@ export async function sendOne(api: TokenbarApi, to: string, text: string, part: 
   }
 }
 
-/** Send `text` to `to`, split into bounded pieces. Stops at the first refused piece. */
+/**
+ * Send `text` to `to`, split into bounded pieces. Stops at the first refused piece. The first piece carries the thread
+ * members given; once it is accepted into a thread, the later pieces continue that thread, so one long text stays one
+ * conversation (a held first piece names no thread: the later ones carry the members given).
+ */
 export async function sendDirect(api: TokenbarApi, to: string, text: string, opts: SendOptions): Promise<SendOutcome[]> {
   if (!isAddress(to)) return [{ kind: "refused", status: 400, reason: "the target is not a Tokenbar address (name@id.tokenbar.me)" }];
   const out: SendOutcome[] = [];
   const parts = splitUtf8(text);
+  let thread = opts.thread;
   for (let i = 0; i < parts.length; i += 1) {
-    const r = await sendOne(api, to, parts[i]!, i, opts);
+    const r = await sendOne(api, to, parts[i]!, i, { ...opts, ...(thread !== undefined ? { thread } : {}) });
     out.push(r);
     if (r.kind === "refused") break;
+    if (i === 0 && r.kind === "accepted" && r.thread_id !== undefined) thread = { thread_id: r.thread_id };
   }
   return out;
 }
@@ -196,7 +215,7 @@ export function describeOutcomes(to: string, outcomes: readonly SendOutcome[]): 
   return outcomes
     .map((o) =>
       o.kind === "accepted"
-        ? `accepted by ${to} (${o.message_id})`
+        ? `accepted by ${to} (${o.message_id}${sentThreadText(o)})`
         : o.kind === "held"
           ? `held by ${to} until it approves this sender (${o.message_id})`
           : `refused by ${to}: HTTP ${o.status} ${o.reason}${o.retry_after_s !== undefined ? `, retry after ${o.retry_after_s} s` : ""}`,

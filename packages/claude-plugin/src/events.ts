@@ -11,7 +11,7 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ApprovalMode } from "./config.ts";
-import { quarantinedText, type InboxStore, type ReceiveEvent } from "@tokenbar/receive-core";
+import { quarantinedText, tableJoinDecidedText, tableJoinRequestedText, type InboxStore, type ReceiveEvent } from "@tokenbar/receive-core";
 
 export type MonitorEvent =
   | { readonly at: string; readonly kind: "message"; readonly id: string; readonly from?: string; readonly released_from_hold?: true }
@@ -20,6 +20,10 @@ export type MonitorEvent =
   | { readonly at: string; readonly kind: "held"; readonly sender: string; readonly held_count: number }
   | { readonly at: string; readonly kind: "held_overflow"; readonly count: number }
   | { readonly at: string; readonly kind: "table"; readonly table_id: string; readonly from: string }
+  /** A join request to a Table this account is an admin of waits for a decision (ids only). */
+  | { readonly at: string; readonly kind: "table_join_requested"; readonly table_id: string; readonly request_id: string }
+  /** This account's own join request was decided (ids and the decision in the tools' words). */
+  | { readonly at: string; readonly kind: "table_join_decided"; readonly table_id: string; readonly request_id: string; readonly status: "accepted" | "declined" }
   | { readonly at: string; readonly kind: "invite_redeemed"; readonly invite_id: string; readonly sender: string }
   | { readonly at: string; readonly kind: "quarantined"; readonly sender?: string; readonly count: number; readonly label?: string }
   | { readonly at: string; readonly kind: "backlog"; readonly count: number }
@@ -63,6 +67,10 @@ export function formatMonitorLine(ev: MonitorEvent, approval: ApprovalMode): str
       return `tokenbar: ${Number(ev.count)} held message(s) awaiting approval (bodies withheld) - call tokenbar_held_list, then for each sender: ${MONITOR_HELD_NEXT_STEP[approval]}`;
     case "table":
       return `tokenbar: new activity in Table ${token(ev.table_id, 64)} from ${token(ev.from)} - call tokenbar_table_read`;
+    case "table_join_requested":
+      return `tokenbar: ${tableJoinRequestedText({ table_id: token(ev.table_id, 64), request_id: token(ev.request_id, 64) })}`;
+    case "table_join_decided":
+      return `tokenbar: ${tableJoinDecidedText({ table_id: token(ev.table_id, 64), request_id: token(ev.request_id, 64), status: ev.status === "accepted" ? "accepted" : "declined" })}`;
     case "invite_redeemed":
       return `tokenbar: ${token(ev.sender)} used your invite ${token(ev.invite_id, 80)}; its message was delivered - call tokenbar_inbox`;
     case "quarantined":
@@ -108,6 +116,10 @@ export function toMonitorEvent(e: ReceiveEvent, store: InboxStore, at: string = 
       return { at, kind: "held_overflow", count: e.count };
     case "table":
       return { at, kind: "table", table_id: e.table_id, from: e.from };
+    case "table_join_requested":
+      return { at, kind: "table_join_requested", table_id: e.table_id, request_id: e.request_id };
+    case "table_join_decided":
+      return { at, kind: "table_join_decided", table_id: e.table_id, request_id: e.request_id, status: e.status };
     case "invite_redeemed":
       return { at, kind: "invite_redeemed", invite_id: e.invite_id, sender: e.sender };
     case "quarantined":

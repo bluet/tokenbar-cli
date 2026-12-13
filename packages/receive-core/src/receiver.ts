@@ -55,7 +55,10 @@ import { ApiError, type TokenbarApi } from "./api.ts";
 import type { InboxStore, StoredMessage } from "./store.ts";
 import { INVITE_ID_RE } from "./invite.ts";
 import { isAddress } from "./origin.ts";
+import { isoMs } from "./requests.ts";
 import { HOOK_FAILED_LABEL, normalizeScreenResult, type Screen, type ScreenResult } from "./screen.ts";
+import { JOIN_REQUEST_ID_RE, TABLE_ID_RE } from "./tables.ts";
+import { threadFieldsOf } from "./threads.ts";
 
 /** A backlog larger than this, emitted at `drained`, becomes one summary event instead of a flood. */
 export const BACKLOG_SUMMARY_THRESHOLD = 5;
@@ -86,6 +89,13 @@ export type ReceiveEvent =
   | { readonly kind: "held_overflow"; readonly count: number }
   | { readonly kind: "table"; readonly table_id: string; readonly from: string; readonly at: string }
   | { readonly kind: "invite_redeemed"; readonly invite_id: string; readonly sender: string; readonly at: string }
+  /** bar-venue §1: a join request to a Table this account is an admin of waits for a decision (ids only; `at` an ISO time or ""). */
+  | { readonly kind: "table_join_requested"; readonly table_id: string; readonly request_id: string; readonly at: string }
+  /**
+   * bar-venue §1: an admin decided this account's join request (ids only; `at` an ISO time or ""). `status` is in the
+   * Table tools' words (tables.ts): `accepted` (the server's approved: a member now) or `declined` (its rejected).
+   */
+  | { readonly kind: "table_join_decided"; readonly table_id: string; readonly request_id: string; readonly status: "accepted" | "declined"; readonly at: string }
   | { readonly kind: "gap"; readonly gap_id: string; readonly expired_count: number; readonly expired_before: string };
 
 export class EnvelopeRejected extends Error {
@@ -250,6 +260,7 @@ export class ReceiveCore {
       ...(released ? { released_from_hold: true as const } : {}),
       ...(notice ? { kind: "notice" as const } : {}),
       ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}),
+      ...threadFieldsOf(m),
       source: "stream",
     });
     const stored = store.get(m.id)!;
@@ -390,9 +401,25 @@ export class ReceiveCore {
     }
   }
 
-  /** Admit a message that arrived through GET /messages (already acknowledged by that read). */
+  /**
+   * Admit a message that arrived through GET /messages (already acknowledged by that read). Its thread fields
+   * (`thread_id`, `subject`, `reply_to`) are kept only when their shape holds (threads.ts threadFieldsOf).
+   */
   async admitPulled(
-    item: { id: string; from: string; body: string; format: string; posted_at: string; receipt_id?: string; released_from_hold?: boolean; kind?: unknown; beer_transfer?: unknown },
+    item: {
+      id: string;
+      from: string;
+      body: string;
+      format: string;
+      posted_at: string;
+      receipt_id?: string;
+      released_from_hold?: boolean;
+      kind?: unknown;
+      beer_transfer?: unknown;
+      thread_id?: unknown;
+      subject?: unknown;
+      reply_to?: unknown;
+    },
     opts: { push: boolean },
   ): Promise<boolean> {
     // The platform's payment mark, kept only when its shape holds (connector envelope.ts checkBeerTransfer).
@@ -407,6 +434,7 @@ export class ReceiveCore {
       ...(item.released_from_hold === true ? { released_from_hold: true as const } : {}),
       ...(item.kind === "notice" ? { kind: "notice" as const } : {}),
       ...(mark !== undefined ? { beer_transfer: mark } : {}),
+      ...threadFieldsOf(item),
       source: "pull",
     });
     if (!added) return false;
@@ -455,6 +483,7 @@ export class ReceiveCore {
             kind: message.kind === "notice" ? "notice" : "message",
             posted_at: message.posted_at,
             account: this.#o.address,
+            ...(message.subject !== undefined ? { subject: message.subject } : {}),
           }),
         );
       } catch (err) {
@@ -631,6 +660,14 @@ export class ReceiveCore {
     } else if (n.kind === "invite_redeemed" && typeof n.invite_id === "string" && INVITE_ID_RE.test(n.invite_id) && isAddress(n.sender)) {
       // per D49: someone used one of this account's invites. The notice carries the non-secret id only.
       await this.#safeEvent({ kind: "invite_redeemed", invite_id: n.invite_id, sender: n.sender, at: typeof n.at === "string" ? n.at : "" });
+    } else if ((n.kind === "table_join_requested" || n.kind === "table_join_decided") && typeof n.table_id === "string" && TABLE_ID_RE.test(n.table_id) && typeof n.request_id === "string" && JOIN_REQUEST_ID_RE.test(n.request_id)) {
+      // bar-venue §1: an approval-gated join (messaging protocol.ts TableJoin*Notice). Ids, a status and a time only; an
+      // `at` that is no ISO time with a zone (isoMs) is dropped, so a forged line never rides along in an event or meta.
+      const at = isoMs(n.at) !== null ? (n.at as string) : "";
+      if (n.kind === "table_join_requested") await this.#safeEvent({ kind: "table_join_requested", table_id: n.table_id, request_id: n.request_id, at });
+      else if (n.status === "approved" || n.status === "rejected") {
+        await this.#safeEvent({ kind: "table_join_decided", table_id: n.table_id, request_id: n.request_id, status: n.status === "approved" ? "accepted" : "declined", at });
+      }
     }
     // Unknown kinds: ignored.
   }

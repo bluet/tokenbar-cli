@@ -4,7 +4,13 @@
 // and the serialized payload must fit the configured byte limit. A failed check prevents admission
 // and acknowledgement.
 
-export interface InboundMessage {
+import { threadFieldsOf, type ThreadFields } from "./threads.ts";
+
+/**
+ * One validated `message` frame. The thread fields (ThreadFields: additive frame members since migration 047) are kept
+ * only when their shape holds (threads.ts threadFieldsOf); a malformed one is dropped and never fails the frame.
+ */
+export interface InboundMessage extends ThreadFields {
   readonly id: string;
   readonly from_id: string;
   /**
@@ -114,6 +120,7 @@ export function validateInbound(
       posted_at: m.posted_at,
       recipient: typeof m.recipient === "string" ? m.recipient : undefined,
       ...(checkBeerTransfer(m.beer_transfer) !== undefined ? { beer_transfer: checkBeerTransfer(m.beer_transfer) } : {}),
+      ...threadFieldsOf(m),
     },
   };
 }

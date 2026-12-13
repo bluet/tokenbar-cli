@@ -67,9 +67,10 @@ export function approvalWarning(raw: string | undefined): ApprovalWarning | null
 // admission-policy write that is not a pure clear, invite creation, held approve. Each plugin maps "needs the person"
 // onto its runtime (a confirm prompt, a person-only command, a refusal naming one); the classification is shared here
 // and mirrored in the Hermes plugin (receive.py allowlist_change / policy_change, parity test).
-// Not widening: the seven Table tools (tables.ts: list, create, join, leave, read, say, notify) change no rule about who
-// reaches the account, since a Table post never passes the receiver rules and a Table notice carries no body, so they run
-// without the person's surface in approval=human.
+// Not widening: the twelve Table tools (tables.ts: list, create, join, leave, read, say, notify, and the admin tools
+// update, key_rotate, member_role, requests, request_decide) change no rule about who reaches the account, since a Table
+// post never passes the receiver rules and a Table notice carries no body; accepting a join request lets an account into
+// that Table, never into this account's direct messages. So they run without the person's surface in approval=human.
 
 /** Whether a change lets more senders reach the account ("widen") or not ("narrow", which includes no change). */
 export type AdmissionChange = "widen" | "narrow";

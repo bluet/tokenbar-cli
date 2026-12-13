@@ -32,8 +32,13 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, re
 import { join } from "node:path";
 import type { ScreenDecision, ScreenResult } from "./screen.ts";
 import { checkBeerTransfer, type BeerTransfer } from "./envelope.ts";
+import { threadFieldsOf, type ThreadFields } from "./threads.ts";
 
-export interface StoredMessage {
+/**
+ * One admitted message. Its thread fields (ThreadFields: frame members and GET /messages fields since migration 047) are
+ * kept only when their shape holds (appendMessage checks them); a line written by an earlier build has none.
+ */
+export interface StoredMessage extends ThreadFields {
   readonly id: string;
   /** Sender account id from a WS frame (internal UUID); absent on pulled messages. */
   readonly from_id?: string;
@@ -238,7 +243,8 @@ export class InboxStore {
   appendMessage(m: NewMessage): boolean {
     this.refresh(); // another process may have admitted it
     if (this.#messages.has(m.id)) return false;
-    const rec: Record<string, unknown> = { t: "msg", ...m, admitted_at: m.admitted_at ?? new Date().toISOString() };
+    const { thread_id: _t, subject: _s, reply_to: _r, ...rest } = m;
+    const rec: Record<string, unknown> = { t: "msg", ...rest, ...threadFieldsOf(m), admitted_at: m.admitted_at ?? new Date().toISOString() };
     rec.beer_transfer = checkBeerTransfer(m.beer_transfer); // a malformed mark is not kept; undefined is dropped below
     for (const k of Object.keys(rec)) if (rec[k] === undefined) delete rec[k];
     this.#append(rec);

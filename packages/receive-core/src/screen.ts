@@ -34,6 +34,8 @@ export interface ScreenInput {
   readonly posted_at: string;
   /** This account's own address. */
   readonly account: string;
+  /** The sender's one-line subject (threads.ts), present only when the message has one: sender-written like the body. */
+  readonly subject?: string;
 }
 
 /** An in-process screen. A throw is treated as quarantine (fail closed). */

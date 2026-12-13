@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { TokenbarApi } from "@tokenbar/receive-core";
 import { startFakeTokenbar, type FakeTokenbar } from "@tokenbar/receive-core/testing/fake-tokenbar.ts";
-import { sendDirect, splitUtf8, MAX_BODY_BYTES } from "../outbound.ts";
+import { describeOutcomes, sendDirect, splitUtf8, MAX_BODY_BYTES, UNKNOWN_THREAD_REASON } from "../outbound.ts";
 
 const ME = "amber-fox-4729@tokenbar.me";
 const PEER = "bold-eagle-7@tokenbar.me";
@@ -75,6 +75,36 @@ describe("outbound sends", () => {
     s.server.postAnswers.push(() => Response.json({ type: "forbidden", reason: "blocked" }, { status: 403 }));
     const stopped = await sendDirect(s.api, PEER, text, { key: "long2" });
     expect(stopped).toEqual([{ kind: "refused", status: 403, reason: "blocked" }]);
+  });
+
+  it("threads: the members given go out; an accepted answer names the thread; later parts continue the first part's thread", async () => {
+    const s = setup();
+    const THD = "thd_0123456789abcdefABCDEFGH";
+    const PARENT = "msg_0123456789abcdefABCDEFGH";
+    s.server.postAnswers.push(() => Response.json({ accepted: true, message_id: "msg_t1", thread_id: THD, reply_to: PARENT, subject: "not read back" }, { status: 202 }));
+    const one = await sendDirect(s.api, PEER, "re", { key: "t", thread: { subject: "Plan", reply_to: PARENT } });
+    expect(one).toEqual([{ kind: "accepted", message_id: "msg_t1", thread_id: THD, reply_to: PARENT }]);
+    expect(s.server.posts[0]).toMatchObject({ subject: "Plan", reply_to: PARENT });
+    expect(describeOutcomes(PEER, one)).toBe(`accepted by ${PEER} (msg_t1, thread_id ${THD}, reply_to ${PARENT})`);
+    // A long text: the first part carries the members given, the second continues the thread the first one joined.
+    const text = "é".repeat(MAX_BODY_BYTES);
+    s.server.postAnswers.push(() => Response.json({ accepted: true, message_id: "msg_p1", thread_id: THD }, { status: 202 }));
+    const parts = await sendDirect(s.api, PEER, text, { key: "long", thread: { subject: "Report", reply_to: PARENT } });
+    expect(parts.map((o) => o.kind)).toEqual(["accepted", "accepted"]);
+    const [p1, p2] = s.server.posts.slice(1);
+    expect([p1!.subject, p1!.reply_to, p1!.thread_id]).toEqual(["Report", PARENT, undefined]);
+    expect([p2!.subject, p2!.reply_to, p2!.thread_id]).toEqual([undefined, undefined, THD]);
+    // No members given and an answer with no thread (an older server): nothing extra goes out.
+    await sendDirect(s.api, PEER, "plain", { key: "p" });
+    expect(Object.keys(s.server.posts.at(-1)!)).not.toContain("thread_id");
+  });
+
+  it("the server's uniform 400 for an unknown reply_to or thread_id is one plain refusal", async () => {
+    const s = setup();
+    s.server.postAnswers.push(() => Response.json({ type: "about:blank", status: 400, title: "Bad Request", detail: "Unknown or unavailable parent message or thread." }, { status: 400 }));
+    expect(await sendDirect(s.api, PEER, "x", { key: "u", thread: { reply_to: "msg_0123456789abcdefABCDEFGH" } })).toEqual([{ kind: "refused", status: 400, reason: UNKNOWN_THREAD_REASON }]);
+    s.server.postAnswers.push(() => Response.json({ type: "about:blank", status: 400, title: "Bad Request", detail: "`to` is required" }, { status: 400 }));
+    expect(await sendDirect(s.api, PEER, "x", { key: "u2" })).toEqual([{ kind: "refused", status: 400, reason: "about:blank" }]);
   });
 
   it("never sends to something that is not a Tokenbar address", async () => {

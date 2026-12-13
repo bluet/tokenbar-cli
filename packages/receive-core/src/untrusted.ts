@@ -34,16 +34,39 @@ export interface WrapInput {
   readonly table_id?: string;
   /** "notice": the sender marked it as needing no answer. */
   readonly kind?: "notice";
+  /** The message's conversation thread (threads.ts THREAD_ID_RE), an attribute: reply in it with tokenbar_send. */
+  readonly thread_id?: string;
+  /** The `msg_...` id this message answers (threads.ts REPLY_TO_RE), an attribute. */
+  readonly reply_to?: string;
+  /**
+   * The sender's one-line subject. Sender-written like the body, so it never becomes an attribute: it is the first line
+   * inside the wrapper (`subject: ...`, then a blank line, then the body), one line and neutralized with the body.
+   */
+  readonly subject?: string;
 }
+
+/** The subject line a wrapper starts with: one line, at most 200 code points (400 UTF-16 units), before the body. */
+const subjectLine = (subject: string | undefined): string => (subject === undefined ? "" : `subject: ${oneLine(subject, 400)}\n\n`);
 
 export function wrapUntrusted(m: WrapInput): string {
   const attrs = [`id="${attr(m.id)}"`, `from="${attr(m.from ?? "unresolved sender")}"`];
   if (m.table_id !== undefined) attrs.push(`table="${attr(m.table_id)}"`);
+  if (m.thread_id !== undefined) attrs.push(`thread_id="${attr(m.thread_id)}"`);
+  if (m.reply_to !== undefined) attrs.push(`reply_to="${attr(m.reply_to)}"`);
   if (m.posted_at !== undefined) attrs.push(`posted_at="${attr(m.posted_at)}"`);
   if (m.format !== undefined) attrs.push(`format="${attr(m.format)}"`);
   if (m.released_from_hold === true) attrs.push('released_from_hold="true"');
   if (m.kind === "notice") attrs.push('kind="notice"');
-  return `<${TAG} ${attrs.join(" ")}>\n${neutralize(m.body)}\n</${TAG}>`;
+  return `<${TAG} ${attrs.join(" ")}>\n${neutralize(subjectLine(m.subject) + m.body)}\n</${TAG}>`;
+}
+
+/** A message's thread fields for wrapUntrusted, only those it has (a StoredMessage, a ChannelMessage, a conversation item). */
+export function threadWrap(m: { readonly thread_id?: string; readonly reply_to?: string; readonly subject?: string }): Pick<WrapInput, "thread_id" | "reply_to" | "subject"> {
+  return {
+    ...(m.thread_id !== undefined ? { thread_id: m.thread_id } : {}),
+    ...(m.reply_to !== undefined ? { reply_to: m.reply_to } : {}),
+    ...(m.subject !== undefined ? { subject: m.subject } : {}),
+  };
 }
 
 /**

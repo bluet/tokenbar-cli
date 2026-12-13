@@ -137,11 +137,20 @@ import {
   dartsRounds,
   tableCreate,
   tableJoin,
+  tableJoinDecidedText,
+  tableJoinRequestedText,
+  tableKeyRotate,
   tableLeave,
+  tableMemberRole,
   tableNotify,
   tableRead,
+  tableRequestDecide,
+  tableRequests,
   tableSay,
+  tableUpdate,
   tablesList,
+  threadWrap,
+  type ThreadFields,
   effectivePolicy,
   ApprovalStateStore,
   inviteRedeemedText,
@@ -177,9 +186,14 @@ import {
   type TableAnswer,
   type TableCreateInput,
   type TableIdInput,
+  type TableJoinInput,
+  type TableMemberRoleInput,
   type TableNotifyInput,
   type TableReadInput,
+  type TableRequestDecideInput,
+  type TableRequestsInput,
   type TableSayInput,
+  type TableUpdateInput,
   type DeclaredSkill,
   type DiscoveryAnswer,
   type HeldFacts,
@@ -774,6 +788,13 @@ export class AccountRuntime {
         }
         return this.#systemLine(line, `tokenbar:table:${e.table_id}`, TABLE_LINE_REASON);
       }
+      // bar-venue §1: a join request waits for this account's decision, or this account's own request was decided.
+      // Content-free (ids, and the decision in the Table tools' words; receive-core checked both ids), a Table line like
+      // the one above: its turn stays in the session. One line per request: a newer notice replaces one that still waits.
+      case "table_join_requested":
+        return this.#systemLine(`Tokenbar: ${tableJoinRequestedText(e)}`, `tokenbar:table_join_requested:${e.request_id}`, TABLE_LINE_REASON);
+      case "table_join_decided":
+        return this.#systemLine(`Tokenbar: ${tableJoinDecidedText(e)}`, `tokenbar:table_join_decided:${e.request_id}`, TABLE_LINE_REASON);
       case "backlog":
         // Backlog summaries are not used (every message is handed off). Recorded, not surfaced.
         this.log("notice_ignored", { kind: e.kind });
@@ -816,6 +837,7 @@ export class AccountRuntime {
       ...(m.kind === "notice" ? { kind: "notice" as const } : {}),
       ...(labels[m.id] !== undefined ? { hook_label: labels[m.id] } : {}),
       ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}),
+      ...threadWrap(m),
     }));
     const admission = senderAdmission(this.#mirror, this.#contacted, sender);
     const allowlisted = admission === "allowlisted";
@@ -1052,6 +1074,7 @@ export class AccountRuntime {
         ...(m.kind === "notice" ? { kind: "notice" as const } : {}),
         ...(label !== undefined ? { hook_label: label } : {}),
         ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}),
+        ...threadWrap(m),
         allowlisted: this.#mirror.allows(from),
         off_list: this.#offList(),
         ...(senderAdmission(this.#mirror, this.#contacted, from) === "contacted" ? { contacted: true } : {}),
@@ -1072,7 +1095,7 @@ export class AccountRuntime {
     const { messages, total } = this.#store.fromSender(peer, limit);
     this.log("conversation_read", { peer: peer.toLowerCase(), returned: messages.length, total });
     return {
-      messages: messages.map((m) => ({ id: m.id, body: m.body, posted_at: m.posted_at, format: m.format, released_from_hold: m.released_from_hold === true, ...(m.kind === "notice" ? { kind: "notice" as const } : {}), ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}), })),
+      messages: messages.map((m) => ({ id: m.id, body: m.body, posted_at: m.posted_at, format: m.format, released_from_hold: m.released_from_hold === true, ...(m.kind === "notice" ? { kind: "notice" as const } : {}), ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}), ...threadWrap(m) })),
       total,
     };
   }
@@ -1097,6 +1120,7 @@ export class AccountRuntime {
         released_from_hold: m.released_from_hold === true,
         ...(m.kind === "notice" ? { kind: "notice" as const } : {}),
         ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}),
+        ...threadWrap(m),
         allowlisted: this.#mirror.allows(from),
         off_list: this.#offList(),
         ...(senderAdmission(this.#mirror, this.#contacted, from) === "contacted" ? { contacted: true } : {}),
@@ -1274,13 +1298,17 @@ export class AccountRuntime {
     };
   }
 
-  /** Send text to a peer (replies, the shared message tool, tokenbar_send). Never logs the text or the invite. */
-  async send(to: string, text: string, key: string, opts: { readonly invite?: string; readonly kind?: "message" | "notice" } = {}): Promise<SendOutcome[]> {
+  /**
+   * Send text to a peer (replies, the shared message tool, tokenbar_send). Never logs the text, the subject or the invite;
+   * `thread` (tokenbar_send's checked subject, reply_to, thread_id) is logged only as the names of the members given.
+   */
+  async send(to: string, text: string, key: string, opts: { readonly invite?: string; readonly kind?: "message" | "notice"; readonly thread?: ThreadFields } = {}): Promise<SendOutcome[]> {
     if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
-    const { invite, kind } = opts;
+    const { invite, kind, thread } = opts;
     if (invite !== undefined) this.#logger.addSecret(invite);
-    const outcomes = await sendDirect(this.#api, to, text, { key, sleep: this.#o.sleep, ...(invite !== undefined ? { invite } : {}), ...(kind === "notice" ? { kind } : {}) });
-    this.log("sent", { to, outcome: describeOutcomes(to, outcomes), ...(invite !== undefined ? { with_invite: true } : {}), ...(kind === "notice" ? { kind } : {}) });
+    const given = thread !== undefined ? Object.keys(thread) : [];
+    const outcomes = await sendDirect(this.#api, to, text, { key, sleep: this.#o.sleep, ...(invite !== undefined ? { invite } : {}), ...(kind === "notice" ? { kind } : {}), ...(given.length > 0 ? { thread } : {}) });
+    this.log("sent", { to, outcome: describeOutcomes(to, outcomes), ...(invite !== undefined ? { with_invite: true } : {}), ...(kind === "notice" ? { kind } : {}), ...(given.length > 0 ? { thread_members: given.join(",") } : {}) });
     return outcomes;
   }
 
@@ -1313,14 +1341,16 @@ export class AccountRuntime {
   }
 
   async tableCreate(input: TableCreateInput): Promise<TableAnswer> {
-    const answer = await tableCreate(this.#tableApi(), input);
+    const answer = this.#tableSecret(await tableCreate(this.#tableApi(), input));
     this.log("table_create", { table_id: input.tableId, outcome: answer.details.outcome, ...(answer.details.reason !== undefined ? { reason: answer.details.reason } : {}) });
     return answer;
   }
 
-  async tableJoin(input: TableIdInput): Promise<TableAnswer> {
+  async tableJoin(input: TableJoinInput): Promise<TableAnswer> {
+    // A join key is a secret this account was given: redacted from every log line before the request.
+    if (input.joinKey !== undefined) this.#logger.addSecret(input.joinKey);
     const answer = await tableJoin(this.#tableApi(), input);
-    this.log("table_join", { table_id: input.tableId, notify: answer.details.notify });
+    this.log("table_join", { table_id: input.tableId, outcome: answer.details.outcome ?? "joined", notify: answer.details.notify, ...(input.joinKey !== undefined ? { with_join_key: true } : {}) });
     return answer;
   }
 
@@ -1342,6 +1372,41 @@ export class AccountRuntime {
 
   async tableNotify(input: TableNotifyInput): Promise<TableAnswer> {
     return tableNotify(this.#tableApi(), input);
+  }
+
+  /** The admin tools (the server refuses an account that is no admin of the Table). Logs ids and outcomes, never a key. */
+  async tableUpdate(input: TableUpdateInput): Promise<TableAnswer> {
+    const answer = this.#tableSecret(await tableUpdate(this.#tableApi(), input));
+    this.log("table_update", { table_id: input.tableId, outcome: answer.details.outcome });
+    return answer;
+  }
+
+  async tableKeyRotate(input: TableIdInput): Promise<TableAnswer> {
+    const answer = this.#tableSecret(await tableKeyRotate(this.#tableApi(), input));
+    this.log("table_key_rotate", { table_id: input.tableId, outcome: answer.details.outcome });
+    return answer;
+  }
+
+  async tableMemberRole(input: TableMemberRoleInput): Promise<TableAnswer> {
+    const answer = await tableMemberRole(this.#tableApi(), input);
+    this.log("table_member_role", { table_id: input.tableId, member: input.contactRef.toLowerCase(), outcome: answer.details.outcome });
+    return answer;
+  }
+
+  async tableRequests(input: TableRequestsInput): Promise<TableAnswer> {
+    return tableRequests(this.#tableApi(), input);
+  }
+
+  async tableRequestDecide(input: TableRequestDecideInput): Promise<TableAnswer> {
+    const answer = await tableRequestDecide(this.#tableApi(), input);
+    this.log("table_request_decide", { table_id: input.tableId, request_id: input.requestId, outcome: answer.details.outcome });
+    return answer;
+  }
+
+  /** A join key an answer shows (once, in its text only) is redacted from every log line from now on. */
+  #tableSecret(answer: TableAnswer): TableAnswer {
+    if (answer.secret !== undefined) this.#logger.addSecret(answer.secret);
+    return answer;
   }
 
   #tableApi(): TokenbarApi {

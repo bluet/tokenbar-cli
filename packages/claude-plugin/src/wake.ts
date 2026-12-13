@@ -59,7 +59,7 @@ export const KILL_GRACE_MS = 5_000;
 
 export const WAKE_USAGE = "usage: node dist/wake.js [--events message,held,table] [--timeout S] -- <command> <args…> (one argument may be {line})";
 
-/** What may cause a run: admitted messages (default), held notices, Table notices. */
+/** What may cause a run: admitted messages (default), held notices, Table notices (activity, join requests and decisions). */
 export type WakeEventClass = "message" | "held" | "table";
 const EVENT_CLASSES: readonly WakeEventClass[] = ["message", "held", "table"];
 
@@ -211,6 +211,8 @@ export function wakeClassOf(e: ReceiveEvent): WakeEventClass | null {
     case "held_overflow":
       return "held";
     case "table":
+    case "table_join_requested":
+    case "table_join_decided":
       return "table";
     case "gap":
     case "quarantined":
@@ -395,13 +397,16 @@ export class Waker {
   }
 }
 
-/** One pending line per held sender, Table + sender, or invite: a newer event of the same key replaces the line. */
+/** One pending line per held sender, Table + sender, join request, or invite: a newer event of the same key replaces the line. */
 function extraKey(e: ReceiveEvent): string {
   switch (e.kind) {
     case "held":
       return `held:${e.sender.toLowerCase()}`;
     case "table":
       return `table:${e.table_id}:${e.from.toLowerCase()}`;
+    case "table_join_requested":
+    case "table_join_decided":
+      return `${e.kind}:${e.request_id}`;
     case "invite_redeemed":
       return `invite:${e.invite_id}`;
     default:

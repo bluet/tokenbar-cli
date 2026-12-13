@@ -554,6 +554,13 @@ class TokenbarAdapter(BasePlatformAdapter):
             logger.info("[%s] table notice (no turn) table=%s from=%s", self.name, rc.one_line(e["table_id"], 64),
                         rc.one_line(e["from"]))
             return
+        if kind in ("table_join_requested", "table_join_decided"):
+            # A join-request notice (ids, a status and a time; never what an account wrote) opens no turn either, for the
+            # same reason: the notices chat refuses the Table tools. Logged with receive-core's content-free text; a turn
+            # of the agent's own reads join requests with tokenbar_table_requests.
+            text = rc.table_join_requested_text(e) if kind == "table_join_requested" else rc.table_join_decided_text(e)
+            logger.info("[%s] table join notice (no turn) %s", self.name, text)
+            return
         if kind == "gap":
             logger.warning("[%s] %s message(s) expired unread before %s (gap %s)", self.name,
                            e["expired_count"], e["expired_before"], e["gap_id"])
@@ -920,8 +927,28 @@ class TokenbarAdapter(BasePlatformAdapter):
                 logger.info("[%s] redelivery_unknown_dropped peer=%s", self.name, peer)
                 return SendResult(success=True)
             key = recorded or f"reply:chat:{peer}"
+        # The reply's parent goes out as the POST's reply_to (communication-layer §9 "Threads"), read from the key and not
+        # from this call, so a ledger redelivery (no reply_to; the recorded key reused) posts the same body under the same
+        # Idempotency-Key, to which the server would answer 409 for another body. A key that names no msg_ id of the
+        # server's shape (reply:chat:<peer>, a host id of another form) sends none.
+        parent = key[len("reply:"):] if key.startswith("reply:") else ""
+        thread = {"reply_to": parent} if rc.REPLY_TO_RE.fullmatch(parent) else None
         try:
-            outcomes = await rc.send_direct(self.api, chat_id, text, key=key, kind=kind)
+            outcomes = await rc.send_direct(self.api, chat_id, text, key=key, kind=kind, thread=thread)
+            if thread is not None and outcomes and outcomes[0].unknown_thread:
+                # The two share no such parent (one from before threads existed, say), so nothing was sent: the reply
+                # still goes, in a new thread, once, under a key of its own. A redelivery repeats both steps (a refusal
+                # is never kept under a key) and the server replays the answer it gave the second.
+                logger.info("[%s] reply_thread_unknown peer=%s", self.name, peer)
+                outcomes = await rc.send_direct(self.api, chat_id, text, key=f"{key}:unthreaded", kind=kind)
+            elif thread is not None and outcomes and outcomes[0].kind == "refused" and outcomes[0].status == 409:
+                # idempotency_key_conflict (POST /messages' only 409): this key's first attempt went out before replies
+                # named their parent (recorded, then redelivered after an upgrade), so the server keeps that body under
+                # it. The same body again, without reply_to, reads the answer it kept instead of a false failure; its
+                # later pieces went out with no thread_id either, so they repeat without one (continue_thread=False),
+                # even when the replayed first answer names a thread.
+                logger.info("[%s] reply_key_conflict_unthreaded peer=%s", self.name, peer)
+                outcomes = await rc.send_direct(self.api, chat_id, text, key=key, kind=kind, continue_thread=False)
         except httpx.HTTPError as e:
             return SendResult(success=False, error=f"Tokenbar send failed: {type(e).__name__}", retryable=True,
                               error_kind="transient")

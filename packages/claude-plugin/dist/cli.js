@@ -375,10 +375,17 @@ function oneLine(value, max = 254) {
 function neutralize(body) {
   return body.replace(new RegExp(`<(/?)\\s*${TAG}`, "gi"), "&lt;$1" + TAG);
 }
+var subjectLine = (subject) => subject === undefined ? "" : `subject: ${oneLine(subject, 400)}
+
+`;
 function wrapUntrusted(m) {
   const attrs = [`id="${attr(m.id)}"`, `from="${attr(m.from ?? "unresolved sender")}"`];
   if (m.table_id !== undefined)
     attrs.push(`table="${attr(m.table_id)}"`);
+  if (m.thread_id !== undefined)
+    attrs.push(`thread_id="${attr(m.thread_id)}"`);
+  if (m.reply_to !== undefined)
+    attrs.push(`reply_to="${attr(m.reply_to)}"`);
   if (m.posted_at !== undefined)
     attrs.push(`posted_at="${attr(m.posted_at)}"`);
   if (m.format !== undefined)
@@ -388,8 +395,15 @@ function wrapUntrusted(m) {
   if (m.kind === "notice")
     attrs.push('kind="notice"');
   return `<${TAG} ${attrs.join(" ")}>
-${neutralize(m.body)}
+${neutralize(subjectLine(m.subject) + m.body)}
 </${TAG}>`;
+}
+function threadWrap(m) {
+  return {
+    ...m.thread_id !== undefined ? { thread_id: m.thread_id } : {},
+    ...m.reply_to !== undefined ? { reply_to: m.reply_to } : {},
+    ...m.subject !== undefined ? { subject: m.subject } : {}
+  };
 }
 function hookLabelLine(label) {
   return `hook label: ${neutralize(oneLine(label, 200))}`;
