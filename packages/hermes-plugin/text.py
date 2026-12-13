@@ -138,14 +138,32 @@ STORE_WRITE_REFUSED = (
     "(TOKENBAR_PEER_SELF_LEARNING=on), never a conversation. Do not retry.")
 
 
+def place_unknown_refused(tool: str) -> str:
+    """The error result of every tool, Tokenbar's and the host's, in a turn whose chat the plugin could not read after
+    the tokenbar platform registered (tools.session_place() "unknown"; tools._gate and tools.store_write_gate). No
+    setting gives a tool back there. ``tool`` is the tool's name (the hook's safe name, a plain name or "?")."""
+    return (f"Refused: {tool} does not run now: the Tokenbar plugin could not read which chat this turn belongs to, and "
+            "a chat another Tokenbar account opened must never reach this machine's tools, so every tool is refused "
+            "until it can. No setting changes this; the gateway log names the error. Do not retry.")
+
+
 def host_tools_refused(tool: str, place: str) -> str:
-    """The error result of any tool but Hermes' tool search and the Tokenbar tools in a peer chat and the notices chat
-    while TOKENBAR_PEER_HOST_TOOLS is off (tools.store_write_gate). ``tool`` is the hook's safe name (a plain name or
-    "?"); a place that is not "notices" (a peer chat, a place that could not be read) gets the peer chat's text."""
+    """The error result of any tool but Hermes' tool search and the Tokenbar tools (tools.store_write_gate): in a peer
+    chat and the notices chat while TOKENBAR_PEER_HOST_TOOLS is off, in a request conversation and a work conversation
+    while TOKENBAR_REQUEST_TOOLSETS names no tool set, and in a place that could not be read ("unknown",
+    place_unknown_refused). ``tool`` is the hook's safe name (a plain name or "?"); any other place gets the peer
+    chat's text."""
+    if place == "unknown":
+        return place_unknown_refused(tool)
     if place == "notices":
         return (f"Refused: {tool} does not run in the Tokenbar notices chat: this agent's Hermes setting "
                 "TOKENBAR_PEER_HOST_TOOLS keeps this machine's tools out of it. Decide held senders with the Tokenbar "
                 "tools this chat holds.")
+    if place in ("request", "work"):
+        return (f"Refused: {tool} does not run in this Tokenbar {place} conversation: another account's words can be "
+                "in it, and this agent's Hermes setting TOKENBAR_REQUEST_TOOLSETS names no host tool set, so only the "
+                "Tokenbar tools run here. Only this agent's Hermes config changes that, never a conversation. Do not "
+                "retry.")
     return (f"Refused: {tool} does not run in this conversation: another Tokenbar account opened it, and this agent's "
             "Hermes setting TOKENBAR_PEER_HOST_TOOLS keeps this machine's tools out of it. Answer that account here in "
             "words.")

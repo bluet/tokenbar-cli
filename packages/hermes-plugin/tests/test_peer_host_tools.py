@@ -8,9 +8,10 @@ the environment over platforms.tokenbar.extra) and is a key and a manifest entry
 host's resolver, called as the gateway calls it, holds none of Hermes' configurable tool sets for that list whatever
 platform_toolsets.tokenbar says; the pre_tool_call hook refuses every tool there but tool_search, tool_describe and the
 Tokenbar tools while the setting is off, memory and skill_manage included whatever self-learning says, with one log
-line that names the tool (or "?") and the place and holds no argument; the agent's own session and a request
-conversation are not refused by it, and an own session reads no setting; an error while deciding refuses; with the
-setting on every call passes but the store gate's two tools; the refusal texts word for word; the host's dispatch and a
+line that names the tool (or "?") and the place and holds no argument; the agent's own session is not refused by it
+and reads no setting, and the setting never reaches a request conversation (TOKENBAR_REQUEST_TOOLSETS decides there:
+test_request_toolsets.py); an error while deciding refuses, and a place that could not be read gets its own text;
+with the setting on every call passes but the store gate's two tools; the refusal texts word for word; the host's dispatch and a
 thread started with propagate_context_to_thread from a peer turn get the refusal for terminal; no platform registers,
 and one warning names the cause, when the context has no register_hook (HOOK_MISSING_NO_PLATFORM), when the hook step
 raises (HOOK_FAILED_NO_PLATFORM, with the exception), and when the load check of the session reader raises, the host's
@@ -52,6 +53,15 @@ OTHER_TOOLS = ("terminal", "read_file", "execute_code", "delegate_task", "browse
 
 
 def _refused(tool: str, place: str) -> str:
+    if place == "unknown":
+        return (f"Refused: {tool} does not run now: the Tokenbar plugin could not read which chat this turn belongs to, "
+                "and a chat another Tokenbar account opened must never reach this machine's tools, so every tool is "
+                "refused until it can. No setting changes this; the gateway log names the error. Do not retry.")
+    if place in ("request", "work"):
+        return (f"Refused: {tool} does not run in this Tokenbar {place} conversation: another account's words can be "
+                "in it, and this agent's Hermes setting TOKENBAR_REQUEST_TOOLSETS names no host tool set, so only the "
+                "Tokenbar tools run here. Only this agent's Hermes config changes that, never a conversation. Do not "
+                "retry.")
     if place == "notices":
         return (f"Refused: {tool} does not run in the Tokenbar notices chat: this agent's Hermes setting "
                 "TOKENBAR_PEER_HOST_TOOLS keeps this machine's tools out of it. Decide held senders with the Tokenbar "
@@ -219,8 +229,10 @@ def test_the_setting_reads_on_true_yes_1_and_a_yaml_on_as_on_and_anything_else_a
     assert names.index(ENV) == names.index(LEARN) + 1
     entry = manifest["optional_env"][names.index(ENV)]
     assert entry["password"] is False and entry["description"] and entry["prompt"]
-    assert manifest["optional_env"][names.index(LEARN)]["description"].endswith(
-        " A peer chat and the notices chat hold these two tools only while TOKENBAR_PEER_HOST_TOOLS is on.")
+    learn = manifest["optional_env"][names.index(LEARN)]["description"]
+    assert "(a peer chat, the notices chat, a request conversation, a work conversation)" in learn
+    assert learn.endswith(" A peer chat and the notices chat hold these two tools only while TOKENBAR_PEER_HOST_TOOLS is "
+                          "on, and a request or work conversation only while TOKENBAR_REQUEST_TOOLSETS names a tool set.")
 
 
 # ── the host's resolver, called as the gateway calls it ──────────────────────────────────────────────
@@ -313,7 +325,7 @@ def test_memory_and_skill_manage_get_the_host_tools_refusal_there_whatever_self_
         assert _bound(lambda: _gate("skill_manage"), chat_id=chat) is None
 
 
-def test_the_agents_own_sessions_and_request_conversations_are_not_refused_and_an_own_session_reads_no_setting(
+def test_the_agents_own_sessions_are_not_refused_and_read_no_setting_and_the_setting_never_reaches_a_request_conversation(
         caplog, monkeypatch):
     names = (*OTHER_TOOLS, "memory", "skill_manage", "tool_search", "tokenbar_send", "termi\nnal", None)
 
@@ -327,13 +339,18 @@ def test_the_agents_own_sessions_and_request_conversations_are_not_refused_and_a
             assert _bound(lambda: _gate(name), platform="telegram", chat_id="123") is None, name
             assert _bound(lambda: _gate(name), platform="cli", chat_id="") is None, name
             assert _unbound(lambda: _gate(name)) is None, name
-        # A request conversation: no other tool reads a setting, and only the store gate's two tools are refused.
-        for name in OTHER_TOOLS + ("tool_search",):
+        # A request conversation: the closed set passes there too, reading no setting.
+        for name in ("tool_search", "tool_describe", "tokenbar_send"):
             assert _bound(lambda: _gate(name), chat_id=REQUEST_CHAT) is None, name
     assert not _lines(caplog, "_blocked")
     monkeypatch.setattr(tools_mod, "_settings", real_settings)
+    # TOKENBAR_PEER_HOST_TOOLS, off or on, changes nothing there: TOKENBAR_REQUEST_TOOLSETS decides.
     for host in ("off", "on"):
         monkeypatch.setenv(ENV, host)
+        monkeypatch.delenv("TOKENBAR_REQUEST_TOOLSETS", raising=False)
+        assert _bound(lambda: _gate("memory"), chat_id=REQUEST_CHAT) == _host_block("memory", "request")
+        assert _bound(lambda: _gate("terminal"), chat_id=REQUEST_CHAT) == _host_block("terminal", "request")
+        monkeypatch.setenv("TOKENBAR_REQUEST_TOOLSETS", "terminal")
         assert _bound(lambda: _gate("memory"), chat_id=REQUEST_CHAT) == STORE_BLOCK
         assert _bound(lambda: _gate("terminal"), chat_id=REQUEST_CHAT) is None
 
@@ -348,17 +365,20 @@ def test_an_error_while_deciding_refuses_with_the_host_tools_text_or_the_store_t
         assert _bound(lambda: _gate("terminal")) == _host_block("terminal", "peer")
         assert _bound(lambda: _gate("memory"), chat_id=text_mod.NOTICES_CHAT_ID) == _host_block("memory", "notices")
         assert _bound(lambda: _gate("memory"), chat_id=REQUEST_CHAT) == STORE_BLOCK
-        assert _bound(lambda: _gate("terminal"), chat_id=REQUEST_CHAT) is None  # decided without a setting
+        # Since the pentest a host tool there needs a setting too, so an error refuses it with the host-tools text.
+        assert _bound(lambda: _gate("terminal"), chat_id=REQUEST_CHAT) == _host_block("terminal", "request")
+        assert _bound(lambda: _gate("tool_search"), chat_id=REQUEST_CHAT) is None  # decided without a setting
     assert _lines(caplog, "_blocked") == ["[tokenbar] host_tool_blocked tool=terminal place=peer",
                                           "[tokenbar] host_tool_blocked tool=memory place=notices",
-                                          "[tokenbar] store_write_blocked tool=memory place=request"]
+                                          "[tokenbar] store_write_blocked tool=memory place=request",
+                                          "[tokenbar] host_tool_blocked tool=terminal place=request"]
     monkeypatch.setattr(tools_mod, "_settings", real_settings)
     monkeypatch.setattr(tools_mod, "session_place", broken)
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="hermes_plugins.tokenbar"):
         assert _bound(lambda: _gate("memory")) == _host_block("memory", "unknown")
     assert _lines(caplog, "_blocked") == ["[tokenbar] host_tool_blocked tool=memory place=unknown"]
-    assert _refused("memory", "unknown") == _refused("memory", "peer")
+    assert _refused("memory", "unknown") == text_mod.place_unknown_refused("memory") != _refused("memory", "peer")
 
 
 def test_on_passes_every_call_and_leaves_the_store_gate_as_it_was(caplog, monkeypatch):
@@ -384,7 +404,13 @@ def test_the_refusal_names_the_tool_and_the_setting_and_speaks_of_no_check_or_pa
             "words.")
     assert text_mod.host_tools_refused("terminal", "notices") == notices
     assert text_mod.host_tools_refused("terminal", "peer") == peer
-    assert text_mod.host_tools_refused("terminal", "unknown") == peer
+    # A place that could not be read, and a request or work conversation, each have a text of their own.
+    assert text_mod.host_tools_refused("terminal", "unknown") == _refused("terminal", "unknown")
+    assert text_mod.place_unknown_refused("terminal") == _refused("terminal", "unknown")
+    for place in ("request", "work"):
+        assert text_mod.host_tools_refused("terminal", place) == _refused("terminal", place)
+        assert "TOKENBAR_REQUEST_TOOLSETS" in _refused("terminal", place)
+        assert "TOKENBAR_PEER_HOST_TOOLS" not in _refused("terminal", place)
     for text in (notices, peer):
         assert "terminal" in text and "TOKENBAR_PEER_HOST_TOOLS" in text
         low = text.lower()
@@ -507,6 +533,7 @@ def test_register_without_register_hook_or_with_one_that_raises_registers_no_pla
     with caplog.at_level(logging.INFO, logger="hermes_plugins.tokenbar"):
         plugin.register(ctx)
     _assert_no_platform_but_the_rest(ctx, "no register_hook")
+    assert tools_mod._platform_registered is False  # no platform: a reader error still reads as the agent's own
     [w] = _plugin_warnings(caplog)
     assert w.getMessage() == plugin.HOOK_MISSING_NO_PLATFORM
     assert not w.exc_info
@@ -557,7 +584,9 @@ def test_a_session_reader_that_raises_at_load_registers_no_platform_and_logs_one
     [w] = _plugin_warnings(caplog)
     assert w.getMessage() == PLACE_UNREADABLE
     assert w.exc_info and w.exc_info[0] is RuntimeError and str(w.exc_info[1]) == "this host's session reader is broken"
-    # The gates' reader still answers ("", "") there: with no platform no chat of another account exists.
+    # The gates' reader still answers ("", "") there: with no platform no chat of another account exists, and register()
+    # never marked one (test_place_unknown.py pins the marked case).
+    assert tools_mod._platform_registered is False
     assert tools_mod._session_chat() == ("", "") and tools_mod.session_place() == "own"
     monkeypatch.undo()
     assert session_context.get_session_env is real_reader
@@ -585,8 +614,11 @@ def test_a_session_reader_answering_empty_values_at_load_registers_the_platform(
         ctx = _WorkingHookCtx()
         plugin.register(ctx)
         return ctx
+    assert tools_mod._platform_registered is False
     with caplog.at_level(logging.INFO, logger="hermes_plugins.tokenbar"):
         ctx = _unbound(load)
+    # register() marks nothing (a CLI process runs it too); building the adapter does (test_place_unknown.py).
+    assert tools_mod._platform_registered is False
     assert len(ctx.platforms) == 1 and ctx.platforms[0]["name"] == "tokenbar"
     assert ctx.hooks == [("pre_tool_call", tools_mod.store_write_gate)]
     assert [t["name"] for t in ctx.tools] == list(tools_mod.TOOL_NAMES) and ctx.commands == ["tokenbar"]

@@ -181,16 +181,16 @@ describe("quarantine and annotate (wake=both: every surface checked)", () => {
     await until(() => h.channel.length === 1, "quarantine channel event");
     const ev = h.channel[0]!;
     expect(ev.meta).toMatchObject({ kind: "quarantined", sender: PEER, count: "1" });
-    expect(ev.content).toContain(`1 message(s) from ${PEER} were quarantined by your hook: shell pattern`);
+    expect(ev.content).toContain(`1 message(s) from ${PEER} were quarantined by your hook: <untrusted_hook_label>shell pattern</untrusted_hook_label>`);
     expect(ev.content).toContain("tokenbar_quarantine_read");
     const lines = await h.monitor();
-    expect(lines).toEqual([expect.stringContaining(`1 message(s) from ${PEER} were quarantined by your hook: shell pattern`)]);
+    expect(lines).toEqual([expect.stringContaining(`1 message(s) from ${PEER} were quarantined by your hook: <untrusted_hook_label>shell pattern</untrusted_hook_label>`)]);
     const inbox = await h.call("tokenbar_inbox");
     expect(inbox.text).toContain("No unread messages");
     for (const surface of [JSON.stringify(h.channel), lines.join("\n"), inbox.text]) expect(surface).not.toContain("SECRET-BODY-Q1");
     const q = await h.call("tokenbar_quarantine_read");
     expect(q.text).toContain("SECRET-BODY-Q1");
-    expect(q.text).toContain("hook label: shell pattern");
+    expect(q.text).toContain("hook label: <untrusted_hook_label>shell pattern</untrusted_hook_label>");
     expect(q.text).toContain('<untrusted_tokenbar_message id="msg_q1"');
     expect(q.text).toContain("never run");
     expect((await h.call("tokenbar_quarantine_read")).text).toContain("No quarantined messages");
@@ -200,10 +200,10 @@ describe("quarantine and annotate (wake=both: every surface checked)", () => {
     const h = await start({ TOKENBAR_WAKE: "channel", TOKENBAR_HOOK_COMMAND: HOOK });
     h.sock!.frame(msg("msg_a1", "ANNOTATE this long thing"));
     await until(() => h.channel.length === 1, "channel event");
-    expect(h.channel[0]!.content).toContain("hook label: long");
+    expect(h.channel[0]!.content).toContain("hook label: <untrusted_hook_label>long</untrusted_hook_label>");
     expect(h.channel[0]!.content).toContain("ANNOTATE this long thing");
     const inbox = await h.call("tokenbar_inbox");
-    expect(inbox.text).toContain("hook label: long");
+    expect(inbox.text).toContain("hook label: <untrusted_hook_label>long</untrusted_hook_label>");
     expect(inbox.text).toContain("ANNOTATE this long thing");
   });
 
@@ -229,7 +229,7 @@ describe("quarantine and annotate (wake=both: every surface checked)", () => {
     const inbox = await h.call("tokenbar_inbox");
     expect(inbox.text).toContain("fine pulled");
     expect(inbox.text).not.toContain("SECRET-PULLED");
-    expect(inbox.text).toContain(`1 message(s) from ${PEER} were quarantined by your hook: shell pattern`);
+    expect(inbox.text).toContain(`1 message(s) from ${PEER} were quarantined by your hook: <untrusted_hook_label>shell pattern</untrusted_hook_label>`);
     expect((await h.call("tokenbar_quarantine_read", { peer: PEER })).text).toContain("SECRET-PULLED");
   });
 

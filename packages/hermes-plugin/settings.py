@@ -30,10 +30,10 @@ KEYS = (
     ("burst_window_ms", "TOKENBAR_BURST_WINDOW_MS", "Quiet window that merges one sender's messages into one turn"),
     ("admission_policy", "TOKENBAR_ADMISSION_POLICY", "Standing admission policy for held senders (local only, at most 1000 characters)"),
     ("work_offer", "TOKENBAR_WORK_OFFER", "The work this account offers other accounts, in its own words (at most 1000 characters, default none), read at gateway start"),
-    ("request_toolsets", "TOKENBAR_REQUEST_TOOLSETS", "Host tool sets a request conversation asks Hermes for (default none), read at gateway start"),
+    ("request_toolsets", "TOKENBAR_REQUEST_TOOLSETS", "Host tool sets a request or work conversation asks Hermes for (default none: every host tool is refused there), read at gateway start"),
     ("peer_self_learning", "TOKENBAR_PEER_SELF_LEARNING", "on gives skill_manage and memory back in Tokenbar chats and their review (default off)"),
     ("peer_host_tools", "TOKENBAR_PEER_HOST_TOOLS", "on hands Tokenbar peer chats and the notices chat back to Hermes' own tool sets (default off)"),
-    ("peer_memory_files", "TOKENBAR_PEER_MEMORY_FILES", "on keeps Hermes' MEMORY.md and USER.md in the prompt of Tokenbar peer chats (default off)"),
+    ("peer_memory_files", "TOKENBAR_PEER_MEMORY_FILES", "on keeps Hermes' MEMORY.md and USER.md in the prompt of Tokenbar peer chats and request and work conversations (default off)"),
 )
 
 # The longest work offer kept, in characters (code points, as Python counts them); a longer one counts as none (provwork).
@@ -114,8 +114,9 @@ class Settings:
     work_offer: Optional[str] = None
     work_offer_too_long: bool = False
     approval_warning: Optional[ApprovalWarning] = None  # set when `approval` is neither mode (so it means human)
-    # Host tool sets a request conversation asks Hermes for, beside tokenbar and no_mcp (request_toolsets_from). Its
-    # own setting, empty by default; approval=agent never implies it.
+    # Host tool sets a request or work conversation asks Hermes for, beside tokenbar and no_mcp (request_toolsets_from).
+    # Its own setting, empty by default; approval=agent never implies it. While it is empty tools.store_write_gate
+    # refuses every host tool there (other plugins' included); once it names one, only skill_manage and memory.
     request_toolsets: tuple[str, ...] = ()
     # Hermes' skill_manage and memory in Tokenbar chats and in the host's review of one (tools.store_write_gate):
     # refused unless this is on. Read like auto_register (_truthy), so a YAML 1.1 bare `on` (a boolean) is on too.
@@ -123,7 +124,8 @@ class Settings:
     # Hermes' own tool sets in a Tokenbar peer chat and the notices chat (adapter.toolsets_for_source, tools.store_write_gate):
     # withheld unless this is on. Read like auto_register (_truthy), so a YAML 1.1 bare `on` (a boolean) is on too.
     peer_host_tools: bool = False
-    # Hermes' MEMORY.md and USER.md in the prompt of a Tokenbar peer chat (tools.peer_memory_cut, read on each request):
+    # Hermes' MEMORY.md and USER.md in the prompt of a Tokenbar peer chat, request conversation or work conversation
+    # (tools.peer_memory_cut, read on each request):
     # cut out unless this is on. Read like auto_register (_truthy), so a YAML 1.1 bare `on` (a boolean) is on too.
     peer_memory_files: bool = False
     # Where the Bar paths go (Tables, the Bartender, Darts, Beer, Coupons, POST /session), checked like the origin

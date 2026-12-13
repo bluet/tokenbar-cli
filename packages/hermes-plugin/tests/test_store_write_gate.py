@@ -12,8 +12,11 @@ review starts its thread that way); registering it changes no resolved tool set;
 for skills_list or with no session bound; the gateway logs the setting once at start.
 
 Since TOKENBAR_PEER_HOST_TOOLS (test_peer_host_tools.py) the same hook first refuses every host tool in a peer chat and
-the notices chat while that setting is off; this file pins the store gate alone, so every test here runs with it on
-(_peer_host_tools_on), and an error while deciding is pinned in a request conversation, where the store text answers it.
+the notices chat while that setting is off, and since the Kimi K3.1 plugin pentest (2026-12-14; test_request_toolsets.py)
+in a request conversation and a work conversation while TOKENBAR_REQUEST_TOOLSETS names no tool set; this file pins the
+store gate alone, so every test here runs with both settings giving the host's tools back (_host_tools_given_back), and
+an error while deciding is pinned in a request conversation, where the store text answers it. One test pins that with
+TOKENBAR_REQUEST_TOOLSETS left empty the two store tools get the request conversation's host-tools text instead.
 
 The host's ``tools`` package is imported by tbtest.host_tools, never by a bare ``import tools``: run alone with
 ``python -m pytest`` from this package's directory, that directory comes first on sys.path and ``tools`` would be this
@@ -38,6 +41,7 @@ import hermes_plugins.tokenbar_test.settings as settings_mod  # noqa: E402
 
 ENV = "TOKENBAR_PEER_SELF_LEARNING"
 HOST_ENV = "TOKENBAR_PEER_HOST_TOOLS"
+REQUEST_ENV = "TOKENBAR_REQUEST_TOOLSETS"
 REFUSED = ("Refused: skill and memory writes are off in Tokenbar chats and in the review of one, because another "
            "account's words may be in this conversation. Reading skills is not refused. Only this agent's Hermes config "
            "turns writes on (TOKENBAR_PEER_SELF_LEARNING=on), never a conversation. Do not retry.")
@@ -58,10 +62,12 @@ HOST_KWARGS = {"task_id": "t1", "session_id": "s1", "tool_call_id": "c1", "turn_
 
 
 @pytest.fixture(autouse=True)
-def _peer_host_tools_on(_isolated_env, monkeypatch):
+def _host_tools_given_back(_isolated_env, monkeypatch):
     """The store gate alone: a peer chat and the notices chat hand back to the host's tools (test_peer_host_tools.py
-    pins the default, off)."""
+    pins the default, off), and a request conversation names a host tool set (test_request_toolsets.py pins the
+    default, none)."""
     monkeypatch.setenv(HOST_ENV, "on")
+    monkeypatch.setenv(REQUEST_ENV, "terminal")
     yield
 
 
@@ -128,6 +134,30 @@ def test_skill_manage_and_memory_are_refused_in_a_peer_chat_the_notices_chat_and
         assert _bound(lambda: _gate("skill_manage", {"action": "create", "content": MARK}),
                       chat_id=text_mod.request_chat_id(PEER)) == BLOCK
     assert _blocked_lines(caplog) == ["[tokenbar] store_write_blocked tool=skill_manage place=request"]
+
+
+def test_with_request_toolsets_empty_both_store_tools_get_the_host_tools_text_of_a_request_or_work_conversation(
+        caplog, monkeypatch):
+    """The default (no host tool set named): the hook refuses both there as it refuses every host tool, with the text of
+    that place and whatever TOKENBAR_PEER_SELF_LEARNING says; the store text and its log line never come
+    (test_request_toolsets.py pins the other names)."""
+    monkeypatch.delenv(REQUEST_ENV)
+    for learn in (None, "on"):
+        if learn is None:
+            monkeypatch.delenv(ENV, raising=False)
+        else:
+            monkeypatch.setenv(ENV, learn)
+        for place, chat in (("request", text_mod.request_chat_id(PEER)), ("work", text_mod.work_chat_id(PEER))):
+            assert _bound(tools_mod.session_place, chat_id=chat) == place
+            for name, args in CALLS:
+                caplog.clear()
+                with caplog.at_level(logging.INFO, logger="hermes_plugins.tokenbar"):
+                    assert _bound(lambda: _gate(name, args), chat_id=chat) == {
+                        "action": "block", "message": text_mod.host_tools_refused(name, place)}, (learn, place, name)
+                assert _blocked_lines(caplog) == []
+                assert [r.getMessage() for r in caplog.records if "host_tool_blocked" in r.getMessage()] == [
+                    f"[tokenbar] host_tool_blocked tool={name} place={place}"]
+                assert MARK not in caplog.text
 
 
 def test_skill_view_and_skills_list_pass_in_a_peer_chat(caplog, monkeypatch):

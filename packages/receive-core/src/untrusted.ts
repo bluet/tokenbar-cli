@@ -69,24 +69,33 @@ export function threadWrap(m: { readonly thread_id?: string; readonly reply_to?:
   };
 }
 
+const LABEL_TAG = "untrusted_hook_label";
+
 /**
- * The receiver hook's label, as one line next to (never inside) the untrusted wrapper. The label comes from
- * this account's own hook, but a hook may derive it from the body, so it is bounded, single-line and cannot
- * open or close the wrapper.
+ * A hook label inside its own untrusted tag. The label comes from this account's own hook, but a hook may derive it
+ * from the body, so its text never stands in the plugin's own prose: it is bounded (200 UTF-16 units, before escaping),
+ * single-line, and every `<` in it is written as `&lt;`, so it opens or closes no tag at all: not its own, not the
+ * message wrapper, not a host envelope such as Claude Code's `<channel>` (a quarantine notice is not channel-escaped).
  */
+function hookLabel(label: string): string {
+  return `<${LABEL_TAG}>${oneLine(label, 200).replaceAll("<", "&lt;")}</${LABEL_TAG}>`;
+}
+
+/** The receiver hook's label, as one line next to (never inside) the untrusted wrapper: `hook label: <tag>…</tag>`. */
 export function hookLabelLine(label: string): string {
-  return `hook label: ${neutralize(oneLine(label, 200))}`;
+  return `hook label: ${hookLabel(label)}`;
 }
 
 /** The tool that returns quarantined bodies, in both plugins. */
 export const QUARANTINE_READ_TOOL = "tokenbar_quarantine_read";
 
 /**
- * The content-free line for quarantined messages from one sender: the count and the hook's label, never a body.
- * `readHint` names how to read them (each plugin adds its own argument form).
+ * The content-free line for quarantined messages from one sender: the count and the hook's label (inside its
+ * untrusted tag, as in hookLabelLine), never a body. `readHint` names how to read them (each plugin adds its own
+ * argument form).
  */
 export function quarantinedText(n: { readonly sender?: string; readonly count: number; readonly label?: string }, readHint: string = QUARANTINE_READ_TOOL): string {
   const who = n.sender !== undefined ? oneLine(n.sender) : "a sender not yet resolved";
-  const label = n.label !== undefined ? `: ${neutralize(oneLine(n.label, 200))}` : "";
+  const label = n.label !== undefined ? `: ${hookLabel(n.label)}` : "";
   return `${Number(n.count)} message(s) from ${who} were quarantined by your hook${label}; read with ${readHint}`;
 }

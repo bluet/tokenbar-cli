@@ -35,6 +35,10 @@ def _isolated_env(tmp_path, monkeypatch):
             monkeypatch.delenv(k, raising=False)
     tools_mod._JWT_CACHE.clear()
     tools_mod._BAR_JWT_CACHE.clear()
+    # A test that builds a TokenbarAdapter marks the process (its __init__ calls tools.mark_platform_registered); each
+    # test starts as a process where none was built, and monkeypatch puts both flags back after it.
+    monkeypatch.setattr(tools_mod, "_platform_registered", False)
+    monkeypatch.setattr(tools_mod, "_place_unreadable_warned", False)
     yield
 
 

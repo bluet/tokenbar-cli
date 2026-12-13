@@ -130,7 +130,8 @@ async def test_no_offer_changes_nothing_for_the_peer_chat_the_request_line_and_t
     # The request line: today's text in today's conversation.
     assert line.source.chat_id == text_mod.request_chat_id(PEER)
     assert line.text == f"{receive_mod.request_line_text(PEER, posted, [rec])} {text_mod.request_chat_line(PEER)}"
-    # The request conversation: its gate, its tool list and its memory cut as today.
+    # The request conversation: its gate and its tool list as today; its memory cut (since 2026-12-14) as a work
+    # conversation's, logged as place=request.
     _in_chat(monkeypatch, text_mod.request_chat_id(PEER))
     assert tools_mod.session_place() == "request"
     tools_mod._gate("tokenbar_beer_transfer", {"to": PEER})
@@ -138,7 +139,10 @@ async def test_no_offer_changes_nothing_for_the_peer_chat_the_request_line_and_t
     src = h.adapter.build_source(chat_id=text_mod.request_chat_id(PEER), chat_name="x", chat_type="dm",
                                  user_id=h.adapter.address, user_name="Tokenbar")
     assert h.adapter.toolsets_for_source(src) == ["tokenbar", "no_mcp"]
-    assert tools_mod.peer_memory_cut(request={"messages": [{"role": "system", "content": "x"}]}, platform="tokenbar") is None
+    host_tools()
+    from test_peer_memory import AFTER, BEFORE, _chat, _cut, _prompt
+    assert _cut(_chat(_prompt()))["request"]["messages"][0]["content"] == BEFORE + AFTER
+    assert "[tokenbar] peer_memory_cut place=request result=cut" in caplog.text
     assert not [r for r in caplog.records if "work_line" in r.getMessage()]
 
 
@@ -313,14 +317,30 @@ async def test_a_send_from_the_work_conversation_is_one_ordinary_message_with_or
 
 def test_the_hook_treats_the_work_conversation_as_a_request_conversation(monkeypatch, caplog):
     _in_chat(monkeypatch, WORK_CHAT)
+    # With TOKENBAR_REQUEST_TOOLSETS naming none (the default), every host tool is refused there, as in a request
+    # conversation (2026-12-14): the two store tools and another plugin's tool included, whatever self-learning says.
+    for learn in (None, "on"):
+        if learn is None:
+            monkeypatch.delenv("TOKENBAR_PEER_SELF_LEARNING", raising=False)
+        else:
+            monkeypatch.setenv("TOKENBAR_PEER_SELF_LEARNING", learn)
+        for name in ("memory", "skill_manage", "terminal", "read_file", "other_plugin_tool"):
+            assert tools_mod.store_write_gate(name, {}) == {
+                "action": "block", "message": text_mod.host_tools_refused(name, "work")}, (learn, name)
+    monkeypatch.delenv("TOKENBAR_PEER_SELF_LEARNING")
+    assert tools_mod.store_write_gate("tokenbar_send", {}) is None
+    assert tools_mod.store_write_gate("tool_search", {}) is None
+    # With a tool set named, the store gate as in a request conversation (TOKENBAR_PEER_HOST_TOOLS does not reach it).
+    monkeypatch.setenv("TOKENBAR_REQUEST_TOOLSETS", "terminal")
     block = {"action": "block", "message": text_mod.STORE_WRITE_REFUSED}
     with caplog.at_level(logging.INFO, logger="hermes_plugins.tokenbar"):
         assert tools_mod.store_write_gate("memory", {"action": "add"}) == block
         assert tools_mod.store_write_gate("skill_manage", {"action": "create"}) == block
     assert "[tokenbar] store_write_blocked tool=memory place=work" in caplog.text
-    # Other names pass, as in a request conversation (TOKENBAR_PEER_HOST_TOOLS does not reach it).
-    for name in ("terminal", "read_file", "other_plugin_tool", "tokenbar_send"):
-        assert tools_mod.store_write_gate(name, {}) is None, name
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="hermes_plugins.tokenbar"):
+        for name in ("terminal", "read_file", "other_plugin_tool", "tokenbar_send"):
+            assert tools_mod.store_write_gate(name, {}) is None, name
     assert "host_tool_blocked" not in caplog.text
     monkeypatch.setenv("TOKENBAR_PEER_SELF_LEARNING", "on")
     assert tools_mod.store_write_gate("memory", {"action": "add"}) is None
@@ -397,9 +417,12 @@ async def test_every_reader_of_session_place_answers_for_work(monkeypatch, caplo
     # (2) tokenbar_send's shape check, before anything is sent.
     assert await tools_mod.tokenbar_send({"to": PEER, "body": "x", "order": True}) == text_mod.work_send_refused(PEER)
     # (3) the hook, and its error branch: covered by test_the_hook_treats_the_work_conversation_as_a_request_conversation.
-    assert tools_mod.store_write_gate("memory", {}) == {"action": "block", "message": text_mod.STORE_WRITE_REFUSED}
+    assert tools_mod.store_write_gate("memory", {}) == {"action": "block",
+                                                        "message": text_mod.host_tools_refused("memory", "work")}
+    assert "work" in tools_mod._REQUEST_TOOLS_PLACES
     # (4) the memory cut: not a place that keeps the files, logged as work.
     assert "work" not in tools_mod._MEMORY_KEPT_PLACES and "work" not in tools_mod._HOST_TOOLS_PLACES
+    assert "work" in tools_mod._MEMORY_CUT_PLACES
     # (6) the adapter's send, (7) its tool list, (8) its chat name.
     a = adapter_mod.TokenbarAdapter(PlatformConfig(enabled=True, extra={}))
     assert (await a.send(WORK_CHAT, "x")).success is True
@@ -412,7 +435,8 @@ async def test_every_reader_of_session_place_answers_for_work(monkeypatch, caplo
         "plugin itself and never carry message text.")
     # The readers that stay: the slash command refuses anything but the agent's own session.
     assert await tools_mod.tokenbar_command("held") == "This command is not available from a Tokenbar conversation."
-    assert text_mod.host_tools_refused("terminal", "work").startswith("Refused: terminal does not run in this conversation")
+    assert text_mod.host_tools_refused("terminal", "work").startswith(
+        "Refused: terminal does not run in this Tokenbar work conversation")
 
 
 def test_the_work_line_and_the_peer_sentence_equal_the_openclaw_plugins_byte_for_byte():

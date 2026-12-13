@@ -29,7 +29,8 @@ to that account's chat, the plugin starts one turn in a conversation of its own 
 text.request_chat_id(<address>), the sender this account itself, as the notices chat): the request line, which lists
 every open order to that account sent before the message and never carries a byte the peer sent. Only reading that account's messages, paying that account and sending it a message that is no order run there (tools._gate), the
 host is asked for the tokenbar tool set and the host tool sets TOKENBAR_REQUEST_TOOLSETS names, none by default
-(toolsets_for_source), and a plain reply written there is dropped. Lines
+(toolsets_for_source; while it names none tools.store_write_gate refuses every other tool there, other plugins'
+included), and a plain reply written there is dropped. Lines
 are not counted and write no file (texts round, 2026-11-27): every such message group brings one; a line the host
 refused (``event._gateway_accepted`` False) is logged, and nothing retries: the next message from that account brings a
 line by the same rule.
@@ -97,6 +98,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from . import receive as rc
 from .settings import (APPROVAL_UNRECOGNIZED_EVENT, PLATFORM, WORK_OFFER_MAX_CHARS, Settings, config_has_home_channel,
                        env_enabled, env_home_channel)
+from .tools import mark_platform_registered
 from .text import (FIRST_CONTACT_LINE, NOTICES_CHAT_ID, PLATFORM_HINT, held_notice_text, held_overflow_text,
                    inbound_text, request_chat_address, request_chat_id, request_chat_line, work_chat_address, work_chat_id,
                    work_chat_line, work_line_text)
@@ -302,6 +304,10 @@ class TokenbarAdapter(BasePlatformAdapter):
     interactive_resume = False  # a peer is not the person you work for: a restored session finishes work, never asks "what next?"
 
     def __init__(self, config: PlatformConfig) -> None:
+        # First, before anything here can raise: a chat of another account can exist in this process from now on, so a
+        # session reader that raises reads as a place that cannot be read, never as the agent's own session. Only a
+        # gateway constructs the adapter; a CLI process runs register() too but never gets here.
+        mark_platform_registered()
         super().__init__(config=config, platform=Platform(PLATFORM))
         self.settings = Settings.load(config.extra or {})
         # Gateway authorization contract (authz_mixin._own_policy_authorizes): only "allowlist" is trusted.
@@ -779,7 +785,8 @@ class TokenbarAdapter(BasePlatformAdapter):
         resolver's explicit branch, which holds none of Hermes' own configurable sets; ``["no_mcp"]`` alone would take the
         composite branch. With neither memory nor skill_manage in the turn Hermes' background review does not start.
         The resolver still adds every other plugin's tool set and a non-default context engine's tools to any list:
-        tools.store_write_gate refuses those in a peer chat and the notices chat while the setting is off.
+        tools.store_write_gate refuses those in a peer chat and the notices chat while the setting is off, and in a
+        request conversation and a work conversation while TOKENBAR_REQUEST_TOOLSETS names none.
         The list is what the plugin asks: Hermes' resolver decides what the turn holds, and its later steps may add or
         remove tool sets (README "Open requests and the request conversation"); tools._gate refuses every Tokenbar
         tool there but the three, whatever else the turn holds."""

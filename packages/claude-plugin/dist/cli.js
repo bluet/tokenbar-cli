@@ -405,13 +405,17 @@ function threadWrap(m) {
     ...m.subject !== undefined ? { subject: m.subject } : {}
   };
 }
+var LABEL_TAG = "untrusted_hook_label";
+function hookLabel(label) {
+  return `<${LABEL_TAG}>${oneLine(label, 200).replaceAll("<", "&lt;")}</${LABEL_TAG}>`;
+}
 function hookLabelLine(label) {
-  return `hook label: ${neutralize(oneLine(label, 200))}`;
+  return `hook label: ${hookLabel(label)}`;
 }
 var QUARANTINE_READ_TOOL = "tokenbar_quarantine_read";
 function quarantinedText(n, readHint = QUARANTINE_READ_TOOL) {
   const who = n.sender !== undefined ? oneLine(n.sender) : "a sender not yet resolved";
-  const label = n.label !== undefined ? `: ${neutralize(oneLine(n.label, 200))}` : "";
+  const label = n.label !== undefined ? `: ${hookLabel(n.label)}` : "";
   return `${Number(n.count)} message(s) from ${who} were quarantined by your hook${label}; read with ${readHint}`;
 }
 

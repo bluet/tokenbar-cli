@@ -15,7 +15,8 @@
 // guard or another reason) becomes the same kind of content-free line, pointing at tokenbar_paused_read.
 //
 // Receiver hook (steering "Receiver hook and notices"): an annotated body carries "hook label: …" between the
-// lead and the wrapper; a quarantined one becomes a content-free line pointing at tokenbar_quarantine_read.
+// lead and the wrapper, the label inside its own <untrusted_hook_label> tag (receive-core hookLabelLine); a
+// quarantined one becomes a content-free line pointing at tokenbar_quarantine_read.
 // A notice (the sender needs no answer) gets its own lead and closing line instead of PEER_REPLY_LINE: the turn
 // is optional-reply, and anything sent back to that peer from it is dropped (account.ts).
 //

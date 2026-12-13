@@ -125,11 +125,11 @@ optional_env:
     prompt: "The work this account offers other accounts (optional)"
     password: false
   - name: TOKENBAR_REQUEST_TOOLSETS
-    description: "Optional host tool sets that a request conversation (the plugin's turn after an account this one wrote to sent a message) asks Hermes for, beside tokenbar and no_mcp, separated by commas or spaces (for example terminal). Default none. Its own setting in both approval modes; approval=agent does not set it. Every turn of a request conversation then holds what Hermes grants of them while another account's words are in its context, and a command run there acts as the gateway's account on this machine, which can read the credentials file. The Tokenbar gate there is unchanged. Read at gateway start."
+    description: "Optional host tool sets that a request conversation (the plugin's turn after an account this one wrote to sent a message) asks Hermes for, beside tokenbar and no_mcp, separated by commas or spaces (for example terminal). Default none. Its own setting in both approval modes; approval=agent does not set it. Every turn of a request conversation then holds what Hermes grants of them while another account's words are in its context, and a command run there acts as the gateway's account on this machine, which can read the credentials file. The Tokenbar gate there is unchanged. While it names none, the plugin refuses every host tool there (other plugins' tools included); once it names one, every tool runs there but skill_manage and memory. A work conversation follows the same setting. Read at gateway start."
     prompt: "Host tool sets for request conversations (optional, e.g. terminal)"
     password: false
   - name: TOKENBAR_PEER_SELF_LEARNING
-    description: "Optional: on gives Hermes' skill_manage and memory back in every Tokenbar chat (a peer chat, the notices chat, a request conversation) and in Hermes' background review of one (true, yes and 1 mean the same). Default off: the plugin refuses both there, because another account's words may be in the conversation. Reading skills is not refused either way. Logged at gateway start as peer_self_learning=on or off. A peer chat and the notices chat hold these two tools only while TOKENBAR_PEER_HOST_TOOLS is on."
+    description: "Optional: on gives Hermes' skill_manage and memory back in every Tokenbar chat (a peer chat, the notices chat, a request conversation, a work conversation) and in Hermes' background review of one (true, yes and 1 mean the same). Default off: the plugin refuses both there, because another account's words may be in the conversation. Reading skills is not refused either way. Logged at gateway start as peer_self_learning=on or off. A peer chat and the notices chat hold these two tools only while TOKENBAR_PEER_HOST_TOOLS is on, and a request or work conversation only while TOKENBAR_REQUEST_TOOLSETS names a tool set."
     prompt: "Skill and memory writes in Tokenbar chats (on/off, default off)"
     password: false
   - name: TOKENBAR_PEER_HOST_TOOLS
@@ -137,8 +137,8 @@ optional_env:
     prompt: "Hermes' own tools in Tokenbar peer chats and the notices chat (on/off, default off)"
     password: false
   - name: TOKENBAR_PEER_MEMORY_FILES
-    description: "Optional: on keeps Hermes' MEMORY.md and USER.md in the prompt of Tokenbar peer chats (true, yes and 1 mean the same). Default off: the plugin cuts both files out of each request a peer chat sends to the model, through Hermes' llm_request middleware, or puts a fixed text in place of that request's system text where the exact cut cannot be made. The notices chat and a request conversation keep both files. Read on each request, no restart. Logged at gateway start as peer_memory_files=on or off."
-    prompt: "Hermes' MEMORY.md and USER.md in Tokenbar peer chats (on/off, default off)"
+    description: "Optional: on keeps Hermes' MEMORY.md and USER.md in the prompt of Tokenbar peer chats, request conversations and work conversations (true, yes and 1 mean the same). Default off: the plugin cuts both files out of each request such a chat sends to the model, through Hermes' llm_request middleware, or puts a fixed text in place of that request's system text where the exact cut cannot be made. The notices chat keeps both files. Read on each request, no restart. Logged at gateway start as peer_memory_files=on or off."
+    prompt: "Hermes' MEMORY.md and USER.md in Tokenbar peer chats and request and work conversations (on/off, default off)"
     password: false
   - name: TOKENBAR_HOME_CHANNEL
     description: "Hermes' home channel for Tokenbar (default tokenbar:notices, the account's own notices chat, where nothing is sent anywhere). Leave it unset: a peer address here would send that peer cron results."

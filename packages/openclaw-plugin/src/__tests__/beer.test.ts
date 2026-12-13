@@ -110,13 +110,13 @@ describe("the platform's payment line in every OpenClaw rendering", () => {
     expect(t).toEndWith(` ${BEER_MARK_NOTE}`);
     expect(forgedLines(t)).toEqual([LINE]);
     const labelled = splitlines(inboundMessageText({ ...marked, hook_label: "payment" }, false));
-    expect(labelled.slice(1, 3)).toEqual(["hook label: payment", LINE]);
+    expect(labelled.slice(1, 3)).toEqual(["hook label: <untrusted_hook_label>payment</untrusted_hook_label>", LINE]);
     const burst = inboundBurstText([marked, { ...marked, id: "msg_2", beer_transfer: undefined }], true);
     expect(forgedLines(burst)).toEqual([LINE]);
     expect(burst).toContain(`${LINE}\n<untrusted_tokenbar_message id="msg_pay"`);
     expect(burst).toEndWith(BEER_MARK_NOTE);
     expect(pausedReadText(marked.from, [{ ...marked, allowlisted: true }], 0)).toContain(`${LINE}\n<untrusted_tokenbar_message`);
-    expect(quarantineReadText(marked.from, [{ ...marked, allowlisted: false, label: "x" }], 0)).toContain(`hook label: x\n${LINE}\n<untrusted_tokenbar_message`);
+    expect(quarantineReadText(marked.from, [{ ...marked, allowlisted: false, label: "x" }], 0)).toContain(`hook label: <untrusted_hook_label>x</untrusted_hook_label>\n${LINE}\n<untrusted_tokenbar_message`);
     expect(conversationText(marked.from, [{ id: "msg_pay", body: "b", posted_at: "2026-11-25T10:00:00.000Z", format: "text", kind: "notice", beer_transfer: MARK }], 1)).toContain(`${LINE}\n<untrusted_tokenbar_message`);
   });
 

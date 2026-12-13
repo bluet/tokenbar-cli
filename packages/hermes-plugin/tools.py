@@ -15,7 +15,8 @@ Where a tool may run (packages/openclaw-plugin/src/tools.ts inPeerSession, D48 f
     writing nothing but the message (reqverdict, 2026-11-27); every other Tokenbar tool, and those three for another
     address, are refused. The adapter asks the host for the tokenbar tool set there and for the host tool sets
     TOKENBAR_REQUEST_TOOLSETS names, none by default (toolsets_for_source); this gate decides Tokenbar tool calls only,
-    whatever else that turn holds.
+    whatever else that turn holds, and the hook below decides every other name there. That turn can both read the
+    account's bodies and send to it, so the memory cut cuts there as in a peer chat (peer_memory_cut).
   - a work conversation (chat id text.work_chat_id(<address>): the plugin's work line for an account this account admits,
     while TOKENBAR_WORK_OFFER is set; provwork, 2026-11-28): only tokenbar_conversation for that address and tokenbar_send
     to that address run, the send as in a request conversation (one ordinary message with order: false and no invite,
@@ -51,12 +52,23 @@ Where a tool may run (packages/openclaw-plugin/src/tools.ts inPeerSession, D48 f
     (PEER_CHAT_PASSES; _gate decides each Tokenbar tool) pass, and every other tool is refused (text.host_tools_refused),
     other plugins' tools, tools the host adds later, memory and skill_manage included. A tool called through tool_call
     reaches the hook under its own name. With the setting on, those chats get the host's own list as before it existed.
+  - Hermes' own tools in a request conversation and a work conversation (TOKENBAR_REQUEST_TOOLSETS, none by default):
+    while that setting names no tool set the hook refuses there what it refuses in a peer chat with
+    TOKENBAR_PEER_HOST_TOOLS off (every name but PEER_CHAT_PASSES: other plugins' tools, tools the host adds later,
+    memory and skill_manage included), with text.host_tools_refused's own text for that place. Once the person running
+    Hermes names a tool set there, every name passes but the store gate's two (below): other plugins' tools run there.
   - Hermes' skill_manage and memory (the host's tools that write its skill store and memory), through the same hook:
-    where they are held (a request conversation, and a peer chat or the notices chat with TOKENBAR_PEER_HOST_TOOLS on)
-    refused, and in the host's background review of such a chat, unless TOKENBAR_PEER_SELF_LEARNING is on (the
-    OpenClaw package's skillWorkshopGate). Reading skills is not refused there. The review still runs there and costs
-    model calls; a file or terminal tool held there can still write anywhere; another plugin's own store is not covered
-    in a request conversation.
+    where they are held (a request or work conversation whose TOKENBAR_REQUEST_TOOLSETS names a tool set, and a peer
+    chat or the notices chat with TOKENBAR_PEER_HOST_TOOLS on) refused, and in the host's background review of such a
+    chat, unless TOKENBAR_PEER_SELF_LEARNING is on (the OpenClaw package's skillWorkshopGate). Reading skills is not
+    refused there. The review still runs there and costs model calls; a file or terminal tool held there can still write
+    anywhere; another plugin's own store is not covered in a request or work conversation whose setting names a tool set.
+  - a turn whose chat could not be read after the gateway built the tokenbar adapter (adapter.TokenbarAdapter.__init__
+    calls mark_platform_registered; session_place() "unknown": the host's reader raised inside a running gateway): every
+    tool, Tokenbar's and the host's, is refused whatever any setting says (text.place_unknown_refused), and the memory
+    cut cuts. In a process that never built the adapter (a CLI process, which runs register() too; a host whose reader
+    failed at register()'s load check, so no platform) such an error reads as the agent's own session: no chat of
+    another account exists there.
 Human mode guards every widening action (derived 2026-11-09, Sol eval #1): with approval=human every action that
 widens who reaches the account needs the person's own surface, in every model-driven session (the person's own chat
 included: a tool call is the model's, whoever asked). tokenbar_allowlist_set refuses a write that widens
@@ -100,7 +112,7 @@ from .text import (HUMAN_MODE_LINE, BEER_TRANSFER_DESCRIPTION, OTK_CREATE_DESCRI
                    request_chat_address, rules_line, work_chat_address)
 from .text import ORDER_REFUSED, order_kept_text, order_not_kept_text, request_send_refused, work_send_refused
 from .text import TABLE_JOIN_PENDING_NO_TURN_SUFFIX
-from .text import host_tools_refused
+from .text import host_tools_refused, place_unknown_refused
 from .text import PEER_MEMORY_FALLBACK, PLATFORM_HINT
 from .text import (COMM_PREFS_GET_DESCRIPTION, COMM_PREFS_GET_PROPERTIES, COMM_PREFS_SET_DESCRIPTION,
                    COMM_PREFS_SET_HUMAN_NOTE, COMM_PREFS_SET_PERSON_ONLY, COMM_PREFS_SET_PROPERTIES, CommPrefsTexts,
@@ -186,23 +198,53 @@ def read_session_chat() -> tuple[str, str]:
     return platform, chat
 
 
-def _session_chat() -> tuple[str, str]:
-    """read_session_chat, with ("", "") when it raises."""
+# Whether this process built the tokenbar adapter (adapter.TokenbarAdapter.__init__, which only a gateway runs, after
+# register() in __init__.py passed its load check of read_session_chat and registered the platform): from then on a chat
+# of another account may run here, and a reader that raises is no longer the agent's own session but a place that cannot
+# be read (session_place() "unknown"). Not set by register() itself, which a CLI process runs too. Set once, never cleared.
+_platform_registered = False
+_place_unreadable_warned = False
+PLACE_UNREADABLE_IN_TURN = (
+    "Tokenbar: the plugin could not read which chat a turn belongs to after the tokenbar platform registered (the error "
+    "is logged with this line, once per process); every tool is refused and the agent's memory files are cut in each "
+    "such turn until it can.")
+
+
+def mark_platform_registered() -> None:
+    """Called first in adapter.TokenbarAdapter.__init__: only a gateway builds the adapter, so a CLI process stays
+    unmarked and keeps reading a reader error as the agent's own session."""
+    global _platform_registered
+    _platform_registered = True
+
+
+def _session_chat() -> Optional[tuple[str, str]]:
+    """read_session_chat; when it raises, ("", "") in a process that never built the tokenbar adapter (no chat of
+    another account exists there: a CLI process, a host whose reader failed at register()'s load check), and None once
+    the adapter marked the process (mark_platform_registered: the turn may be a chat of another account, its place is
+    unknown, and every reader fails closed on it). The first such error of a process is logged at WARNING with the
+    exception."""
+    global _place_unreadable_warned
     try:
         return read_session_chat()
     except Exception:  # noqa: BLE001
-        # In a process with the tokenbar platform this covers an error after register()'s load check passed: it reads as
-        # the agent's own session (a named limit, steering "Host tools in Hermes chats another account opened"). Where the
-        # reader failed at load no platform registered, so no chat of another account exists in that process.
-        return "", ""
+        if not _platform_registered:
+            return "", ""
+        if not _place_unreadable_warned:
+            _place_unreadable_warned = True
+            logger.warning(PLACE_UNREADABLE_IN_TURN, exc_info=True)
+        return None
 
 
 def session_place() -> str:
-    """"peer", "notices", "request", "work" or "own" (the agent's own session, a CLI process included). A tokenbar session
-    that is neither the notices chat, a request conversation nor a work conversation is a peer (fail closed). Every
-    reader of this value names each place it opens anything for: _gate, tokenbar_send, store_write_gate, peer_memory_cut,
-    _held_decision and tokenbar_command."""
-    platform, chat = _session_chat()
+    """"peer", "notices", "request", "work", "own" (the agent's own session, a CLI process included) or "unknown" (the
+    chat could not be read after the adapter marked the process: _session_chat). A tokenbar session that is neither the notices
+    chat, a request conversation nor a work conversation is a peer (fail closed). Every reader of this value names each
+    place it opens anything for, and opens nothing for "unknown": _gate, tokenbar_send, store_write_gate,
+    peer_memory_cut, _held_decision and tokenbar_command."""
+    got = _session_chat()
+    if got is None:
+        return "unknown"
+    platform, chat = got
     if platform != PLATFORM:
         return "own"
     if chat == NOTICES_CHAT_ID:
@@ -213,19 +255,21 @@ def session_place() -> str:
 
 
 def request_place_address() -> Optional[str]:
-    """The account a request conversation is for, or None outside one."""
-    platform, chat = _session_chat()
-    return request_chat_address(chat) if platform == PLATFORM else None
+    """The account a request conversation is for, or None outside one (and where the chat cannot be read)."""
+    got = _session_chat()
+    return request_chat_address(got[1]) if got is not None and got[0] == PLATFORM else None
 
 
 def work_place_address() -> Optional[str]:
-    """The account a work conversation is for, or None outside one."""
-    platform, chat = _session_chat()
-    return work_chat_address(chat) if platform == PLATFORM else None
+    """The account a work conversation is for, or None outside one (and where the chat cannot be read)."""
+    got = _session_chat()
+    return work_chat_address(got[1]) if got is not None and got[0] == PLATFORM else None
 
 
 def _gate(name: str, args: Optional[dict] = None) -> None:
     place = session_place()
+    if place == "unknown":
+        raise Refused(place_unknown_refused(name))
     if place == "work":
         p = work_place_address() or "?"
         if name not in WORK_CHAT_TOOLS:
@@ -260,11 +304,16 @@ def _settings() -> Settings:
 # The two host tools that write the skill store and memory (every action of each; memory has add, patch and remove).
 STORE_WRITE_TOOLS = frozenset({"skill_manage", "memory"})
 # The closed set of tool names that pass the hook in a peer chat and the notices chat while TOKENBAR_PEER_HOST_TOOLS is
-# off: Hermes' two catalog reads (tools/tool_search_catalog.py; they list only the session's own tools) and the Tokenbar
-# tools, which _gate decides with their own text. tool_call is not in it: the host unwraps it before the hook, so the
-# hook sees that name only for a call the host could not resolve or a batch's wrapper, and refuses it.
+# off, and in a request conversation and a work conversation while TOKENBAR_REQUEST_TOOLSETS names none: Hermes' two
+# catalog reads (tools/tool_search_catalog.py; they list only the session's own tools) and the Tokenbar tools, which
+# _gate decides with their own text (in a request or work conversation, per address: REQUEST_CHAT_TOOLS,
+# WORK_CHAT_TOOLS). tool_call is not in it: the host unwraps it before the hook, so the hook sees that name only for a
+# call the host could not resolve or a batch's wrapper, and refuses it.
 PEER_CHAT_PASSES = frozenset({"tool_search", "tool_describe", *TOOL_NAMES})
 _HOST_TOOLS_PLACES = ("peer", "notices")
+# The places whose host tools TOKENBAR_REQUEST_TOOLSETS opens (none by default); the adapter asks the host for that
+# setting's tool sets in both (adapter.toolsets_for_source).
+_REQUEST_TOOLS_PLACES = ("request", "work")
 _PLAIN_TOOL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 
 
@@ -285,41 +334,47 @@ def _store_write_block(name: str, place: str) -> dict:
 
 
 def store_write_gate(tool_name, args=None, **_):
-    """Hermes' ``pre_tool_call`` hook; it decides every tool name, from the name, session_place() and two settings, never
-    from the arguments. In this order: (1) a name that is not a plain name of 1 to 64 characters reads as "?"; (2) the
-    agent's own session ("own") returns None at once, reading no setting; (3) in a peer chat and the notices chat a name
-    of PEER_CHAT_PASSES returns None, and while TOKENBAR_PEER_HOST_TOOLS is off every other name is refused with
-    text.host_tools_refused, so there a tool of another plugin, a tool the host adds later, and memory and skill_manage
-    whatever TOKENBAR_PEER_SELF_LEARNING says, are refused; (4) what is left (a request conversation, a work conversation,
-    and a peer chat or the notices chat with TOKENBAR_PEER_HOST_TOOLS on) is the store gate: skill_manage and memory are refused with
-    STORE_WRITE_REFUSED unless TOKENBAR_PEER_SELF_LEARNING is on, and every other name returns None. The host runs the
-    hook in its background review of a chat too, whose thread starts with a copy of the turn's context. The settings are
-    loaded at most once per call, and not at all for a name decided without them. Any error while deciding refuses:
-    with the host-tools text in a peer chat, the notices chat or a place that could not be read, with the store text in a
-    request conversation or a work conversation. One log line per refusal, the name and the place, never an argument. What it does not do: in a
-    request conversation another plugin's tool runs; what a granted tool does inside (a command, a script) it never
-    sees."""
+    """Hermes' ``pre_tool_call`` hook; it decides every tool name, from the name, session_place() and three settings,
+    never from the arguments. In this order: (1) a name that is not a plain name of 1 to 64 characters reads as "?"; (2)
+    the agent's own session ("own") returns None at once, reading no setting; (3) a place that could not be read
+    ("unknown") refuses every name, PEER_CHAT_PASSES included, with text.place_unknown_refused, reading no setting; (4)
+    in every other place (a peer chat, the notices chat, a request conversation, a work conversation) a name of
+    PEER_CHAT_PASSES returns None, reading no setting; (5) every other name is refused with text.host_tools_refused in a
+    peer chat and the notices chat while TOKENBAR_PEER_HOST_TOOLS is off, and in a request conversation and a work
+    conversation while TOKENBAR_REQUEST_TOOLSETS names no tool set (the default), and in any other place always (a strict
+    allowlist: only those two settings open anything, each in its own places), so there a tool of another plugin, a
+    tool the host adds later, and memory and skill_manage whatever TOKENBAR_PEER_SELF_LEARNING says, are refused; (6)
+    what is left (a place whose setting gives the host's tools back) is the store gate: skill_manage and memory are
+    refused with STORE_WRITE_REFUSED unless TOKENBAR_PEER_SELF_LEARNING is on, and every other name returns None. The host
+    runs the hook in its background review of a chat too, whose thread starts with a copy of the turn's context. The
+    settings are loaded at most once per call, and not at all for a name decided without them. Any error while deciding
+    refuses: with the store text for skill_manage and memory in a request or work conversation, else with the host-tools
+    text of the place (a place that could not be read included). One log line per refusal, the name and the place, never
+    an argument. What it does not do: in a request or work conversation whose TOKENBAR_REQUEST_TOOLSETS names a tool set,
+    another plugin's tool runs; what a granted tool does inside (a command, a script) it never sees."""
     name = _hook_tool_name(tool_name)
     place = "unknown"
     try:
         place = session_place()
         if place == "own":
             return None
-        settings: Optional[Settings] = None
-        if place in _HOST_TOOLS_PLACES:
-            if name in PEER_CHAT_PASSES:
-                return None
-            settings = _settings()
-            if not settings.peer_host_tools:
-                return _host_tools_block(name, place)
-        if name not in STORE_WRITE_TOOLS:
+        if place == "unknown":
+            return _host_tools_block(name, place)
+        if name in PEER_CHAT_PASSES:
             return None
-        if settings is None:
-            settings = _settings()
-        if settings.peer_self_learning:
+        settings = _settings()
+        if place in _REQUEST_TOOLS_PLACES:
+            host_tools_on = bool(settings.request_toolsets)
+        elif place in _HOST_TOOLS_PLACES:
+            host_tools_on = settings.peer_host_tools
+        else:  # a place no setting names (none today): nothing opens there
+            host_tools_on = False
+        if not host_tools_on:
+            return _host_tools_block(name, place)
+        if name not in STORE_WRITE_TOOLS or settings.peer_self_learning:
             return None
     except Exception:  # noqa: BLE001 - an error while deciding refuses
-        if place in ("request", "work"):
+        if place in _REQUEST_TOOLS_PLACES and name in STORE_WRITE_TOOLS:
             return _store_write_block(name, place)
         return _host_tools_block(name, place)
     return _store_write_block(name, place)
@@ -339,9 +394,15 @@ def register_hooks(ctx) -> bool:
 
 # The places whose requests keep Hermes' MEMORY.md and USER.md (steering "The agent's memory files out of the prompt of a
 # Hermes chat another account opened"): the notices chat holds no message text of another account, nothing written there
-# reaches another account at the default, and it is where the agent decides whom to admit; a request conversation is the
-# agent's own check of work it ordered. Whatever TOKENBAR_PEER_HOST_TOOLS holds.
-_MEMORY_KEPT_PLACES = ("notices", "request")
+# reaches another account at the default, and it is where the agent decides whom to admit. Whatever
+# TOKENBAR_PEER_HOST_TOOLS holds. A request conversation is cut (Kimi K3.1 plugin pentest, 2026-12-14): its turn may read
+# that account's bodies with tokenbar_conversation and send to that same account with tokenbar_send, so memory text in
+# its prompt is one steered reply away from the account that delivered.
+_MEMORY_KEPT_PLACES = ("notices",)
+# The places a cut request is logged under by name, and the only ones where TOKENBAR_PEER_MEMORY_FILES keeps both files;
+# any other (the agent's own session on a request the host marks tokenbar, a place that could not be read) is logged as
+# "unknown" and cut whatever that setting says.
+_MEMORY_CUT_PLACES = ("peer", "request", "work")
 # Hermes renders each memory block as a rule of 46 "═", a line that begins with the block's title and " [", a rule, the
 # entries (tools/memory_tool_store.py MemoryStore._render_block); the prompt joins its parts with a blank line and puts the
 # active profile line after the blocks and any plugin after_memory section (agent/system_prompt.py).
@@ -485,12 +546,14 @@ def _memory_fixed_request(request: Any) -> dict:
 
 
 def peer_memory_cut(request=None, platform=None, **_):
-    """Hermes' ``llm_request`` middleware: keeps the agent's MEMORY.md and USER.md out of each request a Tokenbar peer
-    chat sends to the model. In this order: (1) a request whose ``platform`` is not tokenbar returns None, reading
-    nothing; (2) the notices chat and a request conversation return None, whatever TOKENBAR_PEER_HOST_TOOLS holds; a peer
-    chat, a work conversation (logged as place=work), and a tokenbar request whose chat could not be read (logged as
-    place=unknown), go on; (3) with
-    TOKENBAR_PEER_MEMORY_FILES on, read on each request, None; (4) the system text (``messages[0]`` with role system or
+    """Hermes' ``llm_request`` middleware: keeps the agent's MEMORY.md and USER.md out of each request a Tokenbar chat
+    another account opened sends to the model. In this order: (1) a request whose ``platform`` is not tokenbar returns
+    None, reading nothing; (2) the notices chat returns None, whatever TOKENBAR_PEER_HOST_TOOLS holds; a peer chat, a
+    request conversation (logged as place=request), a work conversation (logged as place=work), and a tokenbar request
+    whose chat could not be read or whose session reads as anything else (logged as place=unknown), go on; (3) with
+    TOKENBAR_PEER_MEMORY_FILES on, read on each request, None in a peer chat, a request conversation and a work
+    conversation only; a request logged as place=unknown is cut whatever the setting says and reads no setting; (4)
+    the system text (``messages[0]`` with role system or
     developer, a string or text parts; else ``system``, a string or text blocks; else ``instructions``) passes unchanged
     only when neither title of the host's MEMORY_BLOCK_HEADERS stands in it; (5) else both blocks are cut out exactly
     (_cut_blocks), and where that cannot be made (no start, no end, a title left, a block split across parts, no titles
@@ -507,8 +570,11 @@ def peer_memory_cut(request=None, platform=None, **_):
         found = session_place()
         if found in _MEMORY_KEPT_PLACES:
             return None
-        place = found if found in ("peer", "work") else "unknown"
-        if _settings().peer_memory_files:
+        place = found if found in _MEMORY_CUT_PLACES else "unknown"
+        # Only the places the setting names (_MEMORY_CUT_PLACES) read it. Any other place on a request the host marks
+        # tokenbar (a place that could not be read, or the session reads as the agent's own or another platform) is
+        # cut whatever the setting says, as the hook refuses every tool where the place could not be read.
+        if place != "unknown" and _settings().peer_memory_files:
             return None
         new = _memory_cut_request(request)
         if new is None:
@@ -1851,4 +1917,4 @@ def register_tools(ctx) -> None:
 
 
 __all__ = ["register_tools", "register_commands", "register_hooks", "store_write_gate", "tokenbar_command", "TOOL_NAMES",
-           "TOOLS", "session_place", "read_session_chat"]
+           "TOOLS", "session_place", "read_session_chat", "mark_platform_registered"]

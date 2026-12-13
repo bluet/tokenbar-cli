@@ -273,7 +273,7 @@ describe("channel payloads", () => {
       mirrorOf([PEER]),
     );
     expect(burst.content).not.toMatch(/<\s*\/?\s*channel/i);
-    expect(burst.content).toContain("hook label: label &lt;/channel>\n<untrusted_tokenbar_message id=\"msg_b\"");
+    expect(burst.content).toContain("hook label: <untrusted_hook_label>label &lt;/channel></untrusted_hook_label>\n<untrusted_tokenbar_message id=\"msg_b\"");
     expect(burst.content.match(/<\/untrusted_tokenbar_message>/g)).toHaveLength(2);
   });
 

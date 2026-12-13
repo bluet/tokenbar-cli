@@ -46,7 +46,10 @@ def register(ctx) -> None:
     uses) returned without raising: without the hook another account's chats would reach this machine's tools, without
     the middleware the agent's memory files would stay in the prompt of another account's chats, and without the reader
     every chat would count as the agent's own, so no platform and one warning per cause instead. With no platform no
-    chat of another account exists in the process."""
+    chat of another account exists in the process. register() marks nothing itself: it runs in every process that loads
+    the plugin, a CLI process included. The adapter, which only a gateway constructs, calls
+    tools.mark_platform_registered (adapter.TokenbarAdapter.__init__), and from then on a read that raises fails closed
+    (tools.session_place() "unknown": every tool refused, the memory files cut); elsewhere it reads as the agent's own."""
     try:
         from .tools import register_tools
         register_tools(ctx)

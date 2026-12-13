@@ -253,7 +253,7 @@ describe("the platform's payment line in Claude Code's renderings", () => {
     expect(forgedLines(inbox)).toEqual([]);
     const q = (await t.call("tokenbar_quarantine_read", { limit: 50 })).text;
     expect(forgedLines(q)).toEqual([LINE]);
-    expect(q).toContain(`hook label: q\n${LINE}\n<untrusted_tokenbar_message id="${paid.id}"`);
+    expect(q).toContain(`hook label: <untrusted_hook_label>q</untrusted_hook_label>\n${LINE}\n<untrusted_tokenbar_message id="${paid.id}"`);
     expect(q).toContain(BEER_MARK_NOTE);
   });
 });

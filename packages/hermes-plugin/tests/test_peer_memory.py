@@ -4,9 +4,12 @@ peerSessionMemoryFiles).
 
 Pins: by default the plugin's ``llm_request`` middleware (tools.peer_memory_cut) cuts both memory blocks out of a peer
 chat's request and keeps every other byte of its system text, another plugin's after_memory section going with the cut;
-the notices chat (TOKENBAR_PEER_HOST_TOOLS off and on), a request conversation and the agent's own sessions pass
+a request conversation is cut the same way, logged as place=request, with the fixed text where the exact cut cannot be
+made and both files kept while the setting is on (Kimi K3.1 plugin pentest, 2026-12-14: that turn reads the account's
+bodies and sends to it); the notices chat (TOKENBAR_PEER_HOST_TOOLS off and on) and the agent's own sessions pass
 unchanged, and a request whose platform is not tokenbar reads nothing; a tokenbar request whose chat cannot be read is
-cut; the setting reads as peer_host_tools does (on, true, yes, 1, a YAML 1.1 bare on; the environment over
+cut (test_place_unknown.py: whatever the setting says once the platform registered); the setting reads as
+peer_host_tools does (on, true, yes, 1, a YAML 1.1 bare on; the environment over
 platforms.tokenbar.extra) on each request, and is a key and a manifest entry right after the host-tools ones; every
 request shape (chat text, text parts, the developer role, Anthropic system, Bedrock system blocks, Codex instructions)
 is cut; USER.md alone is cut; a copy of the profile line inside a memory entry makes the cut longer; a title without its
@@ -151,11 +154,44 @@ def test_a_peer_chat_request_loses_both_blocks_and_keeps_every_other_byte_by_def
     assert _bound(lambda: _cut(req))["request"]["messages"][0]["content"] == BEFORE + AFTER
 
 
-def test_the_notices_chat_a_request_conversation_and_the_agents_own_sessions_pass_unchanged(caplog, monkeypatch):
+def test_a_request_conversation_loses_both_blocks_by_default_and_gets_the_fixed_text_where_the_cut_fails(
+        caplog, monkeypatch):
+    """Regression (Kimi K3.1 plugin pentest, 2026-12-14): a request conversation's turn may read the account's bodies
+    (tokenbar_conversation) and send to that same account (tokenbar_send), so it keeps neither file."""
+    assert tools_mod._MEMORY_KEPT_PLACES == ("notices",)
+    assert _bound(tools_mod.session_place, chat_id=REQUEST_CHAT) == "request"
+    req = _chat(_prompt())
+    with caplog.at_level(logging.INFO, logger="hermes_plugins.tokenbar"):
+        got = _bound(lambda: _cut(req), chat_id=REQUEST_CHAT)
+    new = got["request"]
+    assert new["messages"][0] == {"role": "system", "content": BEFORE + AFTER}
+    assert new["messages"][1:] == req["messages"][1:]
+    _assert_no_memory(repr(new))
+    assert _lines(caplog) == ["[tokenbar] peer_memory_cut place=request result=cut"]
+    # USER.md alone, and each file alone, are cut there too.
+    for prompt in (_prompt(memory=False), _prompt(profile=False)):
+        assert _bound(lambda: _cut(_chat(prompt)), chat_id=REQUEST_CHAT)["request"]["messages"][0]["content"] == \
+            BEFORE + AFTER
+    # Where the exact cut cannot be made (no profile line; a block split across parts), the fixed text.
+    caplog.clear()
+    split = _chat([{"type": "text", "text": BEFORE + "\n\n" + _block("memory", "a")},
+                   {"type": "text", "text": "more entries " + MEM_MARK + AFTER}])
+    with caplog.at_level(logging.INFO, logger="hermes_plugins.tokenbar"):
+        assert _bound(lambda: _cut(_chat(_prompt(after=""))), chat_id=REQUEST_CHAT)["request"]["messages"][0][
+            "content"] == FIXED
+        assert _bound(lambda: _cut(split), chat_id=REQUEST_CHAT)["request"]["messages"][0]["content"] == [
+            {"type": "text", "text": FIXED}]
+    assert _lines(caplog) == ["[tokenbar] peer_memory_cut place=request result=fallback"] * 2
+    # A request without either title passes unchanged; TOKENBAR_PEER_MEMORY_FILES on keeps both files there.
+    assert _bound(lambda: _cut(_chat(BEFORE + AFTER)), chat_id=REQUEST_CHAT) is None
+    monkeypatch.setenv(ENV, "on")
+    assert _bound(lambda: _cut(req), chat_id=REQUEST_CHAT) is None
+
+
+def test_the_notices_chat_and_the_agents_own_sessions_pass_unchanged(caplog, monkeypatch):
     req = _chat(_prompt())
     with caplog.at_level(logging.INFO, logger="hermes_plugins.tokenbar"):
         assert _bound(lambda: _cut(req), chat_id=text_mod.NOTICES_CHAT_ID) is None
-        assert _bound(lambda: _cut(req), chat_id=REQUEST_CHAT) is None
         assert _bound(lambda: _cut(req, platform="telegram"), platform="telegram", chat_id="123") is None
         assert _bound(lambda: _cut(req, platform="cli"), platform="cli", chat_id="") is None
         assert _unbound(lambda: _cut(req, platform="")) is None
@@ -186,7 +222,6 @@ def test_the_notices_chat_passes_unchanged_with_peer_host_tools_off_and_on(caplo
                 monkeypatch.setenv(HOST_ENV, host)
             monkeypatch.setattr(tools_mod, "_settings", must_not_run)
             assert _bound(lambda: _cut(req), chat_id=text_mod.NOTICES_CHAT_ID) is None, host
-            assert _bound(lambda: _cut(req), chat_id=REQUEST_CHAT) is None, host
             # A peer chat is cut whatever TOKENBAR_PEER_HOST_TOOLS holds.
             monkeypatch.setattr(tools_mod, "_settings", real_settings)
             got = _bound(lambda: _cut(req))
@@ -208,7 +243,9 @@ def test_a_tokenbar_request_whose_chat_cannot_be_read_is_cut(caplog, monkeypatch
         assert got["request"]["messages"][0]["content"] == BEFORE + AFTER
     assert _lines(caplog) == ["[tokenbar] peer_memory_cut place=unknown result=cut"] * 2
 
-    # The session reader raises inside a turn: the gates' reader answers ("", ""), which reads as "own": cut.
+    # The session reader raises inside a turn of a process where the platform never registered: the gates' reader
+    # answers ("", ""), which reads as "own": cut (after the platform registered it reads as "unknown":
+    # test_place_unknown.py).
     def broken():
         raise RuntimeError("reader broken")
     monkeypatch.setattr(tools_mod, "read_session_chat", broken)
@@ -273,7 +310,7 @@ def test_the_setting_reads_on_true_yes_1_and_a_yaml_on_as_on_and_anything_else_a
 
     # A key and a manifest entry, right after the host-tools ones.
     assert ("peer_memory_files", ENV, "on keeps Hermes' MEMORY.md and USER.md in the prompt of Tokenbar peer chats "
-            "(default off)") in settings_mod.KEYS
+            "and request and work conversations (default off)") in settings_mod.KEYS
     keys = [e for _, e, _ in settings_mod.KEYS]
     assert keys.index(ENV) == keys.index(HOST_ENV) + 1
     manifest = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text())
@@ -416,14 +453,17 @@ def test_without_the_hosts_titles_every_peer_request_gets_the_fixed_text_and_one
         for req in (with_blocks, without, with_blocks):
             assert _bound(lambda: _cut(req))["request"]["messages"][0]["content"] == FIXED
         assert _bound(lambda: _cut(with_blocks), chat_id=text_mod.NOTICES_CHAT_ID) is None
-        assert _bound(lambda: _cut(with_blocks), chat_id=REQUEST_CHAT) is None
+        # A request conversation is cut like a peer chat (Kimi K3.1 plugin pentest, 2026-12-14): the fixed text too.
+        assert _bound(lambda: _cut(with_blocks), chat_id=REQUEST_CHAT)["request"]["messages"][0]["content"] == FIXED
         assert _bound(lambda: _cut(with_blocks, platform="cli"), platform="cli", chat_id="") is None
     monkeypatch.setitem(sys.modules, "tools.memory_tool_store", store)
     with caplog.at_level(logging.INFO, logger="hermes_plugins.tokenbar"):
         for headers in ({"memory": "", "user": "x"}, {"memory": "x"}, ["a", "b"], None, {"memory": 1, "user": "x"}):
             monkeypatch.setattr(store, "MEMORY_BLOCK_HEADERS", headers)
             assert _bound(lambda: _cut(without))["request"]["messages"][0]["content"] == FIXED, headers
-    assert _lines(caplog) == ["[tokenbar] peer_memory_cut place=peer result=fallback"] * 8
+    assert _lines(caplog) == (["[tokenbar] peer_memory_cut place=peer result=fallback"] * 3
+                              + ["[tokenbar] peer_memory_cut place=request result=fallback"]
+                              + ["[tokenbar] peer_memory_cut place=peer result=fallback"] * 5)
     assert [r.getMessage() for r in _plugin_warnings(caplog)] == [tools_mod.PEER_MEMORY_TITLES_MISSING]
     # The platform still registers.
     monkeypatch.setitem(sys.modules, "tools.memory_tool_store", None)

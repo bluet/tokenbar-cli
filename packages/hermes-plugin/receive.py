@@ -3796,6 +3796,20 @@ def sender_address(frm: Any, expected_address: str) -> Optional[str]:
     return frm if EMAIL_SENDER_RE.match(frm) and frm.rsplit("@", 1)[-1] != own else None
 
 
+# A lone UTF-16 surrogate, as json.loads leaves one (it joins an escaped pair into one code point, and a received text
+# frame is valid UTF-8, so a raw half cannot stand in it): only an escaped lone half reaches here as U+D800-U+DFFF.
+_LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def js_json_bytes(value: Any) -> int:
+    """envelope.ts's ``new TextEncoder().encode(JSON.stringify(value)).byteLength`` for a value json.loads returned.
+    JSON.stringify writes a lone surrogate as a ``\\uXXXX`` escape (lowercase hex, six bytes; ES2019 well-formed
+    JSON.stringify), where json.dumps with ensure_ascii=False keeps it raw and UTF-8 cannot encode it: each is written
+    as that escape first, so a lone surrogate in a frame never raises UnicodeEncodeError before subject_of drops it."""
+    text = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    return len(_LONE_SURROGATE_RE.sub(lambda m: f"\\u{ord(m.group()):04x}", text).encode("utf-8"))
+
+
 def validate_inbound(raw: Any, expected_address: str, max_bytes: int) -> tuple[Optional[dict], str]:
     """connector envelope.ts validateInbound: (message, "") or (None, reason)."""
     if not isinstance(raw, dict):
@@ -3804,7 +3818,7 @@ def validate_inbound(raw: Any, expected_address: str, max_bytes: int) -> tuple[O
         return None, "malformed"
     if isinstance(raw.get("recipient"), str) and raw["recipient"] != expected_address:
         return None, "wrong_recipient"
-    if len(json.dumps(raw, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > max_bytes:
+    if js_json_bytes(raw) > max_bytes:
         return None, "oversized_payload"
     return {
         "id": raw["id"], "from_id": raw["from_id"],

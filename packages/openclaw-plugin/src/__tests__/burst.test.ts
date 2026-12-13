@@ -245,10 +245,10 @@ describe("OpenClaw burst merge", () => {
     expect(host.runs).toHaveLength(1);
     const body = host.runs[0]!.ctx.message.body as string;
     expect(body.startsWith(`3 messages from allowlisted peer ${PEER}`)).toBe(true);
-    expect(body).toContain(`hook label: long\n<untrusted_tokenbar_message id="${items[1]!.id}"`);
+    expect(body).toContain(`hook label: <untrusted_hook_label>long</untrusted_hook_label>\n<untrusted_tokenbar_message id="${items[1]!.id}"`);
     expect(body).not.toContain("QUARANTINE that");
     expect(body).not.toContain(items[2]!.id);
-    expect(host.systemEvents.some((e) => e.text.includes("quarantined by your hook: pattern"))).toBe(true);
+    expect(host.systemEvents.some((e) => e.text.includes("quarantined by your hook: <untrusted_hook_label>pattern</untrusted_hook_label>"))).toBe(true);
   });
 
   it("a group OpenClaw declines keeps every message for tokenbar_paused_read, with one line counting them", async () => {

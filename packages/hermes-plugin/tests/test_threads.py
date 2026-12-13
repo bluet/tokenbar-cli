@@ -61,9 +61,10 @@ def test_a_received_message_keeps_its_shape_valid_thread_fields():
     ("subject", f"a{LS}b"), ("subject", f"a{PS}b"), ("subject", "nul\x00"), ("subject", 5), ("subject", {"s": 1}),
     # JavaScript's trim keeps U+001C (str.strip would drop it): it stays, and a control character refuses the subject.
     ("subject", "\x1cfile separator"),
-    # Stricter than the server (threads.ts SUBJECT_FORBIDDEN_RE): U+0085 NEXT LINE, which the trim keeps. A lone
-    # surrogate is checked on the field below: validate_inbound's size check encodes the whole frame as UTF-8 first.
+    # Stricter than the server (threads.ts SUBJECT_FORBIDDEN_RE): U+0085 NEXT LINE, which the trim keeps, and a lone
+    # surrogate, which reaches subject_of now that validate_inbound's size check never raises on one (2026-12-14).
     ("subject", "\x85Lunch"), ("subject", "a\x85b"),
+    ("subject", "a\ud800b"), ("subject", "\udfffLunch"), ("subject", "Lunch\ud83d"), ("subject", "x\ude00\ud83dy"),
 ])
 def test_a_malformed_thread_field_is_dropped_and_the_message_is_still_admitted(field, value):
     others = {k: v for k, v in {"thread_id": THD, "subject": "S", "reply_to": MSG}.items() if k != field}
@@ -93,6 +94,27 @@ def test_a_subject_with_a_lone_surrogate_is_refused_and_dropped_as_threads_ts_do
     assert rc.subject_of(bad) is None
     assert rc.thread_fields_of({"thread_id": THD, "subject": bad, "reply_to": MSG}) == {"thread_id": THD, "reply_to": MSG}
     assert rc.parse_send_thread_args({"subject": bad}) == (None, SUBJECT_RULE)
+
+
+def test_a_frame_with_a_lone_surrogate_is_sized_as_json_stringify_sizes_it_and_never_raises():
+    """envelope.ts sizes ``new TextEncoder().encode(JSON.stringify(raw))``: JSON.stringify writes a lone surrogate as
+    ``\\ud800`` (six bytes, lowercase hex), a joined pair as its four UTF-8 bytes. Before 2026-12-14 the Python size
+    check raised UnicodeEncodeError on a lone half, so such a frame never reached subject_of."""
+    # Every other character of this frame is ASCII, so json.dumps' default escaping (\ud800, lowercase) is exactly
+    # JSON.stringify's text, and its length is the TS byte count.
+    raw = json.loads(json.dumps(_raw(subject="a\ud800b", thread_id=THD)))
+    assert raw["subject"] == "a\ud800b"  # json.loads leaves a lone half lone
+    size = len(json.dumps(raw, separators=(",", ":")).encode("ascii"))
+    assert rc.js_json_bytes(raw) == size
+    m, why = rc.validate_inbound(raw, ADDR, size)
+    assert why == "" and m["thread_id"] == THD and "subject" not in m and m["body"] == "hi"
+    # One byte less is too big: a lone half counts six bytes, not the three of a raw UTF-8 encoding of it.
+    assert rc.validate_inbound(raw, ADDR, size - 1) == (None, "oversized_payload")
+    # A joined pair counts its four UTF-8 bytes, as in TypeScript.
+    pair = json.loads('{"s":"\\ud83d\\ude00"}')
+    assert pair["s"] == SMILE and rc.js_json_bytes(pair) == len('{"s":""}') + 4
+    # A lone half in the body is sized the same way (what stores it is not this check's).
+    assert rc.js_json_bytes({"b": "\udfff"}) == len('{"b":"\\udfff"}')
 
 
 def test_the_store_keeps_valid_thread_fields_and_never_a_malformed_one(tmp_path):
