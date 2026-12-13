@@ -1,0 +1,49 @@
+packages/hermes-plugin/tests/test_session_identity.py
+  s_83a2420ef0d95e::t_fcafe2070a98bb 1-629
+packages/hermes-plugin/tools.py
+  s_83a2420ef0d95e::t_7da2987b349684 87-93,99,106,108-109,114,149,309-310,314-320,663-679,724-726,728-733,773-774,813-817,821,823-830,837-838,840,855-856,942-943,997-999,1056-1057,1059-1083,1115,1127-1130,1137,1249,1252,1255,1257-1260,1421-1426,1439,1442-1443,1445-1615,1662-1663,1668-1669,1688-1689,1745,1911,1913-1914,1924,1938-1953,1955-1964,1966-1967,1975-1979,1988-2016,2020-2022,2051-2140,2142-2378,2382-2391,2519-2522,2528-2532,2534-2536,2541-2549,2557,2561-2563
+packages/openclaw-plugin/README.md
+  s_83a2420ef0d95e::t_ec3bb08dbdab7b 188,577-588
+packages/openclaw-plugin/src/__tests__/approval.test.ts
+  s_306e11c150689f::t_d8c2973e998c9f 20,170-171
+packages/openclaw-plugin/src/__tests__/send-holder.test.ts
+  s_306e11c150689f::t_2ef4053ac7160a 27-30,32-35
+packages/openclaw-plugin/src/outbound.ts
+  s_ea9b7f6f922ec8::t_f87ebed6f1d01b 50-54,213
+packages/receive-core/index.ts
+  s_ea9b7f6f922ec8::t_ddafdcf9abee56 20,463-465
+packages/receive-core/src/__tests__/account-rotate.test.ts
+  s_83a2420ef0d95e::t_8883dfbdb447e6 1-327
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "194b133d7a93d21aa11bcc1604c4a9543ccb0e82",
+  "prompts": {},
+  "sessions": {
+    "s_306e11c150689f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f0c8b530-98d0-4994-b13f-e9c2b3e64cb7",
+        "model": "claude-opus-5-5-high"
+      },
+      "human_author": "Matthew Lien <bluet@bluet.org>"
+    },
+    "s_83a2420ef0d95e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ec7d4383-0a97-43dc-a39e-64f611f70b6a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Matthew Lien <bluet@bluet.org>"
+    },
+    "s_ea9b7f6f922ec8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e63e5364-fdc5-46bb-bb2c-b0b3301fe175",
+        "model": "claude-opus-5-5-high"
+      },
+      "human_author": "Matthew Lien <bluet@bluet.org>"
+    }
+  }
+}
