@@ -117,13 +117,17 @@ export {
   INVITE_ID_RE,
   INVITE_SECRET_RE,
   createInvite,
+  INVITE_CREATE_PROPERTIES,
+  INVITE_MANAGEMENT_TOOLS,
+  INVITE_MANAGEMENT_NAMES,
+  manageInvite,
   inviteCreatedText,
   invitePromptBlock,
   inviteRedeemedText,
   isInviteSecret,
   parseInviteCreateArgs,
 } from "./src/invite.ts";
-export type { CreatedInvite, InviteCreateInput } from "./src/invite.ts";
+export type { CreatedInvite, InviteCreateInput, InviteManagementTool } from "./src/invite.ts";
 // Darts (per D42): the two tools both plugins offer, with round fields always inside the untrusted wrapper.
 export {
   DARTS_LEADERBOARD_TOP,

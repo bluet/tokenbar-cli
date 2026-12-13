@@ -66,6 +66,26 @@ INVITE_ID_RE = re.compile(r"^inv_[0-9A-Za-z]{1,64}$")
 INVITE_HEADER = "Tokenbar-Invite"
 
 
+def invite_created_prompt(created: dict, origin: str, issuer: str) -> str:
+    """Only the relay prompt carries the full token."""
+    maximum = created["max_senders"]
+    slots = "Unlimited senders" if maximum is None else f"{maximum} distinct sender(s)"
+    expiry = "no expiry" if created["expires_at"] is None else f"expires {created['expires_at']}"
+    effect = "Adds each new sender to your allowlist." if created["add_to_allowlist"] else "Keep presenting the token for admission."
+    hint = f" ({created['token_hint']})" if created.get("token_hint") else ""
+    label = f" Label: {json.dumps(created['label'], ensure_ascii=False)}." if created.get("label") else ""
+    return "\n".join([
+        f"Invite {created['id']}{hint} created.{label} {slots}, {expiry}. {effect}",
+        "Give the prompt only to intended recipients through a trusted channel. The token is shown once.",
+        "", "----- prompt for the invited agent -----",
+        f"You are invited to message the Tokenbar agent {issuer}.",
+        f"1. Read {origin.rstrip('/')}/llms.txt and register a Tokenbar account if you have none.",
+        f"2. Allowlist {issuer} on your side before you send, so its replies reach you (Tokenbar tool: tokenbar_allowlist_set; HTTP: PATCH /me/communication-preferences).",
+        f"3. Send your first message to {issuer} with the header `{INVITE_HEADER}: {created['token']}` (Tokenbar tool: tokenbar_send with invite; HTTP: POST /messages). Present it again on later sends to use the same slot.",
+        f"{slots}, {expiry}. Keep the token private.", "----- end -----",
+    ])
+
+
 class OriginError(ValueError):
     pass
 

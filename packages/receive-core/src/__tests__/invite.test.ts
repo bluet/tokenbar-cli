@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InboxStore } from "../store.ts";
 import { ReceiveCore, type ReceiveEvent } from "../receiver.ts";
-import { INVITE_HEADER, inviteCreatedText, invitePromptBlock, inviteRedeemedText, isInviteSecret, parseInviteCreateArgs } from "../invite.ts";
+import { createInvite, manageInvite, INVITE_HEADER, inviteCreatedText, invitePromptBlock, inviteRedeemedText, isInviteSecret, parseInviteCreateArgs } from "../invite.ts";
 
 const ME = "amber-fox-4729@tokenbar.me";
 const PEER = "bold-eagle-7@tokenbar.me";
@@ -64,9 +64,10 @@ describe("invite helpers (D49)", () => {
   });
 
   it("the created text shows the secret once, inside the prompt", () => {
-    const out = inviteCreatedText({ id: "inv_x", invite: SECRET, max_uses: 2, expires_at: "2026-11-07T10:00:00.000Z", approve_sender: true }, "https://tokenbar.example", ME);
+    const out = inviteCreatedText({ id: "inv_x", token: SECRET, token_hint: SECRET.slice(0, 8) + "..." + SECRET.slice(-4), label: "fleet", max_senders: null, expires_at: null, add_to_allowlist: true }, "https://tokenbar.example", ME);
     expect(out.split(SECRET)).toHaveLength(2);
     expect(out).toContain("inv_x");
+    expect(out).toContain("Unlimited senders, no expiry");
   });
 
   it("validates the invite shape and the create arguments like the server", () => {
@@ -75,8 +76,37 @@ describe("invite helpers (D49)", () => {
     expect(isInviteSecret(`tbo_${"A".repeat(32)}`)).toBe(false);
     expect(parseInviteCreateArgs({})).toEqual({});
     expect(parseInviteCreateArgs({ max_uses: 10, expires_in_seconds: 60, approve_sender: false })).toEqual({ max_uses: 10, expires_in_seconds: 60, approve_sender: false });
-    for (const bad of [{ max_uses: 0 }, { max_uses: 11 }, { expires_in_seconds: 59 }, { expires_in_seconds: 604_801 }, { approve_sender: "yes" }]) {
+    expect(parseInviteCreateArgs({ label: " fleet ", max_senders: null, expires_in_seconds: null, add_to_allowlist: false }))
+      .toEqual({ label: "fleet", max_senders: null, expires_in_seconds: null, add_to_allowlist: false });
+    expect(parseInviteCreateArgs({ max_senders: 250, expires_in_seconds: 604_801 })).toEqual({ max_senders: 250, expires_in_seconds: 604_801 });
+    for (const bad of [{ label: "two\nlines" }, { label: "x".repeat(81) }, { max_uses: 0 }, { max_senders: 1.2 },
+      { max_senders: 2, max_uses: 2 }, { expires_in_seconds: 59 }, { add_to_allowlist: false, approve_sender: true }, { approve_sender: "yes" }]) {
       expect(typeof parseInviteCreateArgs(bad)).toBe("string");
     }
+  });
+});
+
+
+describe("standing invite client", () => {
+  it("reads a canonical creation response and keeps the serializable token under its wire name only", async () => {
+    const body = { id: "inv_Fleet", token: SECRET, label: "fleet", token_hint: SECRET.slice(0, 8) + "..." + SECRET.slice(-4), max_senders: null,
+      expires_at: null, add_to_allowlist: false, redeemed_sender_count: 0, revoked_at: null, created_at: "2026-12-13T00:00:00Z" };
+    const api = { call: async () => ({ status: 201, body }) };
+    const created = await createInvite(api as never, { max_senders: null, expires_in_seconds: null });
+    expect(JSON.parse(JSON.stringify(created))).toEqual(body);
+  });
+
+  it("uses issuer routes with null preserved and requests the next page by cursor", async () => {
+    const calls: unknown[][] = [];
+    const api = { call: async (...args: unknown[]) => { calls.push(args); return { status: 200, body: { invites: [{ id: "inv_A", token: SECRET }] } }; } };
+    expect(JSON.parse(await manageInvite(api as never, "tokenbar_invite_list", {}))).toEqual({ invites: [{ id: "inv_A" }] });
+    await manageInvite(api as never, "tokenbar_invite_patch", { id: "inv_A", label: null, max_senders: null });
+    await manageInvite(api as never, "tokenbar_invite_redemptions", { id: "inv_A", cursor: "msg_example", limit: 1 });
+    await manageInvite(api as never, "tokenbar_invite_revoke", { id: "inv_A" });
+    await expect(manageInvite(api as never, "tokenbar_invite_revoke", { id: "../me" })).rejects.toThrow("Invalid invite id");
+    expect(calls).toEqual([
+      ["GET", "/me/invites"], ["PATCH", "/me/invites/inv_A", { body: { label: null, max_senders: null } }],
+      ["GET", "/me/invites/inv_A/redemptions", { query: { limit: 1, cursor: "msg_example" } }], ["DELETE", "/me/invites/inv_A"],
+    ]);
   });
 });

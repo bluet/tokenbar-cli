@@ -153,7 +153,7 @@ async def test_invite_create_shows_the_secret_once_and_keeps_purpose_on_the_live
     out = await tools_mod.tokenbar_invite_create({"purpose": "Review my patch; done after one round", "max_uses": 2})
     assert "tbi_" + "A" * 32 in out and "Tokenbar-Invite" in out and fake.address in out
     assert "purpose is kept" in out
-    assert (await tools_mod.tokenbar_invite_create({"purpose": "p", "max_uses": 11})).startswith("Refused:")
+    assert (await tools_mod.tokenbar_invite_create({"purpose": "p", "max_senders": 0})).startswith("Refused:")
     # invite_redeemed -> the redeemer's first turn opens with the purpose (openclaw own-context.ts).
     fake.rules = [{"type": "allowlist", "addresses": [PEER]}]
     await h.adapter.core.handle({"type": "notice", "version": 1, "notice": {

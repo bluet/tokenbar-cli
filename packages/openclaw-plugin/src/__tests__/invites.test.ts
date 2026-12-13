@@ -91,7 +91,7 @@ describe("invite and send tools (D49)", () => {
   it("tokenbar_invite_create refuses out-of-range arguments without calling the server", async () => {
     const s = await setup();
     const tool = inviteToolFactories({ config: () => s.host.cfg as never, account: () => s.rt }).tokenbar_invite_create(MAIN_CTX)!;
-    expect(textOf(await tool.execute("t1", { max_uses: 11 }))).toStartWith("Refused: max_uses");
+    expect(textOf(await tool.execute("t1", { max_senders: 0 }))).toStartWith("Refused: max_senders");
     expect(s.server.inviteCreates).toHaveLength(0);
   });
 

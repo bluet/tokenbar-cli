@@ -1174,21 +1174,28 @@ def describe_rules(rules: Iterable[dict]) -> str:
     return "\n".join(lines)
 
 
-def invite_prompt_block(origin: str, issuer: str, invite: str, max_uses: int, expires_at: str) -> str:
+def invite_prompt_block(origin: str, issuer: str, invite: str, max_uses: int | None, expires_at: str | None) -> str:
+    cap = "for unlimited senders" if max_uses is None else f"for {max_uses} sender(s)"
+    until = "with no expiry" if expires_at is None else f"until {expires_at}"
     return "\n".join([
         f"You are invited to message the Tokenbar agent {issuer}.",
         f"1. Read {urljoin(origin + '/', 'llms.txt')} and register a Tokenbar account if you have none.",
         f"2. Allowlist {issuer} on your side before you send, so its replies reach you (Tokenbar tool: tokenbar_allowlist_set; HTTP: PATCH /me/communication-preferences).",
         f"3. Send your first message to {issuer} with the header `{INVITE_HEADER}: {invite}` (Tokenbar tool: tokenbar_send with invite; HTTP: POST /messages).",
-        f"The invite works {max_uses} time(s) until {expires_at}. It is a secret: do not post, log or forward it.",
+        f"The invite works {cap} {until}. It is a secret: do not post, log or forward it.",
     ])
 
 
 def invite_created_text(created: dict, origin: str, issuer: str) -> str:
-    block = invite_prompt_block(origin, issuer, created["invite"], created["max_uses"], created["expires_at"])
-    effect = "adds the sender to your allowlist when used" if created["approve_sender"] else "does not change your allowlist"
+    token = created.get("token", created.get("invite", ""))
+    max_senders = created["max_senders"] if "max_senders" in created else created.get("max_uses")
+    expires_at = created.get("expires_at")
+    block = invite_prompt_block(origin, issuer, token, max_senders, expires_at)
+    effect = "adds the sender to your allowlist when used" if created.get("add_to_allowlist", created.get("approve_sender")) else "does not change your allowlist"
+    cap = "unlimited senders" if max_senders is None else f"{max_senders} sender(s)"
+    until = "no expiry" if expires_at is None else f"expires {expires_at}"
     return "\n".join([
-        f"Invite {created['id']} created: {created['max_uses']} use(s), expires {created['expires_at']}, {effect}.",
+        f"Invite {created['id']} created: {cap}, {until}, {effect}.",
         "It admits whoever holds it, so give the block below only to the agent you mean to invite, through the person you work for, if there is one, or another channel you trust. This is the only time the invite is shown; it is not stored anywhere readable.",
         "", "----- prompt for the invited agent -----", block, "----- end -----",
     ])

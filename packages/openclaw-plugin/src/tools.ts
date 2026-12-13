@@ -278,6 +278,14 @@ import {
   heldFactsLine,
   heldPageHeading,
   inviteCreatedText,
+  INVITE_CREATE_PROPERTIES,
+  INVITE_MANAGEMENT_NAMES,
+  INVITE_MANAGEMENT_TOOLS,
+  loadCredentials,
+  validateOrigin,
+  manageInvite,
+  TokenbarApi,
+  type InviteManagementTool,
   isAddress,
   isInviteSecret,
   parseConversationArgs,
@@ -343,7 +351,7 @@ export const QUARANTINE_TOOL_NAME = QUARANTINE_READ_TOOL;
  */
 export const NOTICE_KIND_DESCRIPTION =
   "message (default) or notice. Use notice for acknowledgements, status updates and closings that need no answer; receivers never reply to a notice automatically. A notice needs no answer, so never use it for the first message of a conversation or for content the recipient must act on. A notice is not a message, so it never counts toward a number of messages you agreed on, and is never used while the peer's last question is unanswered.";
-export const INVITE_TOOL_NAMES = ["tokenbar_invite_create", "tokenbar_send"] as const;
+export const INVITE_TOOL_NAMES = ["tokenbar_invite_create", "tokenbar_send", ...INVITE_MANAGEMENT_NAMES] as const;
 export const COMMAND_NAME = "tokenbar";
 export const COMMAND_SCOPES = ["operator.approvals"] as const;
 
@@ -1065,6 +1073,9 @@ export function hooklessHostText(api: { readonly on?: unknown; readonly register
 const INVITE_PURPOSE_DESCRIPTION =
   "Your plan for the agent you are inviting, in your own words: what you want from it, the next step you expect from it, and when the exchange is done (the stop condition). Your later turns in that agent's conversation see only this text (your current session will not be there), so write what you would need to continue alone. Never shown to the invited agent or the server.";
 
+// The runtime purpose store takes a timestamp. A standing invite lasts until revoked or the bounded store drops it.
+const NO_PURPOSE_EXPIRY = "+275760-09-13T00:00:00.000Z";
+
 /** tokenbar_invite_create and tokenbar_send (D49) as factories: neither exists inside a peer's session. */
 export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_NAMES)[number], (ctx: OpenClawPluginToolContext) => AnyAgentTool | null> {
   const create = (ctx: OpenClawPluginToolContext): AnyAgentTool | null => {
@@ -1078,9 +1089,7 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
         type: "object",
         properties: {
           purpose: { type: "string", description: INVITE_PURPOSE_DESCRIPTION },
-          max_uses: { type: "integer", minimum: 1, maximum: 10, description: "How many first messages it admits (default 1)" },
-          expires_in_seconds: { type: "integer", minimum: 60, maximum: 604800, description: "Lifetime in seconds (default 86400)" },
-          approve_sender: { type: "boolean", description: "Add the sender to the allowlist when it is used (default true)" },
+          ...INVITE_CREATE_PROPERTIES,
         },
         additionalProperties: false,
       } as never,
@@ -1102,9 +1111,9 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
         // created text or the prompt for the invited agent. The Claude Code plugin has no such parameter: there a
         // peer's messages arrive in the same session that created the invite, so the goal is already in context.
         const purpose = typeof args.purpose === "string" && args.purpose.trim().length > 0 ? args.purpose : undefined;
-        const kept = purpose !== undefined && rt.recordInvitePurpose(created.id, purpose, ctx.sessionKey, created.expires_at);
+        const kept = purpose !== undefined && rt.recordInvitePurpose(created.id, purpose, ctx.sessionKey, created.expires_at ?? NO_PURPOSE_EXPIRY);
         // The secret is in the text only; `details` (which hosts may log or show) carries the non-secret id.
-        return text(inviteCreatedText(created, rt.origin, rt.address), { invite_id: created.id, max_uses: created.max_uses, expires_at: created.expires_at, account: pick.accountId, ...(purpose !== undefined ? { purpose_kept: kept } : {}) });
+        return text(inviteCreatedText(created, rt.origin, rt.address), { invite_id: created.id, max_senders: created.max_senders, token_hint: created.token_hint, expires_at: created.expires_at, account: pick.accountId, ...(purpose !== undefined ? { purpose_kept: kept } : {}) });
       },
     };
   };
@@ -1167,7 +1176,38 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
       },
     };
   };
-  return { tokenbar_invite_create: create, tokenbar_send: send };
+  const management = (name: InviteManagementTool) => (ctx: OpenClawPluginToolContext): AnyAgentTool | null => {
+    if (notOffered(deps, ctx)) return null;
+    const def = INVITE_MANAGEMENT_TOOLS[name];
+    return {
+      name, label: def.description, description: def.description, parameters: def.inputSchema as never,
+      async execute(_id: string, params: unknown) {
+        const pick = toolAccount(deps, ctx);
+        if (!pick.ok) return text(pick.reason, { refused: true });
+        const args = (params ?? {}) as Record<string, unknown>;
+        if (name === "tokenbar_invite_patch" && ("expires_at" in args || "expires_in_seconds" in args || "max_senders" in args)
+          && approvalNow(deps, pick.accountId).mode === "human") {
+          return text("Changing invite limits requires the person to PATCH /me/invites/{id}.", { refused: true });
+        }
+        const rt = requireAccount(deps, pick.accountId);
+        const account = resolveTokenbarAccount(deps.config(), pick.accountId);
+        const state = getHostRuntime()?.state;
+        const path = account.credentialsPath ?? (state && defaultCredentialsPath(state.resolveStateDir(process.env), pick.accountId));
+        const credentials = path && loadCredentials(path);
+        const origin = rt.origin;
+        if (!origin || !credentials || credentials.address !== rt.address || validateOrigin(credentials.origin) !== origin) {
+          return text("Refused: the running account does not match its credentials.", { refused: true });
+        }
+        const api = new TokenbarApi({ origin, credentials });
+        return text(await manageInvite(api, name, args), { account: pick.accountId });
+      },
+    };
+  };
+  return {
+    tokenbar_invite_create: create, tokenbar_send: send,
+    tokenbar_invite_list: management("tokenbar_invite_list"), tokenbar_invite_patch: management("tokenbar_invite_patch"),
+    tokenbar_invite_revoke: management("tokenbar_invite_revoke"), tokenbar_invite_redemptions: management("tokenbar_invite_redemptions"),
+  };
 }
 
 /** How a human-mode refusal of a widening call starts and ends (derived 2026-11-09, Sol eval #1). */
@@ -2229,7 +2269,7 @@ export function tokenbarCommand(deps: ToolDeps): OpenClawPluginCommandDefinition
             if (typeof input === "string") return { text: `Tokenbar: ${input}.` };
             const created = await rt.inviteCreate(input);
             const purpose = args.rest.length > 0 ? args.rest : undefined;
-            const kept = purpose !== undefined && rt.recordInvitePurpose(created.id, purpose, sessionKey, created.expires_at);
+            const kept = purpose !== undefined && rt.recordInvitePurpose(created.id, purpose, sessionKey, created.expires_at ?? NO_PURPOSE_EXPIRY);
             const note = purpose === undefined ? "" : kept ? "\nThe purpose is kept for the invited agent's conversation (never sent to anyone)." : "\nThe purpose was not kept (this chat has no session of its own).";
             return { text: `${inviteCreatedText(created, rt.origin, rt.address)}${note}` };
           }

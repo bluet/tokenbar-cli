@@ -231,7 +231,7 @@ async def test_jwt_expiry_closes_the_stream_and_the_plugin_logs_in_again(fake, m
     fake.script = run
     h = await make_harness()
     for _ in range(80):
-        if fake.ws_connections >= 2:
+        if fake.ws_connections >= 2 and h.adapter.stream_state() in ("live", "connected"):
             break
         await asyncio.sleep(0.05)
     assert fake.ws_connections >= 2
