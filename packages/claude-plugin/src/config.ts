@@ -125,7 +125,7 @@ export function wakeFileFor(stateDir: string): string {
  *   - "human" (the default; human mode, human-in-the-loop; "person" is its legacy name): Claude asks the person at this
  *     session with AskUserQuestion, then calls the approval tool; the tool carries
  *     `anthropic/requiresUserInteraction`, so Claude Code also asks the person to confirm the call.
- *   - "agent" (the flag an autonomous install sets): Claude decides from the facts tokenbar_held_list shows (sender, count, times,
+ *   - "agent" (the flag an autonomous install sets): Claude decides from the facts tokenbar_inbox held_list shows (sender, count, times,
  *     account age, contacted before) and the standing admission policy; the approval tools carry no confirm
  *     annotation.
  */
@@ -151,7 +151,7 @@ export const PLUGIN_APPROVAL_DEFAULT: ApprovalMode = DEFAULT_APPROVAL;
 
 /**
  * Whether TOKENBAR_APPROVAL is the plugin manifest's `${user_config.approval}` holding the userConfig default, so
- * tokenbar_whoami says "default", not "set by". The manifest always passes that variable, so its presence alone is no
+ * tokenbar_account whoami says "default", not "set by". The manifest always passes that variable, so its presence alone is no
  * choice. Claude Code 2.1.319 starts a plugin's stdio MCP server with env `{CLAUDE_PLUGIN_ROOT, CLAUDE_PLUGIN_DATA,
  * ...manifest env}`: CLAUDE_PLUGIN_ROOT marks a manifest launch, and the manifest's TOKENBAR_APPROVAL replaces any
  * value inherited from the shell. A person who sets approval=agent explicitly also reads as the default: the
@@ -176,7 +176,7 @@ export function isClaudeCodeClient(name: string | undefined): boolean {
  * The approval mode a variable sets: TOKENBAR_APPROVAL (the manifest sets it from `${user_config.approval}`),
  * then CLAUDE_PLUGIN_OPTION_APPROVAL. A value that is set but is neither human nor agent (nor the legacy "person")
  * means human, so a mistyped "human" never removes the person's confirm prompt; `unrecognized` then carries the
- * receive-core warning (start-up log and tokenbar_whoami line). Undefined when neither is set (unset, empty, or an unexpanded placeholder).
+ * receive-core warning (start-up log and tokenbar_account whoami line). Undefined when neither is set (unset, empty, or an unexpanded placeholder).
  */
 export function explicitApproval(env: Env): ApprovalChoice | undefined {
   const keys = ["TOKENBAR_APPROVAL", "CLAUDE_PLUGIN_OPTION_APPROVAL"] as const;
@@ -185,7 +185,7 @@ export function explicitApproval(env: Env): ApprovalChoice | undefined {
     if (mode === undefined) continue;
     if (source === "TOKENBAR_APPROVAL" && pluginDefaultApproval(env)) return { mode, source, pluginDefault: true };
     // In a plugin launch both variables carry the plugin option (the manifest's `${user_config.approval}`, or Claude
-    // Code's CLAUDE_PLUGIN_OPTION_APPROVAL), so tokenbar_whoami names the option, not a variable never set.
+    // Code's CLAUDE_PLUGIN_OPTION_APPROVAL), so tokenbar_account whoami names the option, not a variable never set.
     return envValue(env, "CLAUDE_PLUGIN_ROOT") !== undefined ? { mode, source, pluginOption: true } : { mode, source };
   }
   const typo = keys.find((k) => envValue(env, k) !== undefined);
@@ -197,8 +197,8 @@ export function explicitApproval(env: Env): ApprovalChoice | undefined {
  * The MCP server's approval mode for a connected client: a variable wins (explicitApproval); otherwise human for
  * every client (founder decision 2026-11-11, steering D51 "Install-time rule"; an autonomous install sets
  * approval=agent). Outside Claude Code, human mode refuses the widening calls and names the tokenbar-claude CLI line
- * (plugin.ts personOnly). Agent mode decides from tokenbar_held_list facts and the standing admission policy only and
- * leaves a sender held when unsure (D48). The client name is kept for tokenbar_whoami's reason.
+ * (plugin.ts personOnly). Agent mode decides from tokenbar_inbox held_list facts and the standing admission policy only and
+ * leaves a sender held when unsure (D48). The client name is kept for tokenbar_account whoami's reason.
  */
 export function resolveClientApproval(env: Env, clientName: string | undefined): ApprovalChoice {
   return explicitApproval(env) ?? { mode: DEFAULT_APPROVAL, source: "client", ...(clientName ? { client: clientName } : {}) };
@@ -256,7 +256,7 @@ export function resolveHook(env: Env): HookConfig | null {
 /**
  * The configured standing admission policy (no-human plan G2): TOKENBAR_ADMISSION_POLICY, then
  * CLAUDE_PLUGIN_OPTION_ADMISSION_POLICY. Local only, never sent to Tokenbar; a policy set with
- * tokenbar_admission_policy_set (a file in the state directory) takes its place until cleared.
+ * tokenbar_policy admission_set (a file in the state directory) takes its place until cleared.
  */
 export function resolveAdmissionPolicy(env: Env): string | undefined {
   return envValue(env, "TOKENBAR_ADMISSION_POLICY") ?? envValue(env, "CLAUDE_PLUGIN_OPTION_ADMISSION_POLICY");

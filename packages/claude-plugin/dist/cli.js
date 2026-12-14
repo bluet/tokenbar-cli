@@ -1303,7 +1303,7 @@ ${USAGE}`);
     return 2;
   }
   if (creds === null) {
-    io.write(`No Tokenbar credentials at ${path}. Pass --credentials <file> (tokenbar_held_list prints the exact command).
+    io.write(`No Tokenbar credentials at ${path}. Pass --credentials <file> (tokenbar_inbox {action: "held_list"} prints the exact command).
 `);
     return 2;
   }
@@ -1350,7 +1350,7 @@ ${list.map((h) => `  ${h.sender}: ${h.count}`).join(`
       return 0;
     }
     if (!io.isTTY) {
-      const tool = { approve: "tokenbar_held_approve", reject: "tokenbar_held_reject", allow: "tokenbar_allowlist_set", admit: "tokenbar_allowlist_set", policy: "tokenbar_admission_policy_set", invite: "tokenbar_invite_create" }[cmd];
+      const tool = { approve: "tokenbar_held_approve", reject: "tokenbar_held_reject", allow: 'tokenbar_policy {action: "allowlist_set"}', admit: 'tokenbar_policy {action: "allowlist_set"}', policy: 'tokenbar_policy {action: "admission_set"}', invite: 'tokenbar_invites {action: "create"}' }[cmd];
       io.write(`Refusing to run ${cmd} without an interactive terminal. This command is for a person typing in a terminal. Inside Claude Code, use the tool ${tool} (with the plugin option approval=human, Claude Code asks the person to confirm it).
 `);
       return 3;
@@ -1394,7 +1394,7 @@ ${rulesLine(saved)}
         return 1;
       const saved = await writeRules(now, addresses, admitIf);
       if (typeof saved === "string") {
-        io.write(`${saved}; the agent can switch the rule to hold with tokenbar_allowlist_set (on_miss hold, admit_if {}). Nothing changed.
+        io.write(`${saved}; the agent can switch the rule to hold with tokenbar_policy {action: "allowlist_set"} (on_miss hold, admit_if {}). Nothing changed.
 `);
         return 1;
       }
@@ -1406,7 +1406,7 @@ ${rulesLine(saved)}
     if (cmd === "policy") {
       const text = policy.text;
       const store = new AdmissionPolicyStore(stateDirFor(path));
-      if (!await confirmed(text.length === 0 ? `clear the admission policy set for ${creds.address} here or with tokenbar_admission_policy_set` : `set the standing admission policy for ${creds.address} to:
+      if (!await confirmed(text.length === 0 ? `clear the admission policy set for ${creds.address} here or with tokenbar_policy {action: "admission_set"}` : `set the standing admission policy for ${creds.address} to:
 ${text}`, "yes"))
         return 1;
       store.write(text);

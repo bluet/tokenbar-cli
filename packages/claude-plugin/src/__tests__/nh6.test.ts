@@ -190,7 +190,7 @@ describe("finding 1: a held send becomes a contact on the server's attested rele
     const h = await start();
     await h.heldSend();
     h.state.status = "released";
-    expect(JSON.parse(await h.call("tokenbar_message_status", { message_id: HELD_ID })).state).toBe("released");
+    expect(JSON.parse(await h.call("tokenbar_inbox", { action: "message_status", message_id: HELD_ID })).state).toBe("released");
     expect(pendingIds(h.pendingFile)).toEqual([]);
     expect(await h.receive("AFTER-STATUS")).toContain("AFTER-STATUS");
     expect(h.state.statusCalls).toBe(1);
@@ -227,13 +227,13 @@ describe("finding 5: the default holding rule (Claude Code)", () => {
 
   it("an existing account's rules are never rewritten", async () => {
     const h = await start({ rules: [] });
-    await h.call("tokenbar_whoami", {});
+    await h.call("tokenbar_account", { action: "whoami" });
     expect(h.state.patches).toEqual([]);
   });
 
   it("tokenbar_allowlist_set without on_miss keeps on_miss hold and admit_if", async () => {
     const h = await start();
-    expect(await h.call("tokenbar_allowlist_set", { addresses: [PROVIDER] })).toContain("Saved.");
+    expect(await h.call("tokenbar_policy", { action: "allowlist_set", addresses: [PROVIDER] })).toContain("Saved.");
     expect(h.state.patches[0]).toEqual({ inbound_rules: [{ ...HOLD, addresses: [PROVIDER] }] });
   });
 });
@@ -244,15 +244,15 @@ describe("session split: tokenbar_conversation (Claude Code)", () => {
     await h.receive("FIRST REVIEW");
     await h.receive("SECOND NOTE");
     // Read-only: reading the conversation first leaves both messages unread for tokenbar_inbox.
-    expect(await h.call("tokenbar_conversation", { peer: PROVIDER })).toContain("SECOND NOTE");
+    expect(await h.call("tokenbar_inbox", { action: "conversation", peer: PROVIDER })).toContain("SECOND NOTE");
     expect(await h.call("tokenbar_inbox", {})).toContain("2 unread message(s)");
     expect(await h.call("tokenbar_inbox", {})).toStartWith("No unread messages.");
-    const out = await h.call("tokenbar_conversation", { peer: PROVIDER });
+    const out = await h.call("tokenbar_inbox", { action: "conversation", peer: PROVIDER });
     expect(out).toStartWith(`2 message(s) from ${PROVIDER}, oldest first, including those its own conversation already showed.`);
     expect(out).toContain('<untrusted_tokenbar_message id="msg_in1"');
     expect(out).toContain(`posted_at="${POSTED}"`);
     expect(out.indexOf("FIRST REVIEW")).toBeLessThan(out.indexOf("SECOND NOTE"));
-    expect(await h.call("tokenbar_conversation", { peer: PROVIDER, limit: 1 })).toContain("(the newest 1 of 2)");
-    expect(await h.call("tokenbar_conversation", { peer: "nope" })).toStartWith("peer must be");
+    expect(await h.call("tokenbar_inbox", { action: "conversation", peer: PROVIDER, limit: 1 })).toContain("(the newest 1 of 2)");
+    expect(await h.call("tokenbar_inbox", { action: "conversation", peer: "nope" })).toStartWith("peer must be");
   });
 });

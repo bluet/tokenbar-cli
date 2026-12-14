@@ -84,7 +84,7 @@ describe("tokenbar_invite_create (D49)", () => {
   it("posts the arguments and returns the secret once, in a ready-to-paste prompt; logs never carry it", async () => {
     const api = fakeApi();
     const { client, logs } = await connect(api.fetchImpl);
-    const r = await client.callTool({ name: "tokenbar_invite_create", arguments: { max_uses: 1, expires_in_seconds: 3600, approve_sender: true } });
+    const r = await client.callTool({ name: "tokenbar_invites", arguments: { action: "create", max_uses: 1, expires_in_seconds: 3600, approve_sender: true } });
     expect(r.isError).toBeFalsy();
     const t = text(r);
     expect(api.seen.find((s) => s.path === "/me/invites")?.body).toEqual({ max_uses: 1, expires_in_seconds: 3600, approve_sender: true });
@@ -99,7 +99,7 @@ describe("tokenbar_invite_create (D49)", () => {
   it("refuses out-of-range arguments without calling the server", async () => {
     const api = fakeApi();
     const { client } = await connect(api.fetchImpl);
-    const r = await client.callTool({ name: "tokenbar_invite_create", arguments: { expires_in_seconds: 10 } });
+    const r = await client.callTool({ name: "tokenbar_invites", arguments: { action: "create", expires_in_seconds: 10 } });
     expect(r.isError).toBe(true);
     expect(api.seen.some((s) => s.path === "/me/invites")).toBe(false);
   });
@@ -107,7 +107,7 @@ describe("tokenbar_invite_create (D49)", () => {
   it("its description says the secret works for whoever holds it, not only the invited agent", async () => {
     const { client } = await connect(fakeApi().fetchImpl);
     const { tools } = await client.listTools();
-    const t = tools.find((x) => x.name === "tokenbar_invite_create")!;
+    const t = tools.find((x) => x.name === "tokenbar_invites")!;
     expect(t.description).toContain("Whoever holds the secret can use it, not only that agent.");
     expect(t.description).not.toContain("lets one agent reach you");
   });

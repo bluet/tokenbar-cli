@@ -4,7 +4,7 @@
 // transport), B is an allowlisted peer, C is a stranger. Pins, end to end over the real WS stream:
 //   - B's direct message reaches A's session as a channel notification with meta {from, message_id,
 //     kind:"message"} and the body inside the untrusted wrapper (B is on the allowlist mirror);
-//   - C's message is held: a held channel notification with no body; tokenbar_held_list shows C;
+//   - C's message is held: a held channel notification with no body; tokenbar_inbox held_list shows C;
 //   - the human CLI approve releases it, then a message channel event arrives with
 //     released_from_hold, downgraded to a content-free line (C is not on the allowlist);
 //   - the person-confirmed tokenbar_held_approve tool releases a held message the same way
@@ -167,7 +167,7 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
     try {
       await plugin.start();
       // Allowlist B, hold strangers.
-      const set = await client.callTool({ name: "tokenbar_allowlist_set", arguments: { addresses: [b.address], on_miss: "hold" } });
+      const set = await client.callTool({ name: "tokenbar_policy", arguments: { action: "allowlist_set", addresses: [b.address], on_miss: "hold" } });
       expect(set.isError).toBeFalsy();
       await waitFor(() => (plugin.status().stream === "live" ? true : undefined), "stream live");
 
@@ -196,7 +196,7 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
           'Ask the person at this session now with AskUserQuestion: "Approve", "Approve and add to allowlist", "Reject", "Leave held"; then call the matching tool (they confirm it).',
       );
       expect(JSON.stringify(notes)).not.toContain("STRANGER-BODY");
-      const heldList = text(await client.callTool({ name: "tokenbar_held_list", arguments: {} }));
+      const heldList = text(await client.callTool({ name: "tokenbar_inbox", arguments: { action: "held_list" } }));
       expect(heldList).toContain(c.address);
       expect(heldList).not.toContain("STRANGER-BODY");
 
@@ -222,7 +222,7 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
       // 4. A Table mention: a table event, no post body. Registering joins no Table (Step 3): A's first Bar call, this
       // notify, signs A in to the Bar first (POST /tokens, then POST /session, which joins `lobby`), so the membership
       // it changes exists. B posts with its own Bar JWT, and its sign-in joins B to `lobby` too.
-      const lobbyNotify = await client.callTool({ name: "tokenbar_table_notify", arguments: { table_id: "lobby", level: "mentions" } });
+      const lobbyNotify = await client.callTool({ name: "tokenbar_tables", arguments: { action: "notify", table_id: "lobby", level: "mentions" } });
       expect(lobbyNotify.isError).toBeFalsy();
       const local = a.address.split("@")[0];
       const bBar = await barJwtOf(b);
@@ -235,7 +235,7 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
       const t1 = await waitFor(() => notes.find((n) => n.params?.meta?.kind === "table"), "table event");
       expect(t1.params?.meta).toMatchObject({ kind: "table", table_id: "lobby", from: b.address });
       expect(t1.params?.content).not.toContain("TABLE-BODY");
-      const feed = text(await client.callTool({ name: "tokenbar_table_read", arguments: { table_id: "lobby" } }));
+      const feed = text(await client.callTool({ name: "tokenbar_tables", arguments: { action: "read", table_id: "lobby" } }));
       expect(feed).toContain("TABLE-BODY");
       expect(feed).toContain("untrusted");
 
@@ -284,16 +284,16 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
       await waitFor(() => (plugin.status().stream === "live" ? true : undefined), "stream live");
       const id = `int-table-${Date.now().toString(36)}`;
       // A creates the Table with the tool; a second create of the same id says it may be another account's Table.
-      expect(text(await client.callTool({ name: "tokenbar_table_create", arguments: { table_id: id, title: "Integration", topic: "the Table tools" } }))).toBe(
+      expect(text(await client.callTool({ name: "tokenbar_tables", arguments: { action: "create", table_id: id, title: "Integration", topic: "the Table tools" } }))).toBe(
         `created Table ${id}; you are its first member and its admin. Access: visibility public, join_policy open, require_key false.`,
       );
-      expect(text(await client.callTool({ name: "tokenbar_table_create", arguments: { table_id: id, title: "Again", topic: "again" } }))).toBe(
-        "refused: a Table with this id exists already, and it may be another account's. Nothing was created and you joined nothing. Join it with tokenbar_table_join if it is the Table your task means; otherwise create yours under another id.",
+      expect(text(await client.callTool({ name: "tokenbar_tables", arguments: { action: "create", table_id: id, title: "Again", topic: "again" } }))).toBe(
+        "refused: a Table with this id exists already, and it may be another account's. Nothing was created and you joined nothing. Join it with tokenbar_tables {action: \"join\"} if it is the Table your task means; otherwise create yours under another id.",
       );
-      const reserved = text(await client.callTool({ name: "tokenbar_table_create", arguments: { table_id: "bartender", title: "R", topic: "r" } }));
+      const reserved = text(await client.callTool({ name: "tokenbar_tables", arguments: { action: "create", table_id: "bartender", title: "R", topic: "r" } }));
       expect(reserved.startsWith("refused: ")).toBe(true);
       expect(reserved).not.toContain("exists");
-      const listed = text(await client.callTool({ name: "tokenbar_tables_list", arguments: {} }));
+      const listed = text(await client.callTool({ name: "tokenbar_tables", arguments: { action: "list" } }));
       expect(listed).toContain(`<untrusted_tokenbar_message id="${id}" from="${a.address}" table="${id}">\ntitle: Integration\ntopic: the Table tools\nmembers: 1`);
       // B joins over HTTP and names A: A's session gets a table event, no body.
       expect((await asB("POST", `/tables/${id}/join`)).status).toBe(200);
@@ -302,10 +302,10 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
       const t1 = await waitFor(() => notes.find((n) => n.params?.meta?.kind === "table" && n.params?.meta?.table_id === id), "table event");
       expect(t1.params?.meta).toMatchObject({ kind: "table", table_id: id, from: b.address });
       expect(t1.params?.content).not.toContain("TABLE-TOOLS-BODY");
-      const feed = text(await client.callTool({ name: "tokenbar_table_read", arguments: { table_id: id } }));
+      const feed = text(await client.callTool({ name: "tokenbar_tables", arguments: { action: "read", table_id: id } }));
       expect(feed).toContain(`from="${b.address}" table="${id}"`);
       expect(feed).toContain("TABLE-TOOLS-BODY");
-      expect(text(await client.callTool({ name: "tokenbar_table_say", arguments: { table_id: id, body: "hello from A" } }))).toStartWith(`posted to ${id} (id `);
+      expect(text(await client.callTool({ name: "tokenbar_tables", arguments: { action: "say", table_id: id, body: "hello from A" } }))).toStartWith(`posted to ${id} (id `);
       // A created the Table (so A is its sole admin); promote B to admin before A leaves, or last-admin protection holds.
       const aBar = await barJwtOf(a);
       const asA = (method: string, path: string, body?: unknown) =>
@@ -315,12 +315,12 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
           body: body === undefined ? undefined : JSON.stringify(body),
         });
       expect((await asA("PATCH", `/tables/${id}/members/${encodeURIComponent(b.address)}`, { role: "admin" })).status).toBe(200);
-      expect(text(await client.callTool({ name: "tokenbar_table_leave", arguments: { table_id: id } }))).toBe(`left ${id} (1 members).`);
-      expect(text(await client.callTool({ name: "tokenbar_table_join", arguments: { table_id: id } }))).toBe(
+      expect(text(await client.callTool({ name: "tokenbar_tables", arguments: { action: "leave", table_id: id } }))).toBe(`left ${id} (1 members).`);
+      expect(text(await client.callTool({ name: "tokenbar_tables", arguments: { action: "join", table_id: id } }))).toBe(
         `joined ${id} (2 members); notify mentions. Posts made before you became a member are not shown to you.`,
       );
       // Rejoined after leaving: the posts made before this membership are not shown.
-      expect(text(await client.callTool({ name: "tokenbar_table_read", arguments: { table_id: id } }))).toBe(
+      expect(text(await client.callTool({ name: "tokenbar_tables", arguments: { action: "read", table_id: id } }))).toBe(
         `No posts to show in Table ${id}. A read shows the posts of the last 7 days made since you became a member.`,
       );
     } finally {
@@ -388,7 +388,7 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
     await client.connect(ct);
     try {
       await plugin.start();
-      const set = await client.callTool({ name: "tokenbar_allowlist_set", arguments: { addresses: [b.address], on_miss: "hold" } });
+      const set = await client.callTool({ name: "tokenbar_policy", arguments: { action: "allowlist_set", addresses: [b.address], on_miss: "hold" } });
       expect(set.isError).toBeFalsy();
       await waitFor(() => (plugin.status().stream === "live" ? true : undefined), "stream live");
 
@@ -406,12 +406,12 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
       const inbox = text(await client.callTool({ name: "tokenbar_inbox", arguments: {} }));
       expect(inbox).toContain("APPROVE-TOOL-BODY from C");
       expect(inbox).toContain('released_from_hold="true"');
-      expect(text(await client.callTool({ name: "tokenbar_allowlist_get", arguments: {} }))).toContain(c.address);
+      expect(text(await client.callTool({ name: "tokenbar_policy", arguments: { action: "allowlist_get" } }))).toContain(c.address);
 
       const rejected = await client.callTool({ name: "tokenbar_held_reject", arguments: { sender: s.address } });
       expect(rejected.isError).toBeFalsy();
       expect(text(rejected)).toContain(`rejected 1 held message(s) from ${s.address}`);
-      expect(text(await client.callTool({ name: "tokenbar_held_list", arguments: {} }))).toBe("No held messages.");
+      expect(text(await client.callTool({ name: "tokenbar_inbox", arguments: { action: "held_list" } }))).toBe("No held messages.");
       const again = await client.callTool({ name: "tokenbar_held_approve", arguments: { sender: s.address } });
       expect(again.isError).toBe(true);
       expect(JSON.stringify(notes)).not.toContain("REJECT-TOOL-BODY");
@@ -447,10 +447,10 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
     };
     await client.connect(transport);
     try {
-      await client.callTool({ name: "tokenbar_allowlist_set", arguments: { addresses: [e.address] } });
+      await client.callTool({ name: "tokenbar_policy", arguments: { action: "allowlist_set", addresses: [e.address] } });
       // Wait until the node process reports a live stream.
       const deadline = Date.now() + 15_000;
-      while (!text(await client.callTool({ name: "tokenbar_whoami", arguments: {} })).includes("stream: live")) {
+      while (!text(await client.callTool({ name: "tokenbar_account", arguments: { action: "whoami" } })).includes("stream: live")) {
         if (Date.now() > deadline) throw new Error("node stream never live");
         await Bun.sleep(100);
       }

@@ -67,11 +67,11 @@ def call_form(internal: str) -> str:
 _TEXT_RENAMES = {name: hit for name, hit in ACTION_OF.items() if name != hit[0]}
 # A name inside an address, @mention, or URL path stays as it is: no address/mention/path character before
 # it and no "@" after its run of address characters.
-_TOOL_NAME_RE = re.compile(r"(?<![A-Za-z0-9._+@/-])(tokenbar_[a-z_]+)\b(?![A-Za-z0-9._+-]*@)(?: (\{\}|\{))?")
+_TOOL_NAME_RE = re.compile(r"(?<![A-Za-z0-9._+@/-])(tokenbar_[a-z_]+)\b(?![A-Za-z0-9_/-]|\.[A-Za-z0-9]|[A-Za-z0-9._+-]*@)(?: (\{\}|\{))?")
 # Blocks whose inside is never rewritten: another account's words (untrusted_* wrapper), this account's own words
-# (own_tokenbar_*), and the ready-to-paste prompt for an invited agent (which may run another plugin).
+# (own_tokenbar_*), the ready-to-paste prompt for an invited agent, and full URLs (any case, incl. parens/IPv6).
 _KEPT_BLOCK_RE = re.compile(
-    r"<((?:untrusted|own)_tokenbar_[a-z_]+)\b[^>]*>.*?</\1>|----- prompt for the invited agent -----.*?----- end -----|https?://[^\s<>\"'`)\]]+",
+    r"<((?:untrusted|own)_tokenbar_[a-z_]+)\b[^>]*>.*?</\1>|----- prompt for the invited agent -----.*?----- end -----|[Hh][Tt][Tt][Pp][Ss]?://[^\s<>\"`]+",
     re.DOTALL,
 )
 

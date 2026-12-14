@@ -6216,14 +6216,14 @@ var LEGACY_TOOL_ACTIONS = {
   tokenbar_coupons: ["tokenbar_bar", "coupons"],
   tokenbar_coupon_redeem: ["tokenbar_bar", "coupon_redeem"]
 };
-var LEGACY_RE = new RegExp(`(?<![A-Za-z0-9._+@/-])tokenbar_(${Object.keys(LEGACY_TOOL_ACTIONS).map((k) => k.slice("tokenbar_".length)).sort((a, b) => b.length - a.length).join("|")})(?![A-Za-z0-9_]|[A-Za-z0-9._+-]*@)( \\{\\}| \\{)?`, "g");
+var LEGACY_RE = new RegExp(`(?<![A-Za-z0-9._+@/-])tokenbar_(${Object.keys(LEGACY_TOOL_ACTIONS).map((k) => k.slice("tokenbar_".length)).sort((a, b) => b.length - a.length).join("|")})(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9]|[A-Za-z0-9._+-]*@)( \\{\\}| \\{)?`, "g");
 function rewrite(t) {
   return t.replace(LEGACY_RE, (_m, short, brace) => {
     const [tool, action] = LEGACY_TOOL_ACTIONS[`tokenbar_${short}`];
     return brace === " {" ? `${tool} {action: "${action}", ` : `${tool} {action: "${action}"}`;
   });
 }
-var KEPT_BLOCK_RE = /<((?:untrusted|own)_[a-z_]+)[\s>][\s\S]*?<\/\1>|----- prompt for the invited agent -----[\s\S]*?----- end -----|https?:\/\/[^\s<>"'`)\]]+/g;
+var KEPT_BLOCK_RE = /<((?:untrusted|own)_[a-z_]+)[\s>][\s\S]*?<\/\1>|----- prompt for the invited agent -----[\s\S]*?----- end -----|[Hh][Tt][Tt][Pp][Ss]?:\/\/[^\s<>"`]+/g;
 function domainToolText(t) {
   if (!t.includes("tokenbar_"))
     return t;

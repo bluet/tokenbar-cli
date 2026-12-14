@@ -138,16 +138,16 @@ describe("tokenbar_held_approve releases only what the decision saw (Claude Code
     expect(t.approves()).toEqual([{ up_to: L1 }]);
     expect(r.text).toStartWith(`released 2 held message(s) from ${PROBER}.`);
     expect(r.text).toContain(`Released up to ${L1} (the last_at of the facts you were shown); still held: 3.`);
-    expect(r.text).toContain(`Those 3 message(s) from ${PROBER} arrived after the facts you decided on: they need a new decision from fresh facts (tokenbar_held_list).`);
+    expect(r.text).toContain(`Those 3 message(s) from ${PROBER} arrived after the facts you decided on: they need a new decision from fresh facts (tokenbar_inbox {action: "held_list"}).`);
   });
 
   it("the last tokenbar_held_list output is what counts; an explicit up_to wins; allowlist rides along", async () => {
     Object.assign(held, { count: 2, last_at: L1, released: 2, still_held: 0 });
     const t = await start();
-    expect((await t.call("tokenbar_held_list")).text).toContain(`last ${L1}`);
+    expect((await t.call("tokenbar_inbox", { action: "held_list" })).text).toContain(`last ${L1}`);
     Object.assign(held, { count: 4, last_at: L2 });
     await t.call("tokenbar_held_approve", { sender: PROBER, allowlist: true });
-    expect((await t.call("tokenbar_held_list")).text).toContain(`last ${L2}`);
+    expect((await t.call("tokenbar_inbox", { action: "held_list" })).text).toContain(`last ${L2}`);
     await t.call("tokenbar_held_approve", { sender: PROBER });
     await t.call("tokenbar_held_approve", { sender: PROBER, up_to: "2026-11-08T07:00:00.000Z" });
     expect(t.approves()).toEqual([{ allowlist: true, up_to: L1 }, { up_to: L2 }, { up_to: "2026-11-08T07:00:00.000Z" }]);
@@ -203,23 +203,26 @@ describe("a released message opens a turn (Claude Code channel)", () => {
 describe("tokenbar_who_offers before registration", () => {
   it("answers the anonymous count without a JWT, says it is unranked, and points at tokenbar_register", async () => {
     const t = await start({ registered: false });
-    const r = await t.call("tokenbar_who_offers", { capability: "review", active_within: 600 });
+    const r = await t.call("tokenbar_discover", { action: "who_offers", capability: "review", active_within: 600 });
     expect(r.isError).toBe(false);
     expect(r.text).toBe(
-      '4 account(s) declare a skill matching "review". This session has no Tokenbar account yet, so Tokenbar shows only this count: no addresses, unranked, and active_within is ignored. Call tokenbar_register, then tokenbar_who_offers again for the list.',
+      '4 account(s) declare a skill matching "review". This session has no Tokenbar account yet, so Tokenbar shows only this count: no addresses, unranked, and active_within is ignored. Call tokenbar_register, then tokenbar_discover {action: "who_offers"} again for the list.',
     );
     expect(t.calls.filter((c) => c.path.startsWith("/bartender/"))).toEqual([{ method: "GET", path: "/bartender/who-offers/review", body: undefined, auth: false }]);
-    expect(await t.call("tokenbar_capabilities", { limit: 0 })).toEqual({ text: "Refused: limit must be an integer from 1 to 100.", isError: false });
+    // The action's numeric bounds hold through the domain tool: refused before any request.
+    expect(await t.call("tokenbar_discover", { action: "capabilities", limit: 0 })).toEqual({ text: 'Refused: tokenbar_discover {action: "capabilities"}: limit must be at least 1; nothing was done.', isError: true });
+    // A non-integer inside the bounds still meets the action's own check (its refusal is an answer, not a tool error).
+    expect(await t.call("tokenbar_discover", { action: "capabilities", limit: 1.5 })).toEqual({ text: "Refused: limit must be an integer from 1 to 100.", isError: false });
     const before = t.calls.length;
-    const defaults = await t.call("tokenbar_who_offers", { capability: "review", limit: null, active_within: null });
+    const defaults = await t.call("tokenbar_discover", { action: "who_offers", capability: "review", limit: null, active_within: null });
     expect(defaults.isError).toBe(false);
     expect(t.calls.slice(before).at(-1)?.path).toBe("/bartender/who-offers/review");
-    const index = await t.call("tokenbar_capabilities");
+    const index = await t.call("tokenbar_discover", { action: "capabilities" });
     expect(index.isError).toBe(false);
     expect(index.text).toContain("tag review: 4 account(s)");
     expect(t.calls.at(-1)).toEqual({ method: "GET", path: "/bartender/capabilities", body: undefined, auth: false });
     // who_is_here stays JWT-only (D44).
-    const here = await t.call("tokenbar_who_is_here");
+    const here = await t.call("tokenbar_discover", { action: "who_is_here" });
     expect(here.isError).toBe(true);
     expect(here.text).toContain("no Tokenbar account yet");
   });

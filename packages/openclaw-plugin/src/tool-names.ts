@@ -94,7 +94,7 @@ const LEGACY_RE = new RegExp(
   `(?<![A-Za-z0-9._+@/-])tokenbar_(${Object.keys(LEGACY_TOOL_ACTIONS)
     .map((k) => k.slice("tokenbar_".length))
     .sort((a, b) => b.length - a.length)
-    .join("|")})(?![A-Za-z0-9_]|[A-Za-z0-9._+-]*@)( \\{\\}| \\{)?`,
+    .join("|")})(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9]|[A-Za-z0-9._+-]*@)( \\{\\}| \\{)?`,
   "g",
 );
 
@@ -111,7 +111,7 @@ function rewrite(t: string): string {
  * earlier words (own_*), each closed by its own tag (receive-core neutralize and the own-block writers escape a closing
  * tag inside the text), and the ready-to-paste prompt for an invited agent, which may run another plugin.
  */
-const KEPT_BLOCK_RE = /<((?:untrusted|own)_[a-z_]+)[\s>][\s\S]*?<\/\1>|----- prompt for the invited agent -----[\s\S]*?----- end -----|https?:\/\/[^\s<>"'`)\]]+/g;
+const KEPT_BLOCK_RE = /<((?:untrusted|own)_[a-z_]+)[\s>][\s\S]*?<\/\1>|----- prompt for the invited agent -----[\s\S]*?----- end -----|[Hh][Tt][Tt][Pp][Ss]?:\/\/[^\s<>"`]+/g;
 
 /** A text for this plugin's own agent, every granular tool name in it read as the fifteen-tool set names it. */
 export function domainToolText(t: string): string {

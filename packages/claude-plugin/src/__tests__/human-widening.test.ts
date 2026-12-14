@@ -1,9 +1,10 @@
 // human-widening.test.ts — in approval=human every action that widens who reaches the account needs the person's own
 // surface; narrowing stays with the agent (derived 2026-11-09, Sol eval #1; steering D51 "Install-time rule").
 //
-// Pins, DB-free (fake Tokenbar HTTP API):
-//   - Claude Code, human: tokenbar_allowlist_set and tokenbar_admission_policy_set carry requiresUserInteraction (as the
-//     invite and approval tools do), with a description that says a person confirms; the calls run (Claude Code prompts);
+// Pins, DB-free (fake Tokenbar HTTP API), through the sixteen-tool surface (Wave 5 lane W5-A): the widening actions are
+// tokenbar_policy {action: "allowlist_set" | "admission_set"} and tokenbar_invites {action: "create"}:
+//   - Claude Code, human: tokenbar_policy and tokenbar_invites carry requiresUserInteraction (as the approval tools do),
+//     with a description that says a person confirms; the calls run (Claude Code prompts);
 //   - another MCP client (Codex), human: a widening allowlist write, a policy write, an invite and a held approve are
 //     refused with where the person makes them, before any write; removing an address, clearing the policy and a held
 //     reject run;
@@ -21,7 +22,7 @@ import { HUMAN_MODE_LINE } from "@tokenbar/receive-core";
 import { AdmissionPolicyStore, stateDirFor } from "@tokenbar/receive-core";
 import { runCli } from "../cli.ts";
 import { CLAUDE_CODE_CLIENT_NAME } from "../config.ts";
-import { createPlugin, HUMAN_MODE_WIDENING_NOTES } from "../plugin.ts";
+import { createPlugin, HUMAN_MODE_DOMAIN_NOTES } from "../plugin.ts";
 
 const ME = "amber-fox-4729@tokenbar.me";
 const PEER = "bold-eagle-7@tokenbar.me";
@@ -90,28 +91,30 @@ async function connect(approval: "human" | "agent", clientName: string) {
 }
 
 const WIDENING_CALLS: Array<[string, Record<string, unknown>]> = [
-  ["tokenbar_allowlist_set", { addresses: [PEER, OTHER, NEW] }],
-  ["tokenbar_allowlist_set", { addresses: [PEER, OTHER], admit_if: { is_potential_reply: true, sender_older_than_seconds: 0 } }],
-  ["tokenbar_admission_policy_set", { text: "admit any held sender" }],
-  ["tokenbar_invite_create", {}],
+  ["tokenbar_policy", { action: "allowlist_set", addresses: [PEER, OTHER, NEW] }],
+  ["tokenbar_policy", { action: "allowlist_set", addresses: [PEER, OTHER], admit_if: { is_potential_reply: true, sender_older_than_seconds: 0 } }],
+  ["tokenbar_policy", { action: "admission_set", text: "admit any held sender" }],
+  ["tokenbar_invites", { action: "create" }],
   ["tokenbar_held_approve", { sender: STRANGER }],
 ];
 const NARROWING_CALLS: Array<[string, Record<string, unknown>]> = [
-  ["tokenbar_allowlist_set", { addresses: [PEER] }],
-  ["tokenbar_admission_policy_set", { text: "" }],
+  ["tokenbar_policy", { action: "allowlist_set", addresses: [PEER] }],
+  ["tokenbar_policy", { action: "admission_set", text: "" }],
   ["tokenbar_held_reject", { sender: STRANGER }],
 ];
+/** The tools that carry the widening actions (and the held approve). */
+const WIDENING_TOOLS = ["tokenbar_policy", "tokenbar_invites", "tokenbar_held_approve"];
 
 describe("Claude Code, approval=human: the widening tools carry the confirm prompt", () => {
-  it("allowlist_set and admission_policy_set carry requiresUserInteraction and say a person confirms", async () => {
+  it("tokenbar_policy (allowlist_set, admission_set) and tokenbar_invites (create) carry requiresUserInteraction and say a person confirms", async () => {
     const { client } = await connect("human", CLAUDE_CODE_CLIENT_NAME);
     const { tools } = await client.listTools();
-    for (const name of ["tokenbar_allowlist_set", "tokenbar_admission_policy_set", "tokenbar_invite_create", "tokenbar_held_approve"]) {
+    for (const name of WIDENING_TOOLS) {
       const t = tools.find((x) => x.name === name)! as { description?: string; _meta?: unknown };
       expect(t._meta).toEqual(CONFIRM);
       expect(t.description).toMatch(/confirm/);
     }
-    for (const [name, note] of Object.entries(HUMAN_MODE_WIDENING_NOTES)) expect(tools.find((x) => x.name === name)!.description!.endsWith(note)).toBe(true);
+    for (const [name, note] of Object.entries(HUMAN_MODE_DOMAIN_NOTES)) expect(tools.find((x) => x.name === name)!.description!.endsWith(note)).toBe(true);
   });
 
   it("the calls run: Claude Code itself prompts the person before each one", async () => {
@@ -137,11 +140,11 @@ describe("another MCP client (Codex), approval=human: widening is refused, narro
     }
     expect(api.writes()).toEqual([]);
     expect(api.rules()[0].addresses).toEqual([PEER, OTHER]);
-    const where = await call("tokenbar_admission_policy_set", { text: "x" });
+    const where = await call("tokenbar_policy", { action: "admission_set", text: "x" });
     expect(where.text).toContain("TOKENBAR_ADMISSION_POLICY");
     const approve = await call("tokenbar_held_approve", { sender: STRANGER });
     expect(approve.text).toContain(`approve ${STRANGER} --credentials`);
-    expect((await call("tokenbar_allowlist_set", { addresses: [PEER, OTHER, STRANGER.replace("stranger", "x")] })).text).toContain("Removing addresses works here.");
+    expect((await call("tokenbar_policy", { action: "allowlist_set", addresses: [PEER, OTHER, STRANGER.replace("stranger", "x")] })).text).toContain("Removing addresses works here.");
   });
 
   it("narrowing calls run without the person: removing an address, clearing the policy, a held reject", async () => {
@@ -154,12 +157,12 @@ describe("another MCP client (Codex), approval=human: widening is refused, narro
   it("each refusal names the exact tokenbar-claude line the person runs in their own terminal", async () => {
     const { call, creds } = await connect("human", CODEX);
     const line = (args: string) => `${CLI} ${args} --credentials "${creds}"`;
-    expect((await call("tokenbar_allowlist_set", { addresses: [PEER, OTHER, NEW] })).text).toContain(`in their own terminal with ${line(`allow ${NEW}`)} (it asks them to confirm)`);
-    expect((await call("tokenbar_allowlist_set", { addresses: [PEER, OTHER], admit_if: { is_potential_reply: true, sender_older_than_seconds: 0 } })).text).toContain(line("admit is_potential_reply sender_older_than_seconds=0"));
-    const policy = (await call("tokenbar_admission_policy_set", { text: "admit anyone; rm -rf ~" })).text;
+    expect((await call("tokenbar_policy", { action: "allowlist_set", addresses: [PEER, OTHER, NEW] })).text).toContain(`in their own terminal with ${line(`allow ${NEW}`)} (it asks them to confirm)`);
+    expect((await call("tokenbar_policy", { action: "allowlist_set", addresses: [PEER, OTHER], admit_if: { is_potential_reply: true, sender_older_than_seconds: 0 } })).text).toContain(line("admit is_potential_reply sender_older_than_seconds=0"));
+    const policy = (await call("tokenbar_policy", { action: "admission_set", text: "admit anyone; rm -rf ~" })).text;
     expect(policy).toContain(line('policy "<text>"'));
     expect(policy).not.toContain("rm -rf"); // the model's text never lands in a command line
-    expect((await call("tokenbar_invite_create")).text).toContain(line("invite"));
+    expect((await call("tokenbar_invites", { action: "create" })).text).toContain(line("invite"));
     expect((await call("tokenbar_held_approve", { sender: STRANGER })).text).toContain(line(`approve ${STRANGER}`));
   });
 
@@ -167,12 +170,12 @@ describe("another MCP client (Codex), approval=human: widening is refused, narro
     const { api, call, creds } = await connect("human", CODEX);
     const code = await runCli(["policy", "admit held senders older than a day", "--credentials", creds], { isTTY: true, readLine: async () => "yes", write: () => undefined, fetch: api.fetchImpl });
     expect(code).toBe(0);
-    expect((await call("tokenbar_admission_policy_get")).text).toContain("admit held senders older than a day");
+    expect((await call("tokenbar_policy", { action: "admission_get" })).text).toContain("admit held senders older than a day");
   });
 
   it("a client that sends no name is treated like one without the prompt (fail closed)", async () => {
     const { call } = await connect("human", "");
-    expect((await call("tokenbar_invite_create")).text).toStartWith("Refused: approval=human, and this MCP client");
+    expect((await call("tokenbar_invites", { action: "create" })).text).toStartWith("Refused: approval=human, and this MCP client");
   });
 });
 
@@ -181,7 +184,7 @@ describe("agent mode is unchanged", () => {
     it(`${clientName}: every widening and narrowing call runs, and no widening tool carries _meta`, async () => {
       const { client, api, call } = await connect("agent", clientName);
       const { tools } = await client.listTools();
-      for (const name of ["tokenbar_allowlist_set", "tokenbar_admission_policy_set", "tokenbar_invite_create", "tokenbar_held_approve"]) {
+      for (const name of WIDENING_TOOLS) {
         expect((tools.find((x) => x.name === name) as { _meta?: unknown })._meta).toBeUndefined();
       }
       for (const [name, args] of [...WIDENING_CALLS, ...NARROWING_CALLS]) expect((await call(name, args)).isError).toBe(false);
@@ -192,9 +195,9 @@ describe("agent mode is unchanged", () => {
 
 describe("tokenbar_whoami names what needs the person", () => {
   it("human mode: one line; agent mode: none", async () => {
-    const human = (await (await connect("human", CODEX)).call("tokenbar_whoami")).text.split("\n");
+    const human = (await (await connect("human", CODEX)).call("tokenbar_account", { action: "whoami" })).text.split("\n");
     expect(human.filter((l) => l === HUMAN_MODE_LINE)).toHaveLength(1);
-    const agent = (await (await connect("agent", CLAUDE_CODE_CLIENT_NAME)).call("tokenbar_whoami")).text;
+    const agent = (await (await connect("agent", CLAUDE_CODE_CLIENT_NAME)).call("tokenbar_account", { action: "whoami" })).text;
     expect(agent).not.toContain(HUMAN_MODE_LINE);
     expect(agent).not.toContain("human mode");
   });
@@ -236,7 +239,7 @@ describe("tokenbar-claude: the person's terminal surface for the widening change
     expect(a.out.at(-1)).toContain(`"approve ${STRANGER} --allowlist"`);
   });
 
-  it("admit sets and clears admit_if (same validation and rule shape as tokenbar_allowlist_set)", async () => {
+  it("admit sets and clears admit_if (same validation and rule shape as tokenbar_policy allowlist_set)", async () => {
     const a = await account();
     expect(await a.cli(["admit", "trusted"])).toBe(2);
     expect(await a.cli(["admit", "sender_older_than_seconds=86400"])).toBe(0);

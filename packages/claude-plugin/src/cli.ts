@@ -15,7 +15,7 @@
 // prompt (Codex, ...) refuses in approval=human (derived 2026-11-10; steering D51 "Install-time rule"). Every command
 // but held refuses to run without an interactive terminal (an agent's shell tool has none) and asks the person to
 // type the sender address, the added address or "yes" back before it changes anything. The policy is the same 0600
-// file next to the inbox that tokenbar_admission_policy_set writes, read by the MCP server on each call. The master
+// file next to the inbox that tokenbar_policy admission_set writes, read by the MCP server on each call. The master
 // token is read from the credentials file and is never printed.
 
 import {
@@ -112,7 +112,7 @@ export async function runCli(argv: readonly string[], io: CliIO): Promise<number
     return 2;
   }
   if (creds === null) {
-    io.write(`No Tokenbar credentials at ${path}. Pass --credentials <file> (tokenbar_held_list prints the exact command).\n`);
+    io.write(`No Tokenbar credentials at ${path}. Pass --credentials <file> (tokenbar_inbox {action: "held_list"} prints the exact command).\n`);
     return 2;
   }
   const api = new TokenbarApi({ origin: validateOrigin(creds.origin), fetch: io.fetch, credentials: creds });
@@ -136,7 +136,7 @@ export async function runCli(argv: readonly string[], io: CliIO): Promise<number
     io.write("Not confirmed; nothing changed.\n");
     return false;
   };
-  /** Replace the first allowlist rule the way tokenbar_allowlist_set does (allowlistSetRules), then PATCH. */
+  /** Replace the first allowlist rule the way tokenbar_policy allowlist_set does (allowlistSetRules), then PATCH. */
   const writeRules = async (now: unknown[], addresses: string[], keepAdmitIf: Record<string, unknown>): Promise<unknown[] | string> => {
     const built = allowlistSetRules(now, addresses, undefined, keepAdmitIf);
     if ("error" in built) return built.error;
@@ -152,7 +152,7 @@ export async function runCli(argv: readonly string[], io: CliIO): Promise<number
       return 0;
     }
     if (!io.isTTY) {
-      const tool = { approve: "tokenbar_held_approve", reject: "tokenbar_held_reject", allow: "tokenbar_allowlist_set", admit: "tokenbar_allowlist_set", policy: "tokenbar_admission_policy_set", invite: "tokenbar_invite_create" }[cmd];
+      const tool = { approve: "tokenbar_held_approve", reject: "tokenbar_held_reject", allow: 'tokenbar_policy {action: "allowlist_set"}', admit: 'tokenbar_policy {action: "allowlist_set"}', policy: 'tokenbar_policy {action: "admission_set"}', invite: 'tokenbar_invites {action: "create"}' }[cmd];
       io.write(`Refusing to run ${cmd} without an interactive terminal. This command is for a person typing in a terminal. Inside Claude Code, use the tool ${tool} (with the plugin option approval=human, Claude Code asks the person to confirm it).\n`);
       return 3;
     }
@@ -188,7 +188,7 @@ export async function runCli(argv: readonly string[], io: CliIO): Promise<number
       if (!(await confirmed(`set admit_if of ${creds.address}'s allowlist to ${words}; its addresses and on_miss are kept`, "yes"))) return 1;
       const saved = await writeRules(now, addresses, admitIf);
       if (typeof saved === "string") {
-        io.write(`${saved}; the agent can switch the rule to hold with tokenbar_allowlist_set (on_miss hold, admit_if {}). Nothing changed.\n`);
+        io.write(`${saved}; the agent can switch the rule to hold with tokenbar_policy {action: "allowlist_set"} (on_miss hold, admit_if {}). Nothing changed.\n`);
         return 1;
       }
       io.write(`${Object.keys(admitIf).length === 0 ? "cleared" : "set"} admit_if.\n${rulesLine(saved)}\n`);
@@ -197,7 +197,7 @@ export async function runCli(argv: readonly string[], io: CliIO): Promise<number
     if (cmd === "policy") {
       const text = (policy as { text: string }).text;
       const store = new AdmissionPolicyStore(stateDirFor(path));
-      if (!(await confirmed(text.length === 0 ? `clear the admission policy set for ${creds.address} here or with tokenbar_admission_policy_set` : `set the standing admission policy for ${creds.address} to:\n${text}`, "yes"))) return 1;
+      if (!(await confirmed(text.length === 0 ? `clear the admission policy set for ${creds.address} here or with tokenbar_policy {action: "admission_set"}` : `set the standing admission policy for ${creds.address} to:\n${text}`, "yes"))) return 1;
       store.write(text);
       // The configured TOKENBAR_ADMISSION_POLICY is the MCP server's environment, not this shell's: the answer shows the file only.
       io.write(`${text.length === 0 ? "cleared the policy set here or with the tool." : "saved."}\n${admissionPolicyText(effectivePolicy(store, undefined))}\n`);

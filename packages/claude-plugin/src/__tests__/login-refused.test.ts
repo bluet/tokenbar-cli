@@ -46,7 +46,7 @@ describe("a login the server refuses", () => {
     cleanups.push(() => client.close());
     await plugin.start();
     const streamLine = async () => {
-      const r = (await client.callTool({ name: "tokenbar_whoami", arguments: {} })) as { content: Array<{ text: string }> };
+      const r = (await client.callTool({ name: "tokenbar_account", arguments: { action: "whoami" } })) as { content: Array<{ text: string }> };
       return r.content.map((c) => c.text).join("\n").split("\n").find((l) => l.startsWith("stream: ")) ?? "";
     };
     const deadline = Date.now() + 5_000;

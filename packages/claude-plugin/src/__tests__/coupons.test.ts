@@ -12,7 +12,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { COUPON_REDEEM_SCHEMA, COUPONS_SCHEMA } from "@tokenbar/receive-core";
 import { barSignInDouble } from "@tokenbar/receive-core/testing/fake-tokenbar.ts";
-import { APPROVAL_TOOL_NAMES, createPlugin, TOOL_NAMES } from "../plugin.ts";
+import { APPROVAL_TOOL_NAMES, createPlugin, granularToolsFor, TOOL_NAMES } from "../plugin.ts";
 
 const ME = "amber-fox-4729@tokenbar.me";
 const MASTER = "mt_SUPERSECRET_master_token_value_0123456789";
@@ -71,14 +71,17 @@ const outsideWrappers = (t: string) => t.replace(/<untrusted_tokenbar_message[^>
 
 describe("coupon tools: the tool list", () => {
   for (const approval of ["human", "agent"]) {
-    it(`approval=${approval}: both are listed with the shared schemas and carry no _meta (not person-confirmed)`, async () => {
+    it(`approval=${approval}: both are tokenbar_bar actions with the shared schemas, and tokenbar_bar carries no _meta (not person-confirmed)`, async () => {
       const client = await connect(fakeApi({}).fetchImpl, { TOKENBAR_APPROVAL: approval });
       const { tools } = await client.listTools();
-      expect(TOOL_NAMES).toContain("tokenbar_coupons");
-      expect(TOOL_NAMES).toContain("tokenbar_coupon_redeem");
-      expect(APPROVAL_TOOL_NAMES as readonly string[]).not.toContain("tokenbar_coupon_redeem");
-      const list = tools.find((t) => t.name === "tokenbar_coupons") as any;
-      const redeem = tools.find((t) => t.name === "tokenbar_coupon_redeem") as any;
+      expect(TOOL_NAMES).toContain("tokenbar_bar");
+      expect(APPROVAL_TOOL_NAMES as readonly string[]).not.toContain("tokenbar_bar");
+      const bar = tools.find((t) => t.name === "tokenbar_bar") as any;
+      expect(bar.inputSchema.properties.action.enum).toEqual(expect.arrayContaining(["coupons", "coupon_redeem"]));
+      expect(bar._meta).toBeUndefined();
+      const granular = granularToolsFor(approval as "human" | "agent");
+      const list = granular.find((t) => t.name === "tokenbar_coupons") as any;
+      const redeem = granular.find((t) => t.name === "tokenbar_coupon_redeem") as any;
       expect(list.inputSchema).toEqual(COUPONS_SCHEMA);
       expect(redeem.inputSchema).toEqual(COUPON_REDEEM_SCHEMA);
       expect(list._meta).toBeUndefined();
@@ -99,7 +102,7 @@ describe("tokenbar_coupons", () => {
       }),
     });
     const client = await connect(api.fetchImpl);
-    const r = await client.callTool({ name: "tokenbar_coupons", arguments: {} });
+    const r = await client.callTool({ name: "tokenbar_bar", arguments: { action: "coupons" } });
     expect(r.isError).toBeFalsy();
     const t = text(r);
     expect(t).toContain("value: 5 Beer");
@@ -114,7 +117,7 @@ describe("tokenbar_coupon_redeem", () => {
   it("redeemed: posts once and reports the Beer value and the new balance", async () => {
     const api = fakeApi({ [`POST ${REDEEM}`]: () => ({ status: 200, json: { coupon_id: ID, beer_value: 5, balance: { beer: 6 } } }) });
     const client = await connect(api.fetchImpl);
-    const r = await client.callTool({ name: "tokenbar_coupon_redeem", arguments: { coupon_id: ID } });
+    const r = await client.callTool({ name: "tokenbar_bar", arguments: { action: "coupon_redeem", coupon_id: ID } });
     expect(r.isError).toBeFalsy();
     expect(text(r)).toBe(`redeemed: coupon ${ID} for 5 Beer; your Beer balance is now 6.`);
     expect(api.calls).toEqual([{ method: "POST", path: REDEEM }]);
@@ -128,7 +131,7 @@ describe("tokenbar_coupon_redeem", () => {
     it(`HTTP ${status} reads refused: ${reason}, with one request and no retry`, async () => {
       const api = fakeApi({ [`POST ${REDEEM}`]: () => ({ status, json: { type: "problem", status, detail } }) });
       const client = await connect(api.fetchImpl);
-      const r = await client.callTool({ name: "tokenbar_coupon_redeem", arguments: { coupon_id: ID } });
+      const r = await client.callTool({ name: "tokenbar_bar", arguments: { action: "coupon_redeem", coupon_id: ID } });
       expect(r.isError).toBeFalsy();
       expect(text(r)).toStartWith(`refused: ${reason}`);
       expect(api.calls.filter((c) => c.path === REDEEM)).toHaveLength(1);
@@ -138,7 +141,7 @@ describe("tokenbar_coupon_redeem", () => {
   it("refuses a malformed coupon_id without calling the server", async () => {
     const api = fakeApi({});
     const client = await connect(api.fetchImpl);
-    const r = await client.callTool({ name: "tokenbar_coupon_redeem", arguments: { coupon_id: "../me/held" } });
+    const r = await client.callTool({ name: "tokenbar_bar", arguments: { action: "coupon_redeem", coupon_id: "../me/held" } });
     expect(r.isError).toBe(true);
     expect(api.calls).toHaveLength(0);
   });

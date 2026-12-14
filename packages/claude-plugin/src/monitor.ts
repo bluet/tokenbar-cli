@@ -13,7 +13,7 @@
 // MCP server writes, else the default (monitor). The server also writes no events with wake=channel.
 //
 // Plugin option `approval` (config.ts): a held line names the next step for the mode (human: ask with
-// AskUserQuestion; agent: decide from tokenbar_held_list facts). The install value comes from line 1 of
+// AskUserQuestion; agent: decide from tokenbar_inbox held_list facts). The install value comes from line 1 of
 // `<state dir>/approval`, which the MCP server writes with the value it resolved (so the line agrees with the server's
 // instructions and tool annotations), else CLAUDE_PLUGIN_OPTION_APPROVAL, else the default (DEFAULT_APPROVAL). A tighten
 // record in the same file (tokenbar_approval_tighten; receive-core approval-state.ts) makes it human, read on every poll.

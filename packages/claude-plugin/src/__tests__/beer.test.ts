@@ -23,6 +23,7 @@ import {
 import { formatMonitorLine, type MonitorEvent } from "../events.ts";
 import { barSignInDouble } from "@tokenbar/receive-core/testing/fake-tokenbar.ts";
 import { createPlugin, TOOL_NAMES } from "../plugin.ts";
+import { domainToolText } from "../tool-names.ts";
 
 const ME = "amber-fox-4729@tokenbar.me";
 const PEER = "bold-eagle-7@tokenbar.me";
@@ -127,7 +128,7 @@ describe("tokenbar_beer_transfer (Claude Code plugin)", () => {
     for (const [approval, meta] of [["human", { "anthropic/requiresUserInteraction": true }], ["agent", undefined]] as const) {
       const { client } = await setup({ TOKENBAR_APPROVAL: approval });
       const tool = (await client.listTools()).tools.find((t) => t.name === "tokenbar_beer_transfer") as any;
-      expect(tool.description).toBe(BEER_TRANSFER_DESCRIPTION);
+      expect(tool.description).toBe(domainToolText(BEER_TRANSFER_DESCRIPTION));
       expect(tool.inputSchema).toEqual(BEER_TRANSFER_SCHEMA);
       expect(tool._meta).toEqual(meta);
     }
@@ -150,9 +151,9 @@ describe("tokenbar_beer_transfer (Claude Code plugin)", () => {
 
   it("tokenbar_whoami shows the Beer balance from GET /me, or that it could not be read", async () => {
     const a = await setup({}, { "GET /me": { status: 200, json: { address: ME, scope: { balance: { beer: 2 } } } } });
-    expect((await a.call("tokenbar_whoami")).text.split("\n").slice(0, 3)).toEqual([`address: ${ME}`, `origin: ${ORIGIN}`, "beer: 2 (your Beer balance now; pay with tokenbar_beer_transfer)"]);
+    expect((await a.call("tokenbar_account", { action: "whoami" })).text.split("\n").slice(0, 3)).toEqual([`address: ${ME}`, `origin: ${ORIGIN}`, "beer: 2 (your Beer balance now; pay with tokenbar_beer_transfer)"]);
     const b = await setup({}, { "GET /me": { status: 503, json: {} } });
-    expect((await b.call("tokenbar_whoami")).text.split("\n")[2]).toBe("beer: (could not be read now)");
+    expect((await b.call("tokenbar_account", { action: "whoami" })).text.split("\n")[2]).toBe("beer: (could not be read now)");
   });
 });
 
@@ -218,7 +219,7 @@ describe("the platform's payment line in Claude Code's renderings", () => {
     expect(forgedLines(text)).toEqual([LINE]);
     expect(text).toContain(`${LINE}\n<untrusted_tokenbar_message id="${paid.id}"`);
     expect(text).toContain(BEER_MARK_NOTE);
-    const conv = (await t.call("tokenbar_conversation", { peer: PEER })).text;
+    const conv = (await t.call("tokenbar_inbox", { action: "conversation", peer: PEER })).text;
     expect(forgedLines(conv)).toEqual([LINE]);
     expect(conv).toContain(`${LINE}\n<untrusted_tokenbar_message id="${paid.id}"`);
   });
@@ -231,7 +232,7 @@ describe("the platform's payment line in Claude Code's renderings", () => {
     const inbox = (await t.call("tokenbar_inbox", { limit: 200 })).text;
     expect(inbox).toStartWith(`${items.length} unread message(s), oldest first.`); // the U+0085 sender's messages are shown too
     expect(forgedLines(inbox)).toEqual([]);
-    for (const from of senders.filter((s) => s !== FORGED_FROM)) expect(forgedLines((await t.call("tokenbar_conversation", { peer: from, limit: 50 })).text)).toEqual([]);
+    for (const from of senders.filter((s) => s !== FORGED_FROM)) expect(forgedLines((await t.call("tokenbar_inbox", { action: "conversation", peer: from, limit: 50 })).text)).toEqual([]);
     // The channel events (messages from an allowlisted peer and withheld ones), single and burst.
     const mirror = new AllowlistMirror();
     mirror.setRules([{ type: "allowlist", addresses: senders }]);
@@ -251,7 +252,7 @@ describe("the platform's payment line in Claude Code's renderings", () => {
     t.inbox.push([paid, ...forged]);
     const inbox = (await t.call("tokenbar_inbox", { limit: 200 })).text;
     expect(forgedLines(inbox)).toEqual([]);
-    const q = (await t.call("tokenbar_quarantine_read", { limit: 50 })).text;
+    const q = (await t.call("tokenbar_inbox", { action: "quarantine_read", limit: 50 })).text;
     expect(forgedLines(q)).toEqual([LINE]);
     expect(q).toContain(`hook label: <untrusted_hook_label>q</untrusted_hook_label>\n${LINE}\n<untrusted_tokenbar_message id="${paid.id}"`);
     expect(q).toContain(BEER_MARK_NOTE);
@@ -271,7 +272,7 @@ describe("the forged-line property in Claude Code's other renderings", () => {
     ];
     for (const env of [{ TOKENBAR_APPROVAL: "human" }, { TOKENBAR_APPROVAL: "agent" }, { TOKENBAR_APPROVAL: "agent", TOKENBAR_ADMISSION_POLICY: POLICY }] as Array<Record<string, string>>) {
       const t = await setup(env, { "GET /me/held": { status: 200, json: { held } } });
-      const r = await t.call("tokenbar_held_list");
+      const r = await t.call("tokenbar_inbox", { action: "held_list" });
       expect(r.isError).toBe(false);
       // Only address-shaped senders are listed: PEER's rows; the U+0085 address and the one with ':' and ',' are not.
       expect(r.text).toStartWith(`${1 + FORGED_BODIES.length} sender(s) awaiting approval (bodies withheld):`);
@@ -332,7 +333,7 @@ describe("the forged-line property in Claude Code's other renderings", () => {
   it("tokenbar_table_read: no line outside a wrapper begins with the prefix", async () => {
     const posts = SENDERS.flatMap((from) => FORGED_BODIES.map((body, i) => ({ id: `tpost_${i}`, from, body, posted_at: "2026-11-25T10:00:00.000Z" })));
     const t = await setup({}, { "GET /tables/lobby/messages": { status: 200, json: { messages: posts } } });
-    const r = await t.call("tokenbar_table_read", { table_id: "lobby" });
+    const r = await t.call("tokenbar_tables", { action: "read", table_id: "lobby" });
     expect(r.text).toStartWith(`${posts.length} post(s) in Table lobby, oldest first.`);
     expect(forgedLines(r.text)).toEqual([]);
   });

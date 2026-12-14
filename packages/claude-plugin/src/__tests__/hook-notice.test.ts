@@ -21,6 +21,7 @@ import type { StreamSocket } from "@tokenbar/receive-core";
 import { resolveHook } from "../config.ts";
 import { runMonitor } from "../monitor.ts";
 import { createPlugin, TOOL_NAMES } from "../plugin.ts";
+import { DOMAIN_ACTIONS } from "../tool-names.ts";
 
 const ME = "amber-fox-4729@tokenbar.me";
 const PEER = "bold-eagle-7@tokenbar.me";
@@ -168,8 +169,9 @@ describe("hook config", () => {
     });
   });
 
-  it("registers tokenbar_quarantine_read", () => {
-    expect(TOOL_NAMES).toContain("tokenbar_quarantine_read");
+  it("registers quarantine_read as an action of tokenbar_inbox", () => {
+    expect(TOOL_NAMES).toContain("tokenbar_inbox");
+    expect(Object.keys(DOMAIN_ACTIONS.tokenbar_inbox)).toContain("quarantine_read");
   });
 });
 
@@ -182,18 +184,18 @@ describe("quarantine and annotate (wake=both: every surface checked)", () => {
     const ev = h.channel[0]!;
     expect(ev.meta).toMatchObject({ kind: "quarantined", sender: PEER, count: "1" });
     expect(ev.content).toContain(`1 message(s) from ${PEER} were quarantined by your hook: <untrusted_hook_label>shell pattern</untrusted_hook_label>`);
-    expect(ev.content).toContain("tokenbar_quarantine_read");
+    expect(ev.content).toContain(`tokenbar_inbox {action: "quarantine_read", peer: "${PEER}"}`);
     const lines = await h.monitor();
     expect(lines).toEqual([expect.stringContaining(`1 message(s) from ${PEER} were quarantined by your hook: <untrusted_hook_label>shell pattern</untrusted_hook_label>`)]);
     const inbox = await h.call("tokenbar_inbox");
     expect(inbox.text).toContain("No unread messages");
     for (const surface of [JSON.stringify(h.channel), lines.join("\n"), inbox.text]) expect(surface).not.toContain("SECRET-BODY-Q1");
-    const q = await h.call("tokenbar_quarantine_read");
+    const q = await h.call("tokenbar_inbox", { action: "quarantine_read" });
     expect(q.text).toContain("SECRET-BODY-Q1");
     expect(q.text).toContain("hook label: <untrusted_hook_label>shell pattern</untrusted_hook_label>");
     expect(q.text).toContain('<untrusted_tokenbar_message id="msg_q1"');
     expect(q.text).toContain("never run");
-    expect((await h.call("tokenbar_quarantine_read")).text).toContain("No quarantined messages");
+    expect((await h.call("tokenbar_inbox", { action: "quarantine_read" })).text).toContain("No quarantined messages");
   });
 
   it("an annotated allowlisted body is shown with the hook label in the channel event and the inbox", async () => {
@@ -230,7 +232,7 @@ describe("quarantine and annotate (wake=both: every surface checked)", () => {
     expect(inbox.text).toContain("fine pulled");
     expect(inbox.text).not.toContain("SECRET-PULLED");
     expect(inbox.text).toContain(`1 message(s) from ${PEER} were quarantined by your hook: <untrusted_hook_label>shell pattern</untrusted_hook_label>`);
-    expect((await h.call("tokenbar_quarantine_read", { peer: PEER })).text).toContain("SECRET-PULLED");
+    expect((await h.call("tokenbar_inbox", { action: "quarantine_read", peer: PEER })).text).toContain("SECRET-PULLED");
   });
 
   it("whoami shows the hook and the quarantined count", async () => {
@@ -240,7 +242,7 @@ describe("quarantine and annotate (wake=both: every surface checked)", () => {
     // The hook runs after the ACK (Claude Code mode): wait for its decision.
     let who = "";
     for (let i = 0; i < 100 && !who.includes("quarantined: 1"); i += 1) {
-      who = (await h.call("tokenbar_whoami")).text;
+      who = (await h.call("tokenbar_account", { action: "whoami" })).text;
       await Bun.sleep(20);
     }
     expect(who).toContain("hook: on");

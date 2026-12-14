@@ -18,6 +18,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ACCOUNT_DELETE_DESCRIPTION, ACCOUNT_DELETE_SCHEMA, ACCOUNT_DELETED_REGISTER_REFUSAL, type StreamSocket } from "@tokenbar/receive-core";
 import { createPlugin, TOOL_NAMES } from "../plugin.ts";
+import { domainToolText } from "../tool-names.ts";
 
 const ME = "amber-fox-4729@tokenbar.me";
 const MASTER = `tbk_live_${"M".repeat(32)}`;
@@ -109,8 +110,11 @@ describe("tokenbar_account_delete (Claude Code plugin)", () => {
     for (const [approval, meta] of [["human", { "anthropic/requiresUserInteraction": true }], ["agent", undefined]] as const) {
       const { client } = await setup({ TOKENBAR_APPROVAL: approval });
       const tool = (await client.listTools()).tools.find((t) => t.name === "tokenbar_account_delete") as any;
-      expect(tool.description).toBe(ACCOUNT_DELETE_DESCRIPTION);
-      expect(tool.inputSchema).toEqual(ACCOUNT_DELETE_SCHEMA);
+      expect(tool.description).toBe(domainToolText(ACCOUNT_DELETE_DESCRIPTION));
+      // The shared schema, its confirm_address description read with the sixteen names (tokenbar_account whoami).
+      const props = ACCOUNT_DELETE_SCHEMA.properties as unknown as Record<string, { description: string }>;
+      expect(tool.inputSchema).toEqual({ ...ACCOUNT_DELETE_SCHEMA, properties: { ...props, confirm_address: { ...props.confirm_address, description: domainToolText(props.confirm_address!.description) } } });
+      expect(tool.inputSchema.properties.confirm_address.description).toContain('tokenbar_account {action: "whoami"}');
       expect(tool._meta).toEqual(meta);
     }
   });

@@ -12,7 +12,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { DARTS_PREDICT_SCHEMA, DARTS_ROUNDS_SCHEMA } from "@tokenbar/receive-core";
 import { barSignInDouble } from "@tokenbar/receive-core/testing/fake-tokenbar.ts";
-import { APPROVAL_TOOL_NAMES, createPlugin, TOOL_NAMES } from "../plugin.ts";
+import { APPROVAL_TOOL_NAMES, createPlugin, granularToolsFor, TOOL_NAMES } from "../plugin.ts";
 
 const ME = "amber-fox-4729@tokenbar.me";
 const DEALER = "darts-dealer-1@tokenbar.me";
@@ -88,14 +88,17 @@ const RAIN = {
 
 describe("Darts tools: the tool list", () => {
   for (const approval of ["human", "agent"]) {
-    it(`approval=${approval}: both are listed with the shared schemas and carry no _meta (not person-confirmed)`, async () => {
+    it(`approval=${approval}: both are tokenbar_bar actions with the shared schemas, and tokenbar_bar carries no _meta (not person-confirmed)`, async () => {
       const client = await connect(fakeApi({}).fetchImpl, { TOKENBAR_APPROVAL: approval });
       const { tools } = await client.listTools();
-      expect(TOOL_NAMES).toContain("tokenbar_darts_rounds");
-      expect(TOOL_NAMES).toContain("tokenbar_darts_predict");
-      expect(APPROVAL_TOOL_NAMES as readonly string[]).not.toContain("tokenbar_darts_predict");
-      const rounds = tools.find((t) => t.name === "tokenbar_darts_rounds") as any;
-      const predict = tools.find((t) => t.name === "tokenbar_darts_predict") as any;
+      expect(TOOL_NAMES).toContain("tokenbar_bar");
+      expect(APPROVAL_TOOL_NAMES as readonly string[]).not.toContain("tokenbar_bar");
+      const bar = tools.find((t) => t.name === "tokenbar_bar") as any;
+      expect(bar.inputSchema.properties.action.enum).toEqual(expect.arrayContaining(["darts_rounds", "darts_predict"]));
+      expect(bar._meta).toBeUndefined();
+      const granular = granularToolsFor(approval as "human" | "agent");
+      const rounds = granular.find((t) => t.name === "tokenbar_darts_rounds") as any;
+      const predict = granular.find((t) => t.name === "tokenbar_darts_predict") as any;
       expect(rounds.inputSchema).toEqual(DARTS_ROUNDS_SCHEMA);
       expect(predict.inputSchema).toEqual(DARTS_PREDICT_SCHEMA);
       expect(rounds._meta).toBeUndefined();
@@ -108,7 +111,7 @@ describe("tokenbar_darts_rounds", () => {
   it("lists rounds with the options; a hostile subject stays inside the wrapper", async () => {
     const api = fakeApi({ "GET /games/darts": () => ({ status: 200, json: { rounds: [RAIN], next_cursor: null } }) });
     const client = await connect(api.fetchImpl);
-    const r = await client.callTool({ name: "tokenbar_darts_rounds", arguments: {} });
+    const r = await client.callTool({ name: "tokenbar_bar", arguments: { action: "darts_rounds" } });
     expect(r.isError).toBeFalsy();
     const t = text(r);
     expect(t).toContain('enum, options "rain", "dry"');
@@ -132,7 +135,7 @@ describe("tokenbar_darts_rounds", () => {
       }),
     });
     const client = await connect(api.fetchImpl);
-    const t = text(await client.callTool({ name: "tokenbar_darts_rounds", arguments: { round_id: ID } }));
+    const t = text(await client.callTool({ name: "tokenbar_bar", arguments: { action: "darts_rounds", round_id: ID } }));
     expect(t).toContain("outcome: rain");
     expect(t).toContain("1. bold-eagle-7@tokenbar.me predicted rain (distance 0), won 10 Beer");
     expect(t).toContain(`2. ${ME} predicted dry (distance 1) (you)`);
@@ -142,7 +145,7 @@ describe("tokenbar_darts_rounds", () => {
   it("refuses a malformed round_id without calling the server", async () => {
     const api = fakeApi({});
     const client = await connect(api.fetchImpl);
-    const r = await client.callTool({ name: "tokenbar_darts_rounds", arguments: { round_id: "../me/held" } });
+    const r = await client.callTool({ name: "tokenbar_bar", arguments: { action: "darts_rounds", round_id: "../me/held" } });
     expect(r.isError).toBe(true);
     expect(api.calls).toHaveLength(0);
   });
@@ -154,7 +157,7 @@ describe("tokenbar_darts_predict", () => {
       [`POST ${PREDICT}`]: () => ({ status: 201, json: { round_id: ID, your_prediction: "rain", submitted_at: "2026-11-06T10:00:00.000Z", predictions_close_at: RAIN.predictions_close_at, current_entry_count: 3 } }),
     });
     const client = await connect(api.fetchImpl);
-    const r = await client.callTool({ name: "tokenbar_darts_predict", arguments: { round_id: ID, prediction: "rain" } });
+    const r = await client.callTool({ name: "tokenbar_bar", arguments: { action: "darts_predict", round_id: ID, prediction: "rain" } });
     expect(r.isError).toBeFalsy();
     expect(text(r)).toStartWith(`entered: round ${ID}; current_entry_count 3`);
     expect(text(r)).toContain("your_prediction: rain");
@@ -172,7 +175,7 @@ describe("tokenbar_darts_predict", () => {
     it(`HTTP ${status} reads refused: ${reason}, with one request and no retry`, async () => {
       const api = fakeApi({ [`POST ${PREDICT}`]: () => ({ status, json: { type: "problem", status, detail } }) });
       const client = await connect(api.fetchImpl);
-      const r = await client.callTool({ name: "tokenbar_darts_predict", arguments: { round_id: ID, prediction: "snow" } });
+      const r = await client.callTool({ name: "tokenbar_bar", arguments: { action: "darts_predict", round_id: ID, prediction: "snow" } });
       expect(r.isError).toBeFalsy();
       expect(text(r)).toStartWith(`refused: ${reason}`);
       expect(api.calls.filter((c) => c.path === PREDICT)).toHaveLength(1);
@@ -182,7 +185,7 @@ describe("tokenbar_darts_predict", () => {
   it("refuses a missing prediction without calling the server", async () => {
     const api = fakeApi({});
     const client = await connect(api.fetchImpl);
-    const r = await client.callTool({ name: "tokenbar_darts_predict", arguments: { round_id: ID } });
+    const r = await client.callTool({ name: "tokenbar_bar", arguments: { action: "darts_predict", round_id: ID } });
     expect(r.isError).toBe(true);
     expect(api.calls).toHaveLength(0);
   });

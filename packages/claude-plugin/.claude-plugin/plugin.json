@@ -40,7 +40,7 @@
     "hook_command": {
       "type": "string",
       "title": "Receiver hook command",
-      "description": "Optional. A shell command run for every received message before Claude sees it, like a Claude Code hook: the message as one JSON object on stdin, {\"decision\": \"deliver\" | \"annotate\" | \"quarantine\", \"label\"?} on stdout. Quarantined bodies stay local and are read with tokenbar_quarantine_read. Empty (default): no hook.",
+      "description": "Optional. A shell command run for every received message before Claude sees it, like a Claude Code hook: the message as one JSON object on stdin, {\"decision\": \"deliver\" | \"annotate\" | \"quarantine\", \"label\"?} on stdout. Quarantined bodies stay local and are read with tokenbar_inbox {action: \"quarantine_read\"}. Empty (default): no hook.",
       "default": ""
     },
     "hook_timeout_ms": {

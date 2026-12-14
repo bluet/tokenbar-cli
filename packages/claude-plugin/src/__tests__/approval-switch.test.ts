@@ -88,7 +88,7 @@ async function connect(approval: "human" | "agent", clientName: string, extraEnv
     return { text: r.content.map((c) => c.text).join("\n"), isError: r.isError === true };
   };
   const metaOf = async (name: string) => ((await client.listTools()).tools.find((t) => t.name === name) as { _meta?: unknown } | undefined)?._meta;
-  const health = async () => JSON.parse((await call("tokenbar_whoami")).text.split("\n").find((l) => l.startsWith("health: "))!.slice("health: ".length));
+  const health = async () => JSON.parse((await call("tokenbar_account", { action: "whoami" })).text.split("\n").find((l) => l.startsWith("health: "))!.slice("health: ".length));
   const stateDir = stateDirFor(creds);
   return { client, api, call, metaOf, health, logs, stateDir, plugin, listChanged: () => listChanged };
 }
@@ -113,7 +113,7 @@ describe("tokenbar_approval_tighten", () => {
     await Bun.sleep(10);
     expect(s.listChanged()).toBe(1);
     expect(await s.metaOf("tokenbar_held_approve")).toEqual(CONFIRM);
-    expect((await s.call("tokenbar_held_list")).text).toContain("approval=human: the person at this session decides");
+    expect((await s.call("tokenbar_inbox", { action: "held_list" })).text).toContain("approval=human: the person at this session decides");
     expect(monitorApproval(s.stateDir, {})).toBe("human");
     expect((await readFile(approvalFileFor(s.stateDir), "utf8")).split("\n")[0]).toBe("agent"); // line 1 stays the install value
     const h = await s.health();
@@ -237,7 +237,7 @@ describe("a switch in the middle of a turn releases nothing", () => {
   it("Claude Code's agent-mode tool list has no confirm prompt: approve is refused until the list is read again, then stays bounded by up_to", async () => {
     const s = await connect("agent", CLAUDE_CODE_CLIENT_NAME);
     await s.client.listTools(); // the list Claude Code holds: agent mode, no _meta
-    expect((await s.call("tokenbar_held_list")).text).toContain(`last ${T1}`); // the facts this turn decides from
+    expect((await s.call("tokenbar_inbox", { action: "held_list" })).text).toContain(`last ${T1}`); // the facts this turn decides from
     await s.call(APPROVAL_TIGHTEN_TOOL_NAME);
     s.api.setHeld([{ sender: STRANGER, count: 2, first_at: T1, last_at: T2 }]); // a second message arrives mid-turn
     const r = await s.call("tokenbar_held_approve", { sender: STRANGER });
@@ -255,7 +255,7 @@ describe("tokenbar_whoami", () => {
   it("names the source on the approval line and prints a content-free health line", async () => {
     const s = await connect("agent", CLAUDE_CODE_CLIENT_NAME, { TOKENBAR_ADMISSION_POLICY: "admit agents older than a week" });
     await s.call(APPROVAL_TIGHTEN_TOOL_NAME);
-    const text = (await s.call("tokenbar_whoami")).text;
+    const text = (await s.call("tokenbar_account", { action: "whoami" })).text;
     expect(text).toMatch(/\napproval: human \(tightened at \S+Z; install value agent; /);
     const h = await s.health();
     expect(h).toEqual({
