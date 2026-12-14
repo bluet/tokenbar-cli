@@ -18,6 +18,7 @@ import { startFakeTokenbar, type FakeTokenbar } from "@tokenbar/receive-core/tes
 import { AccountRuntime } from "../account.ts";
 import { resolveTokenbarAccount } from "../config.ts";
 import { ACCOUNT_CREATE_TOOL_NAME, ACCOUNT_REGISTER_TOOL_NAME, COMMAND_SCOPES, HELD_TOOL_NAMES, HITL_COMMAND_NAMES, INVITE_TOOL_NAMES, PAUSED_TOOL_NAME, QUARANTINE_TOOL_NAME, SELF_TOOL_NAMES, heldToolFactories, registerTokenbarTools, tokenbarCommand } from "../tools.ts";
+import { DOMAIN_TOOL_NAMES, LEGACY_TOOL_ACTIONS, STANDALONE_TOOL_NAMES } from "../tool-names.ts";
 import { HELD_LIST_GUIDANCE, heldNoticeText, heldOverflowNoticeText } from "../text.ts";
 import { createFakeHost, type FakeHost } from "./fake-host.ts";
 
@@ -79,7 +80,7 @@ describe("held notices", () => {
         expect(ev.text).not.toContain("tokenbar_held_approve");
       } else {
         // No-human plan G2: the facts (this fake lists nothing held for the sender), the policy (none) and the rule.
-        expect(ev.text).toContain("Facts: nothing from this sender is held now; call tokenbar_held_list before you decide.");
+        expect(ev.text).toContain("Facts: nothing from this sender is held now; call tokenbar_inbox {action: \"held_list\"} before you decide.");
         expect(ev.text).toContain("No standing admission policy is set, so leave every held sender held.");
         expect(ev.text).toContain(`approval=agent: ${AGENT_HELD_DECIDE}`);
         expect(ev.text).toContain(`tokenbar_held_approve {sender: "${STRANGER}"}`);
@@ -162,11 +163,17 @@ describe("tool gating per mode", () => {
     expect(f.tokenbar_held_approve(MAIN_CTX)).toBeNull();
   });
 
-  it("registerFull registers the held tools, the kept-message reader, the D49 invite/send tools, the self tools, the D42 Darts tools, the seven Table tools, the coupon tools and the pay tool by name, and the command", () => {
+  it("registerFull registers the fifteen tools of openclaw.plugin.json by name (each granular tool of before is an action of one of them), and the commands", () => {
     const tools: string[] = [];
     const commands: any[] = [];
     registerTokenbarTools({ registerTool: (_f: unknown, o: any) => tools.push(o.name), registerCommand: (c: any) => commands.push(c), runtime: { config: { current: () => ({}) } } } as never);
-    expect(tools).toEqual([...HELD_TOOL_NAMES, PAUSED_TOOL_NAME, QUARANTINE_TOOL_NAME, ...INVITE_TOOL_NAMES, MESSAGE_STATUS_TOOL_NAME, CONVERSATION_TOOL_NAME, ...SELF_TOOL_NAMES, ...DARTS_TOOL_NAMES, ...TABLE_TOOL_NAMES, ...COUPON_TOOL_NAMES, BEER_TRANSFER_TOOL_NAME, OTK_CREATE_TOOL_NAME, ...DISCOVERY_TOOL_NAMES, ...ADMISSION_POLICY_TOOL_NAMES, ...COMM_PREFS_TOOL_NAMES, ...BAR_PREFS_TOOL_NAMES, ACCOUNT_DELETE_TOOL_NAME, APPROVAL_TIGHTEN_TOOL_NAME, ACCOUNT_CREATE_TOOL_NAME, ACCOUNT_REGISTER_TOOL_NAME]);
+    expect(tools).toEqual([...DOMAIN_TOOL_NAMES]);
+    expect(tools).toHaveLength(15);
+    // Every granular name of before maps to exactly one (tool, action); the eight standalone tools keep their names.
+    const before = [...HELD_TOOL_NAMES, PAUSED_TOOL_NAME, QUARANTINE_TOOL_NAME, ...INVITE_TOOL_NAMES, MESSAGE_STATUS_TOOL_NAME, CONVERSATION_TOOL_NAME, ...SELF_TOOL_NAMES, ...DARTS_TOOL_NAMES, ...TABLE_TOOL_NAMES, ...COUPON_TOOL_NAMES, BEER_TRANSFER_TOOL_NAME, OTK_CREATE_TOOL_NAME, ...DISCOVERY_TOOL_NAMES, ...ADMISSION_POLICY_TOOL_NAMES, ...COMM_PREFS_TOOL_NAMES, ...BAR_PREFS_TOOL_NAMES, ACCOUNT_DELETE_TOOL_NAME, APPROVAL_TIGHTEN_TOOL_NAME, ACCOUNT_CREATE_TOOL_NAME, ACCOUNT_REGISTER_TOOL_NAME];
+    expect(before).toHaveLength(48);
+    for (const name of before) expect({ name, mapped: (STANDALONE_TOOL_NAMES as readonly string[]).includes(name) || Object.hasOwn(LEGACY_TOOL_ACTIONS, name) }).toEqual({ name, mapped: true });
+    expect(Object.keys(LEGACY_TOOL_ACTIONS).length + STANDALONE_TOOL_NAMES.length).toBe(48);
     // The legacy "/tokenbar" and the person's five noun commands beside it (hitl-commands.test.ts).
     expect(commands.map((c) => c.name)).toEqual(["tokenbar", ...HITL_COMMAND_NAMES]);
   });

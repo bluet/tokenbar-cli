@@ -119,7 +119,8 @@ describe("declined hand-off stays visible to the agent", () => {
     expect(line.text).toContain("1 direct message(s)");
     expect(line.text).toContain("the exchange with this peer went too fast; OpenClaw paused it");
     expect(line.text).toContain("kept");
-    expect(line.text).toContain(`${PAUSED_TOOL_NAME} {peer: "${PEER}"}`);
+    expect(line.text).toContain(`tokenbar_inbox {action: "paused_read", peer: "${PEER}"}`);
+    expect(line.text).not.toContain(PAUSED_TOOL_NAME); // the line names the tool the agent has
     expect(line.text).not.toContain("SECRET-BODY");
     // Only the bound agent's session got it; the agent is woken there.
     expect(s.host.systemEvents.every((e) => e.options.agentId === "ops")).toBe(true);
@@ -167,7 +168,7 @@ describe("declined hand-off stays visible to the agent", () => {
     expect(lines[0]!.text).toContain("1 direct message(s)");
     expect(lines[0]!.text).toContain("observeOnly: ingress-policy");
     expect(lines[0]!.text).not.toContain("too fast");
-    expect(lines[0]!.text).toContain(`${PAUSED_TOOL_NAME} {peer: "${PEER}"}`);
+    expect(lines[0]!.text).toContain(`tokenbar_inbox {action: "paused_read", peer: "${PEER}"}`);
     expect(lines[0]!.text).not.toContain("SECRET-BODY");
   });
 

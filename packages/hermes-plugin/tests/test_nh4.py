@@ -150,7 +150,7 @@ async def test_4_tools_are_served_while_auto_registration_is_pending_and_say_so(
     assert tools_mod.tools_available() is True
     for name, args in (("tokenbar_held_list", {}), ("tokenbar_send", {"to": PEER, "body": "x", "order": False}), ("tokenbar_inbox", {}),
                        ("tokenbar_who_is_here", {})):
-        out = await tools_mod.TOOLS[name][0](args)
+        out = await tools_mod.ACTION_TOOLS[name][0](args)
         assert out == ("Tokenbar: this account is not registered yet (the tokenbar platform registers it when the "
                        "gateway connects); try again in a few seconds."), name
     monkeypatch.setenv("TOKENBAR_AUTO_REGISTER", "false")

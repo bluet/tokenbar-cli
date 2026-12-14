@@ -128,7 +128,8 @@ describe("receiver hook", () => {
     const line = s.host.pending("ops", OPS_MAIN)[0]!;
     expect(line.options).toMatchObject({ agentId: "ops", sessionKey: OPS_MAIN, contextKey: `tokenbar:quarantine:${PEER}`, replace: true });
     expect(line.text).toContain(`2 message(s) from ${PEER} were quarantined by your hook: <untrusted_hook_label>shell pattern</untrusted_hook_label>`);
-    expect(line.text).toContain(`${QUARANTINE_TOOL_NAME} {peer: "${PEER}"}`);
+    expect(line.text).toContain(`tokenbar_inbox {action: "quarantine_read", peer: "${PEER}"}`);
+    expect(line.text).not.toContain(QUARANTINE_TOOL_NAME); // the line names the tool the agent has
     for (const e of s.host.systemEvents) expect(e.text).not.toContain("SECRET-Q");
     expect(s.host.heartbeats.at(-1)).toMatchObject({ agentId: "ops", sessionKey: OPS_MAIN });
   });
@@ -258,7 +259,7 @@ describe("notices", () => {
 });
 
 describe("registration", () => {
-  it("registers tokenbar_quarantine_read, the message_sending guard and the skill_workshop gate", () => {
+  it("registers tokenbar_inbox (quarantine_read is one of its actions), the message_sending guard and the skill_workshop gate", () => {
     const tools: string[] = [];
     const hooks: string[] = [];
     registerTokenbarTools(
@@ -270,7 +271,8 @@ describe("registration", () => {
       } as never,
       { config: () => ({}) as never },
     );
-    expect(tools).toContain(QUARANTINE_TOOL_NAME);
+    expect(tools).toContain("tokenbar_inbox");
+    expect(tools).not.toContain(QUARANTINE_TOOL_NAME);
     expect(hooks).toEqual(["message_sending", "before_tool_call", "before_tool_call", "before_tool_call"]);
   });
 });

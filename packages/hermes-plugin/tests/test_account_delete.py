@@ -46,7 +46,7 @@ def test_texts_schema_and_file_name_match_receive_core_byte_for_byte():
     out = subprocess.run([bun, "-e", script], cwd=REPO, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     ts = json.loads(out.stdout)
-    handler, description, properties, required = tools_mod.TOOLS["tokenbar_account_delete"]
+    handler, description, properties, required = tools_mod.ACTION_TOOLS["tokenbar_account_delete"]
     me = "hermes-fox-1@tokenbar.me"
     py = [receive_mod.ACCOUNT_DELETE_TOOL_NAME, description, properties["confirm_address"]["description"], required,
           list(properties), receive_mod.ACCOUNT_DELETED_REGISTER_REFUSAL, receive_mod.ACCOUNT_DELETED_NOTE,

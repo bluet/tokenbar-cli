@@ -167,7 +167,7 @@ def test_parity_names_schemas_descriptions_texts_and_renderings_equal_receive_co
     out = subprocess.run([bun, "-e", script], cwd=REPO, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     ts = json.loads(out.stdout)
-    get, setter = tools_mod.TOOLS["tokenbar_comm_prefs_get"], tools_mod.TOOLS["tokenbar_comm_prefs_set"]
+    get, setter = tools_mod.ACTION_TOOLS["tokenbar_comm_prefs_get"], tools_mod.ACTION_TOOLS["tokenbar_comm_prefs_set"]
     py = {
         "names": list(text_mod.COMM_PREFS_TOOL_NAMES),
         "get": [get[1], get[2], get[3]],
@@ -235,7 +235,7 @@ def test_held_tags_are_filtered_sorted_and_named_only_when_present():
 
 def test_the_python_copies_hold_the_contract_where_bun_is_missing():
     assert list(text_mod.COMM_PREFS_TOOL_NAMES) == ["tokenbar_comm_prefs_get", "tokenbar_comm_prefs_set"]
-    assert set(text_mod.COMM_PREFS_TOOL_NAMES) <= set(tools_mod.TOOL_NAMES)
+    assert set(text_mod.COMM_PREFS_TOOL_NAMES) <= set(tools_mod.ACTION_NAMES)
     assert list(text_mod.COMM_PREFS_SET_PROPERTIES) == ["preset", "accept_email", "inbound_tags", "webhook_url", "clear_webhook",
                                                         "rotate_webhook_secret"]
     assert all(isinstance(p["type"], str) for p in text_mod.COMM_PREFS_SET_PROPERTIES.values())
@@ -279,7 +279,7 @@ def test_the_python_copies_hold_the_contract_where_bun_is_missing():
     assert "PATCH /me/communication-preferences" in person
     for banned in ("operator", "owner", "principal", "user", "dashboard", "your human"):
         assert banned not in (person + text_mod.COMM_PREFS_SET_HUMAN_NOTE + T.unreadable(200) + T.unreadable_read(200)).lower(), banned
-    assert tools_mod.TOOLS["tokenbar_comm_prefs_set"][1].endswith(" " + text_mod.COMM_PREFS_SET_HUMAN_NOTE)
+    assert tools_mod.ACTION_TOOLS["tokenbar_comm_prefs_set"][1].endswith(" " + text_mod.COMM_PREFS_SET_HUMAN_NOTE)
 
 
 # ── where they run ───────────────────────────────────────────────────────────────────────────────────
@@ -306,7 +306,7 @@ def test_refused_in_a_peer_chat_the_notices_chat_a_request_and_a_work_conversati
         }
         for chat, refusal in want.items():
             monkeypatch.setattr(tools_mod, "read_session_chat", lambda: ("tokenbar", chat))
-            assert asyncio.run(tools_mod.TOOLS[name][0]({"webhook_url": HOOK})) == refusal
+            assert asyncio.run(tools_mod.ACTION_TOOLS[name][0]({"webhook_url": HOOK})) == refusal
     assert sent == []
 
 

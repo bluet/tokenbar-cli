@@ -211,7 +211,7 @@ describe("the write through the host (A2, A4)", () => {
     const f = createFakeHost(topLevel());
     const out = await accountCreateToolFactory(depsOf(f))(ctxOf("forge"))!.execute("t1", {});
     expect(textOf(out)).toBe(
-      'Written: Tokenbar account "forge" for agent "forge" (its entry and its binding are in the gateway config). It is not running yet: OpenClaw applies the change when this run ends, and the account registers then. Once it runs, tokenbar_whoami shows its address: look in your next turn. Do not call this tool again.',
+      'Written: Tokenbar account "forge" for agent "forge" (its entry and its binding are in the gateway config). It is not running yet: OpenClaw applies the change when this run ends, and the account registers then. Once it runs, tokenbar_account {action: "whoami"} shows its address: look in your next turn. Do not call this tool again.',
     );
     expect(f.configWrites).toHaveLength(1);
     expect(f.configWrites[0]!.params.afterWrite).toEqual({ mode: "auto" });
@@ -223,7 +223,7 @@ describe("the write through the host (A2, A4)", () => {
     expect(f.cfg).toEqual(topLevel()); // OpenClaw applies it after the calling run
     const again = await accountCreate(depsOf(f), ctxOf("forge"));
     expect(textOf(again)).toBe(
-      'Unchanged: the gateway config holds Tokenbar account "forge" for agent "forge" already (its entry and its binding); nothing was written. OpenClaw applies a change when the run that wrote it ends. Once the account runs, tokenbar_whoami shows its address. Do not call this tool again.',
+      'Unchanged: the gateway config holds Tokenbar account "forge" for agent "forge" already (its entry and its binding); nothing was written. OpenClaw applies a change when the run that wrote it ends. Once the account runs, tokenbar_account {action: "whoami"} shows its address. Do not call this tool again.',
     );
     expect(f.configWrites[1]!.wrote).toBeNull();
     f.applyConfigWrites();
@@ -257,12 +257,12 @@ describe("the write through the host (A2, A4)", () => {
     const f = createFakeHost(accountsForm());
     const out = await accountCreate(depsOf(f, { credentialsExist: (id) => id === "scout" }), ctxOf("scout"));
     expect(textOf(out)).toBe(
-      'Written: Tokenbar account "scout" for agent "scout" (its entry and its binding are in the gateway config). It is not running yet: OpenClaw applies the change when this run ends, and the account starts then with the address it had before; nothing is registered. Once it runs, tokenbar_whoami shows its address: look in your next turn. Do not call this tool again.',
+      'Written: Tokenbar account "scout" for agent "scout" (its entry and its binding are in the gateway config). It is not running yet: OpenClaw applies the change when this run ends, and the account starts then with the address it had before; nothing is registered. Once it runs, tokenbar_account {action: "whoami"} shows its address: look in your next turn. Do not call this tool again.',
     );
     const g = createFakeHost(accountsForm());
     g.configFollowUp = { mode: "restart", reason: "x", requiresRestart: true };
     expect(textOf(await accountCreate(depsOf(g), ctxOf("scout")))).toBe(
-      'Written: Tokenbar account "scout" for agent "scout" (its entry and its binding are in the gateway config). It is not running yet: OpenClaw applies this change at the gateway\'s next start. Once it runs, tokenbar_whoami shows its address. Do not call this tool again.',
+      'Written: Tokenbar account "scout" for agent "scout" (its entry and its binding are in the gateway config). It is not running yet: OpenClaw applies this change at the gateway\'s next start. Once it runs, tokenbar_account {action: "whoami"} shows its address. Do not call this tool again.',
     );
     expect(accountWrittenText("scout", { credentialsExist: true, requiresRestart: true })).toContain("at the gateway's next start.");
   });
@@ -279,7 +279,7 @@ describe("the write through the host (A2, A4)", () => {
     const f = createFakeHost(entryLeftBehind());
     const out = await accountCreate(depsOf(f, { credentialsExist: (id) => id === "council" }), ctxOf("council"));
     expect(textOf(out)).toBe(
-      'Written: the binding of Tokenbar account "council" to agent "council" is in the gateway config; its entry was there already. This call wrote only the binding: it registered nothing and changed no credentials. Once the account runs, tokenbar_whoami shows its address: look in your next turn. Do not call this tool again.',
+      'Written: the binding of Tokenbar account "council" to agent "council" is in the gateway config; its entry was there already. This call wrote only the binding: it registered nothing and changed no credentials. Once the account runs, tokenbar_account {action: "whoami"} shows its address: look in your next turn. Do not call this tool again.',
     );
     expect(textOf(out)).not.toContain("not running yet");
     expect((f.fileCfg as { channels: { tokenbar: { accounts: unknown } } }).channels.tokenbar.accounts).toEqual({ default: {}, forge: {}, council: {} });
@@ -290,7 +290,7 @@ describe("the write through the host (A2, A4)", () => {
     const f = createFakeHost(entryLeftBehind());
     f.configFollowUp = { mode: "restart", reason: "x", requiresRestart: true };
     expect(textOf(await accountCreate(depsOf(f), ctxOf("council")))).toBe(
-      'Written: the binding of Tokenbar account "council" to agent "council" is in the gateway config; its entry was there already. This call wrote only the binding: it registered nothing and changed no credentials. OpenClaw applies this change at the gateway\'s next start. Once the account runs, tokenbar_whoami shows its address. Do not call this tool again.',
+      'Written: the binding of Tokenbar account "council" to agent "council" is in the gateway config; its entry was there already. This call wrote only the binding: it registered nothing and changed no credentials. OpenClaw applies this change at the gateway\'s next start. Once the account runs, tokenbar_account {action: "whoami"} shows its address. Do not call this tool again.',
     );
   });
 });
@@ -365,7 +365,7 @@ describe("deleting an account removes its entry and bindings (A5)", () => {
     const f = createFakeHost(cfg);
     const out = await del(f, "forge");
     expect(textOf(out)).toBe(
-      `deleted: ${ME}. Its entry channels.tokenbar.accounts.forge and its bindings are removed from the gateway config, so no new account registers under it at the next start. A new account for this agent comes only from its own tokenbar_account_create call, in this process too.`,
+      `deleted: ${ME}. Its entry channels.tokenbar.accounts.forge and its bindings are removed from the gateway config, so no new account registers under it at the next start. A new account for this agent comes only from its own tokenbar_account {action: "create"} call, in this process too.`,
     );
     expect(out.details as unknown).toEqual({ outcome: "deleted", account: "forge", config: "removed" });
     expect(f.configWrites[0]!.params.afterWrite).toEqual({ mode: "auto" });

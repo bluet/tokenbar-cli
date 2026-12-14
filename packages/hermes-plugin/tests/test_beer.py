@@ -73,7 +73,7 @@ def test_parity_name_schema_description_and_texts_equal_receive_core_byte_for_by
     out = subprocess.run([bun, "-e", script], cwd=REPO, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     ts = json.loads(out.stdout)
-    _, description, properties, required = tools_mod.TOOLS["tokenbar_beer_transfer"]
+    _, description, properties, required = tools_mod.ACTION_TOOLS["tokenbar_beer_transfer"]
     t = receive_mod.BeerTexts
     parse = lambda a: (lambda r: r[1] if r[1] else r[0])(receive_mod.parse_beer_transfer_args(a))  # noqa: E731
     py = [receive_mod.BEER_TRANSFER_TOOL_NAME, description, properties, required, receive_mod.BEER_MARK_PREFIX,

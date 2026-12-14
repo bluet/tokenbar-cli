@@ -123,7 +123,7 @@ describe("one account that no agent holds (several agents, the route call throws
     const g = gateway({ routing: "throws" });
     // The send's refusal text is the one it had before the tools' refusal gained its sentence about adding a binding.
     const sendNoHolder =
-      'Refused: no agent holds the Tokenbar account of this gateway; nothing was sent. The gateway has several agents and OpenClaw routes the account to none of them (no binding for it and no default agent). Either bind it to one agent, {agentId: "<agent>", match: {channel: "tokenbar", accountId: "default"}} in bindings, or name a default agent with agents.defaults.systemAgent.agentId (Tokenbar plugin README, "Install"); an agent can also create an account of its own with tokenbar_account_create.';
+      'Refused: no agent holds the Tokenbar account of this gateway; nothing was sent. The gateway has several agents and OpenClaw routes the account to none of them (no binding for it and no default agent). Either bind it to one agent, {agentId: "<agent>", match: {channel: "tokenbar", accountId: "default"}} in bindings, or name a default agent with agents.defaults.systemAgent.agentId (Tokenbar plugin README, "Install"); an agent can also create an account of its own with tokenbar_account {action: "create"}.';
     expect(noHolderText("default", "nothing was sent", false)).toBe(sendNoHolder);
     for (const key of ["agent:main:main", "agent:forge:main"]) {
       const err = (await g.send(key).catch((e: unknown) => e)) as Error;
@@ -156,7 +156,7 @@ describe("several accounts: a send from another agent's account is refused", () 
     const main = stubAccount("main");
     stubAccount("forge");
     const g = gateway(several);
-    await expect(g.send("agent:scout:main", "main")).rejects.toThrow(/not to agent "scout"; nothing was sent\. For an address of its own, agent "scout" creates its own Tokenbar account with tokenbar_account_create\.$/);
+    await expect(g.send("agent:scout:main", "main")).rejects.toThrow(/not to agent "scout"; nothing was sent\. For an address of its own, agent "scout" creates its own Tokenbar account with tokenbar_account \{action: "create"\}\.$/);
     await g.send(`agent:scout:tokenbar:main:direct:${PEER}`, "main");
     await g.send(undefined, "main");
     expect(main.sends).toHaveLength(2);

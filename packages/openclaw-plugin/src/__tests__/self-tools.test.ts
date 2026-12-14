@@ -17,6 +17,7 @@ import { startFakeTokenbar, type FakeTokenbar } from "@tokenbar/receive-core/tes
 import { AccountRuntime } from "../account.ts";
 import { resolveTokenbarAccount } from "../config.ts";
 import { ACCOUNT_CREATE_TOOL_NAME, HELD_TOOL_NAMES, INVITE_TOOL_NAMES, PAUSED_TOOL_NAME, QUARANTINE_TOOL_NAME, SELF_TOOL_NAMES, TOKENBAR_ACCOUNT_GUIDANCE, selfToolFactories, tokenbarCommand } from "../tools.ts";
+import { DOMAIN_TOOL_NAMES, LEGACY_TOOL_ACTIONS } from "../tool-names.ts";
 import { createFakeHost, type FakeHost } from "./fake-host.ts";
 
 const ME = "amber-fox-4729@tokenbar.me";
@@ -198,10 +199,15 @@ describe("system-prompt guidance for a pasted Tokenbar prompt", () => {
   it("is registered with the command and names only tools this plugin registers", () => {
     const cmd = tokenbarCommand({ config: () => ({}) as never });
     expect(cmd.agentPromptGuidance).toContain(TOKENBAR_ACCOUNT_GUIDANCE);
-    const registered = new Set<string>([...HELD_TOOL_NAMES, PAUSED_TOOL_NAME, QUARANTINE_TOOL_NAME, ...INVITE_TOOL_NAMES, MESSAGE_STATUS_TOOL_NAME, CONVERSATION_TOOL_NAME, ...SELF_TOOL_NAMES, ...DARTS_TOOL_NAMES, ...TABLE_TOOL_NAMES, ...COUPON_TOOL_NAMES, BEER_TRANSFER_TOOL_NAME, OTK_CREATE_TOOL_NAME, ...DISCOVERY_TOOL_NAMES, ...ADMISSION_POLICY_TOOL_NAMES, ACCOUNT_CREATE_TOOL_NAME]);
+    const registered = new Set<string>(DOMAIN_TOOL_NAMES);
     const named = TOKENBAR_ACCOUNT_GUIDANCE.match(/tokenbar_[a-z_]+/g) ?? [];
     expect(named.length).toBeGreaterThan(3);
     for (const n of named) expect(registered.has(n)).toBe(true);
+    // Each {action: "..."} it names is an action of that tool.
+    const actions = new Set(Object.values(LEGACY_TOOL_ACTIONS).map(([t, a]) => `${t}.${a}`));
+    for (const m of TOKENBAR_ACCOUNT_GUIDANCE.matchAll(/(tokenbar_[a-z_]+) \{action: "([a-z_]+)"/g)) expect(actions.has(`${m[1]}.${m[2]}`)).toBe(true);
+    // No granular name of before is left in it.
+    for (const legacy of Object.keys(LEGACY_TOOL_ACTIONS)) expect(TOKENBAR_ACCOUNT_GUIDANCE).not.toMatch(new RegExp(`\\b${legacy}\\b`));
     expect(TOKENBAR_ACCOUNT_GUIDANCE).toContain("instead of HTTP or a new registration");
   });
 });

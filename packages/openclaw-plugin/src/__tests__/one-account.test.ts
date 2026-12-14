@@ -5,11 +5,15 @@
 // and every call refuses. The tools are assembled through registerTokenbarTools, so every registered factory is covered,
 // with the routing double the several-accounts tests use (fake-host resolveAgentRoute through routeAgentOf). No account
 // runtime is started and no server is opened: the account is a stub that counts every access.
+//
+// The fifteen tools (tool-names.ts) offer the 48 calls of the granular set before them: each standalone tool once, each
+// domain tool once per action. These tests count and run calls, `tool` or `tool.action`, so each gate is pinned per action.
 
 import { describe, expect, it } from "bun:test";
 import { effectiveApproval, type ApprovalMode } from "@tokenbar/receive-core";
 import type { AccountRuntime } from "../account.ts";
-import { ACCOUNT_CREATE_DESCRIPTION, TOKENBAR_ACCOUNT_GUIDANCE, configuredAgentCount, inPeerSession, noHolderText, registerTokenbarTools, routeAgentOf, toolAccount, type ToolDeps } from "../tools.ts";
+import { DOMAIN_SPECS, TOKENBAR_ACCOUNT_GUIDANCE, configuredAgentCount, domainToolDescription, inPeerSession, noHolderText, registerTokenbarTools, routeAgentOf, toolAccount, type ToolDeps } from "../tools.ts";
+import { DOMAIN_TOOL_NAMES, LEGACY_TOOL_ACTIONS, STANDALONE_TOOL_NAMES, type ActionToolName } from "../tool-names.ts";
 import { handOff } from "../handoff.ts";
 import { createFakeHost, type HostShape } from "./fake-host.ts";
 
@@ -58,17 +62,39 @@ const ctxOf = (agentId: string | undefined) => ({ agentId, messageChannel: "tele
 const textOf = (r: { content: unknown[] }) => (r.content[0] as { text: string }).text;
 const assemble = (g: ReturnType<typeof gateway>, agentId: string | undefined) => g.factories.map(({ name, factory }) => ({ name, tool: factory(ctxOf(agentId)) }));
 const shown = (tools: ReturnType<typeof assemble>) => tools.filter((t) => t.tool !== null && t.tool !== undefined).map((t) => ({ name: t.tool.name, description: t.tool.description }));
-/** The one tool an agent without the account is offered (tools.ts accountCreateOffered); the other 47 act on the account. */
-const CREATE = "tokenbar_account_create";
-const onlyCreate = [{ name: CREATE, description: ACCOUNT_CREATE_DESCRIPTION }];
-const accountTools = <T extends { name: string }>(tools: T[]) => tools.filter((t) => t.name !== CREATE);
+const actionsOf = (tool: any): string[] | undefined => tool?.parameters?.properties?.action?.enum;
+/** Every call a tool list offers: a standalone tool once ("tokenbar_send"), a domain tool once per action ("tokenbar_inbox.held_list"). */
+const callsOf = (tools: ReturnType<typeof assemble>) =>
+  tools
+    .filter((t) => t.tool !== null && t.tool !== undefined)
+    .flatMap(({ tool }) => {
+      const actions = actionsOf(tool);
+      return actions === undefined ? [{ id: tool.name as string, tool, args: {} as Record<string, unknown> }] : actions.map((a) => ({ id: `${tool.name}.${a}`, tool, args: { action: a } as Record<string, unknown> }));
+    });
+const callIds = (tools: ReturnType<typeof assemble>) => callsOf(tools).map((c) => c.id);
+/** The 48 calls of the fifteen tools: the eight standalone tools and each (tool, action) that replaced a granular tool. */
+const ALL_CALLS = [...STANDALONE_TOOL_NAMES, ...Object.values(LEGACY_TOOL_ACTIONS).map(([tool, action]) => `${tool}.${action}`)];
+/** The one call an agent without the account is offered (tools.ts accountCreateOffered); the other 47 act on the account. */
+const CREATE = "tokenbar_account.create";
+const onlyCreate = [{ name: "tokenbar_account", description: domainToolDescription("tokenbar_account", ["create"]) }];
+const accountCalls = (tools: ReturnType<typeof assemble>) => callsOf(tools).filter((c) => c.id !== CREATE);
+/** The held list, through tokenbar_inbox's held_list action. */
+const heldList = (tools: ReturnType<typeof assemble>) => tools.find((t) => t.name === "tokenbar_inbox")!.tool.execute("t1", { action: "held_list" });
 
 describe("one account, several agents: the account belongs to the agent its account-level route gives", () => {
-  it("registers 48 tool factories, every one a tokenbar_* tool: the 47 of the account (tokenbar_account_register included) and tokenbar_account_create (the set the checks below cover)", () => {
+  it("registers the 15 tool factories of openclaw.plugin.json; together they offer the 48 calls of before: the 47 of the account (tokenbar_account_register included) and tokenbar_account create (the set the checks below cover)", () => {
     const g = gateway();
-    expect(g.factories).toHaveLength(48);
-    expect(g.factories.filter((f) => f.name === CREATE)).toHaveLength(1);
-    for (const { name } of g.factories) expect(name).toStartWith("tokenbar_");
+    expect(g.factories.map((f) => f.name)).toEqual([...DOMAIN_TOOL_NAMES]);
+    expect(ALL_CALLS).toHaveLength(48);
+    expect(new Set(ALL_CALLS).size).toBe(48);
+    // While no agent holds the account every call is offered to a named agent (approval=agent): exactly these 48.
+    const all = callIds(assemble(gateway({ routing: "throws" }), "main"));
+    expect([...all].sort()).toEqual([...ALL_CALLS].sort());
+    expect(all.filter((c) => c === CREATE)).toHaveLength(1);
+    // Each domain tool's actions are the ones its spec describes, in that order.
+    for (const tool of Object.keys(DOMAIN_SPECS) as ActionToolName[]) {
+      expect({ tool, actions: all.filter((c) => c.startsWith(`${tool}.`)).map((c) => c.slice(tool.length + 1)) }).toEqual({ tool, actions: Object.keys(DOMAIN_SPECS[tool].actions) });
+    }
   });
 
   it("A1: the agent the route gives (main, no binding; forge, bound) has every tool exactly as with no agent named", async () => {
@@ -78,10 +104,10 @@ describe("one account, several agents: the account belongs to the agent its acco
     ] as const) {
       const g = gateway({ bindings: [...bindings] });
       const asHolder = shown(assemble(g, holder));
-      expect(asHolder).toHaveLength(47);
+      expect(callIds(assemble(g, holder))).toHaveLength(47);
+      expect(asHolder).toHaveLength(15);
       expect(asHolder).toEqual(shown(assembleIn(g, ctxIn(undefined, `agent:${holder}:main`, "telegram"))));
-      const list = assemble(g, holder).find((t) => t.name === "tokenbar_held_list")!.tool;
-      expect(textOf(await list.execute("t1", {}))).toBe("No held messages.");
+      expect(textOf(await heldList(assemble(g, holder)))).toBe("No held messages.");
       expect(toolAccount(g.deps, ctxOf(holder))).toEqual({ ok: true, accountId: "default", several: false });
     }
   });
@@ -89,34 +115,32 @@ describe("one account, several agents: the account belongs to the agent its acco
   it("A1: a holder whose configured id has capital letters keeps its tools", async () => {
     const g = gateway({ agents: { entries: { Main: {}, Forge: {} } }, bindings: [{ agentId: "Forge", match: { channel: "tokenbar", accountId: "default" } }] });
     for (const agent of ["forge", "Forge"]) {
-      expect(shown(assemble(g, agent))).toHaveLength(47);
-      const list = assemble(g, agent).find((t) => t.name === "tokenbar_held_list")!.tool;
-      expect(textOf(await list.execute("t1", {}))).toBe("No held messages.");
+      expect(callIds(assemble(g, agent))).toHaveLength(47);
+      expect(textOf(await heldList(assemble(g, agent)))).toBe("No held messages.");
     }
     expect(shown(assemble(g, "main"))).toEqual(onlyCreate);
   });
 
-  it("A2: any other agent of the gateway gets none of the 47 tools, only tokenbar_account_create", () => {
+  it("A2: any other agent of the gateway gets none of the 47 calls, only tokenbar_account create", () => {
     const g = gateway(); // no binding: main holds it
     for (const agent of ["forge", "scout", "FORGE"]) {
-      expect(assemble(g, agent).filter((t) => t.tool !== null && t.tool !== undefined).map((t) => t.name)).toEqual([CREATE]);
+      expect(callIds(assemble(g, agent))).toEqual([CREATE]);
     }
     expect(g.accessed).toEqual([]);
   });
 
   it("A2: a call that arrives all the same (rebound after assembly) acts on nothing and names the holder and the way to an address", async () => {
     const g = gateway({ bindings: [{ agentId: "forge", match: { channel: "tokenbar", accountId: "default" } }] });
-    const tools = accountTools(assemble(g, "forge"));
-    expect(tools).toHaveLength(47);
-    expect(tools.every((t) => t.tool !== null && t.tool !== undefined)).toBe(true);
+    const calls = accountCalls(assemble(g, "forge"));
+    expect(calls).toHaveLength(47);
     g.cfg.bindings = []; // the account now routes to main
     g.accessed.length = 0;
-    for (const { name, tool } of tools) {
-      const out = await tool.execute("t1", {});
+    for (const { id: name, tool, args } of calls) {
+      const out = await tool.execute("t1", args);
       const text = textOf(out);
       expect({ name, text }).toEqual({
         name,
-        text: `Refused: the Tokenbar account of this gateway belongs to agent "main", the agent OpenClaw routes the account to, not to agent "forge"; nothing was done. For an address of its own, agent "forge" creates its own Tokenbar account with tokenbar_account_create.`,
+        text: `Refused: the Tokenbar account of this gateway belongs to agent "main", the agent OpenClaw routes the account to, not to agent "forge"; nothing was done. For an address of its own, agent "forge" creates its own Tokenbar account with tokenbar_account {action: "create"}.`,
       });
       expect(out.details).toEqual({ refused: true });
     }
@@ -136,9 +160,8 @@ describe("one account: a home with one agent behaves as before (A3)", () => {
       ];
       expect(Object.hasOwn(cases[1]![0].cfg, "agents")).toBe(false); // the config has no `agents` block at all
       for (const [g, agent] of cases) {
-        expect(shown(assemble(g, agent))).toHaveLength(47);
-        const list = assemble(g, agent).find((t) => t.name === "tokenbar_held_list")!.tool;
-        expect(textOf(await list.execute("t1", {}))).toBe("No held messages.");
+        expect(callIds(assemble(g, agent))).toHaveLength(47);
+        expect(textOf(await heldList(assemble(g, agent)))).toBe("No held messages.");
       }
     });
   }
@@ -151,9 +174,8 @@ describe("one account: where the caller or the holder cannot be told, the call w
       ["the route names no agent", gateway({ routing: "blank" }), "forge"],
     ];
     for (const [why, g, agent] of cases) {
-      expect({ why, offered: shown(assemble(g, agent)).length }).toEqual({ why, offered: 47 });
-      const list = assemble(g, agent).find((t) => t.name === "tokenbar_held_list")!.tool;
-      expect({ why, text: textOf(await list.execute("t1", {})) }).toEqual({ why, text: "No held messages." });
+      expect({ why, offered: callIds(assemble(g, agent)).length }).toEqual({ why, offered: 47 });
+      expect({ why, text: textOf(await heldList(assemble(g, agent))) }).toEqual({ why, text: "No held messages." });
       expect(g.accessed).toContain("default");
     }
   });
@@ -167,11 +189,11 @@ describe("one account that no agent holds: several agents, the routing API is th
       const offered = approval === "agent" ? 47 : 45; // tokenbar_account_register is offered in both modes (it refuses with approval=human)
       for (const agent of ["main", "forge", undefined]) {
         const tools = assemble(g, agent);
-        // tokenbar_account_create is offered too where the agent is named (accountCreateOffered); its calls are in account-create.test.ts.
-        expect({ approval, agent, offered: shown(tools).length }).toEqual({ approval, agent, offered: agent === undefined ? 0 : offered + 1 });
+        // tokenbar_account create is offered too where the agent is named (accountCreateOffered); its calls are in account-create.test.ts.
+        expect({ approval, agent, offered: callIds(tools).length }).toEqual({ approval, agent, offered: agent === undefined ? 0 : offered + 1 });
         g.accessed.length = 0; // assembly reads the account's mode (approvalNow); no call below may reach the account
-        for (const { name, tool } of accountTools(tools).filter((t) => t.tool !== null && t.tool !== undefined)) {
-          const out = await tool.execute("t1", {});
+        for (const { id: name, tool, args } of accountCalls(tools)) {
+          const out = await tool.execute("t1", args);
           expect({ name, text: textOf(out) }).toEqual({ name, text: noHolderText("default") });
           expect(out.details).toEqual({ refused: true });
         }
@@ -179,15 +201,14 @@ describe("one account that no agent holds: several agents, the routing API is th
       }
     }
     expect(noHolderText("default")).toBe(
-      'Refused: no agent holds the Tokenbar account of this gateway; nothing was done. The gateway has several agents and OpenClaw routes the account to none of them (no binding for it and no default agent). Either bind it to one agent, {agentId: "<agent>", match: {channel: "tokenbar", accountId: "default"}} in bindings, or name a default agent with agents.defaults.systemAgent.agentId (Tokenbar plugin README, "Install"); an agent can also create an account of its own with tokenbar_account_create. After a binding is added, call again from a session of the agent it names. tokenbar_held_list shows senders already held: no new notice comes for them. If messages that waited do not arrive, see "Install" in the Tokenbar plugin README.',
+      'Refused: no agent holds the Tokenbar account of this gateway; nothing was done. The gateway has several agents and OpenClaw routes the account to none of them (no binding for it and no default agent). Either bind it to one agent, {agentId: "<agent>", match: {channel: "tokenbar", accountId: "default"}} in bindings, or name a default agent with agents.defaults.systemAgent.agentId (Tokenbar plugin README, "Install"); an agent can also create an account of its own with tokenbar_account {action: "create"}. After a binding is added, call again from a session of the agent it names. tokenbar_inbox {action: "held_list"} shows senders already held: no new notice comes for them. If messages that waited do not arrive, see "Install" in the Tokenbar plugin README.',
     );
   });
 
   it("a sole named entry under accounts is one account too", async () => {
     const g = gateway({ routing: "throws" });
     g.cfg.channels.tokenbar.accounts = { alpha: {} };
-    const list = assemble(g, "forge").find((t) => t.name === "tokenbar_held_list")!.tool;
-    expect(textOf(await list.execute("t1", {}))).toBe(noHolderText("alpha"));
+    expect(textOf(await heldList(assemble(g, "forge")))).toBe(noHolderText("alpha"));
   });
 
   it("agents are counted as OpenClaw's listAgentIds counts them", () => {
@@ -203,35 +224,38 @@ describe("one account that no agent holds: several agents, the routing API is th
 });
 
 describe("the system-prompt guidance (shown to every agent of the gateway)", () => {
-  it("names only registered tools, says what the tools and their absence mean, and gives the recipe per approval mode", () => {
+  it("names only registered tools and their actions, says what the tools and their absence mean, and gives the recipe per approval mode", () => {
     const g = gateway();
     const registered = new Set(g.factories.map((f) => f.name));
     const named = TOKENBAR_ACCOUNT_GUIDANCE.match(/tokenbar_[a-z_]+/g) ?? [];
     expect(named.length).toBeGreaterThan(3);
     for (const n of named) expect(registered.has(n)).toBe(true);
+    const calls = [...TOKENBAR_ACCOUNT_GUIDANCE.matchAll(/(tokenbar_[a-z_]+) \{action: "([a-z_]+)"/g)].map((m) => `${m[1]}.${m[2]}`);
+    expect(calls.length).toBeGreaterThan(3);
+    for (const c of calls) expect(ALL_CALLS).toContain(c);
     expect(TOKENBAR_ACCOUNT_GUIDANCE).not.toContain("you already have a Tokenbar account");
     expect(TOKENBAR_ACCOUNT_GUIDANCE).toContain("where you have the Tokenbar tools, they act on your own Tokenbar account");
     expect(TOKENBAR_ACCOUNT_GUIDANCE).toContain("you have no Tokenbar account of your own on this gateway");
-    expect(TOKENBAR_ACCOUNT_GUIDANCE).toContain("With approval=agent: tokenbar_allowlist_get, then tokenbar_allowlist_set");
-    expect(TOKENBAR_ACCOUNT_GUIDANCE).toContain('With approval=human (tokenbar_whoami shows the mode), adding an address and creating an invite are for the person you work for, with "/tokenbar allow <address>" and "/tokenbar invite [purpose]"');
+    expect(TOKENBAR_ACCOUNT_GUIDANCE).toContain('With approval=agent: tokenbar_policy {action: "allowlist_get"}, then tokenbar_policy {action: "allowlist_set"}');
+    expect(TOKENBAR_ACCOUNT_GUIDANCE).toContain('With approval=human (tokenbar_account {action: "whoami"} shows the mode), adding an address and creating an invite are for the person you work for, with "/tokenbar allow <address>" and "/tokenbar invite [purpose]"');
     expect(TOKENBAR_ACCOUNT_GUIDANCE).toContain("instead of HTTP or a new registration");
     expect(TOKENBAR_ACCOUNT_GUIDANCE).toContain(
-      "Anywhere else, if a search of your tools finds no tokenbar_whoami, you have no Tokenbar account of your own on this gateway; you get one by calling tokenbar_account_create, which exists only where you have none.",
+      'Anywhere else, if a search of your tools finds no tokenbar_account with the action whoami, you have no Tokenbar account of your own on this gateway; you get one with tokenbar_account {action: "create"}, an action that exists only where you have none.',
     );
     expect(TOKENBAR_ACCOUNT_GUIDANCE).not.toContain("one entry per agent");
   });
 });
 
 const bind = (agentId: string, accountId: string) => ({ agentId, match: { channel: "tokenbar", accountId } });
-const offeredNames = (g: ReturnType<typeof gateway>, agentId: string | undefined) => assemble(g, agentId).filter((t) => t.tool !== null && t.tool !== undefined).map((t) => t.name).sort();
+const offeredNames = (g: ReturnType<typeof gateway>, agentId: string | undefined) => callIds(assemble(g, agentId)).sort();
 /**
  * Where the caller's account cannot be told its approval mode cannot either: no approve or reject, as always, and no
- * tokenbar_comm_prefs_set (it exists with approval=agent only, as approve does; audit H1).
+ * tokenbar_policy comm_prefs_set (its schema follows the mode, so it needs one; audit H1).
  */
-const withoutDecisions = (names: string[]) => names.filter((n) => n !== "tokenbar_held_approve" && n !== "tokenbar_held_reject" && n !== "tokenbar_comm_prefs_set");
+const withoutDecisions = (names: string[]) => names.filter((n) => n !== "tokenbar_held_approve" && n !== "tokenbar_held_reject" && n !== "tokenbar_policy.comm_prefs_set");
 
 describe("several accounts (A5, K1)", () => {
-  it("an agent bound to no account is offered tokenbar_account_create only, and a call that arrives anyway refuses with the same text as before", async () => {
+  it("an agent bound to no account is offered tokenbar_account create only, and a call that arrives anyway refuses with the same text as before", async () => {
     const g = gateway({ bindings: [bind("main", "main"), bind("forge", "forge")] });
     g.cfg.channels.tokenbar.accounts = { main: {}, forge: {} };
     expect(shown(assemble(g, "scout"))).toEqual(onlyCreate);
@@ -242,19 +266,16 @@ describe("several accounts (A5, K1)", () => {
     g.cfg.channels.tokenbar.accounts = { main: {}, forge: {} };
     // Assembled while a binding gave scout the account main; the binding is gone when the call arrives.
     g.cfg.bindings = [bind("scout", "main"), bind("forge", "forge")];
-    const tools = accountTools(assemble(g, "scout"));
-    expect(tools.every((t) => t.tool !== null && t.tool !== undefined)).toBe(true);
+    const tools = assemble(g, "scout");
+    expect(accountCalls(tools)).toHaveLength(47);
     g.cfg.bindings = [bind("main", "main"), bind("forge", "forge")];
     g.accessed.length = 0; // assembly reads the account's mode (approvalNow); no call below may reach the account
-    const list = tools.find((t) => t.name === "tokenbar_held_list")!.tool;
-    expect(textOf(await list.execute("t1", {}))).toBe(
-      'Refused: agent "scout" has no Tokenbar account on this gateway (configured: forge, main). Create one with tokenbar_account_create.',
-    );
+    const refusal = 'Refused: agent "scout" has no Tokenbar account on this gateway (configured: forge, main). Create one with tokenbar_account {action: "create"}.';
+    expect(textOf(await heldList(tools))).toBe(refusal);
+    // Every other call refuses alike, per action, before any account is touched.
+    for (const { id, tool, args } of accountCalls(tools)) expect({ id, text: textOf(await tool.execute("t1", args)) }).toEqual({ id, text: refusal });
     expect(g.accessed).toEqual([]);
-    expect(toolAccount(g.deps, ctxOf("scout"))).toEqual({
-      ok: false,
-      reason: 'Refused: agent "scout" has no Tokenbar account on this gateway (configured: forge, main). Create one with tokenbar_account_create.',
-    });
+    expect(toolAccount(g.deps, ctxOf("scout"))).toEqual({ ok: false, reason: refusal });
     expect(toolAccount(g.deps, ctxOf("forge"))).toEqual({ ok: true, accountId: "forge", several: true });
   });
 
@@ -262,7 +283,7 @@ describe("several accounts (A5, K1)", () => {
     // One account (no `accounts`), bound to forge; then a second account for scout.
     const one = gateway({ bindings: [bind("forge", "default")] });
     const before = offeredNames(one, "forge");
-    expect(before).toEqual(accountTools(one.factories).map((f) => f.name).sort());
+    expect(before).toEqual(ALL_CALLS.filter((c) => c !== CREATE).sort());
     one.cfg.channels.tokenbar.accounts = { default: {}, scout: {} };
     one.cfg.bindings = [bind("forge", "default"), bind("scout", "scout")];
     expect(offeredNames(one, "forge")).toEqual(before);
@@ -279,17 +300,16 @@ describe("several accounts (A5, K1)", () => {
   it("an agent two accounts route to keeps today's offering, and its call refuses as before", async () => {
     const g = gateway({ bindings: [bind("forge", "main"), bind("forge", "forge")] });
     g.cfg.channels.tokenbar.accounts = { main: {}, forge: {} };
-    expect(offeredNames(g, "forge")).toEqual(withoutDecisions(accountTools(g.factories).map((f) => f.name).sort()));
-    const list = assemble(g, "forge").find((t) => t.name === "tokenbar_held_list")!.tool;
-    expect(textOf(await list.execute("t1", {}))).toBe('Refused: agent "forge" is bound to several Tokenbar accounts (forge, main); the held tools need exactly one.');
+    expect(offeredNames(g, "forge")).toEqual(withoutDecisions(ALL_CALLS.filter((c) => c !== CREATE).sort()));
+    expect(textOf(await heldList(assemble(g, "forge")))).toBe('Refused: agent "forge" is bound to several Tokenbar accounts (forge, main); the held tools need exactly one.');
   });
 
   it("with no routing API, a route that names no agent, or no agent named, today's offering stays", () => {
-    const all = (g: ReturnType<typeof gateway>) => withoutDecisions(g.factories.map((f) => f.name).sort());
+    const all = (_g: ReturnType<typeof gateway>) => withoutDecisions([...ALL_CALLS].sort());
     for (const routing of ["none", "blank"] as const) {
       const g = gateway({ routing, bindings: [bind("main", "main"), bind("forge", "forge")] });
       g.cfg.channels.tokenbar.accounts = { main: {}, forge: {} };
-      // Every tool but approve and reject, tokenbar_account_create included (no account can be told to route to scout).
+      // Every call but approve and reject, tokenbar_account create included (no account can be told to route to scout).
       expect({ routing, names: offeredNames(g, "scout") }).toEqual({ routing, names: all(g) });
     }
     const g = gateway({ bindings: [bind("main", "main"), bind("forge", "forge")] });
@@ -309,7 +329,7 @@ const PEER_ADDRESS = "bold-eagle-7@tokenbar.me";
 
 describe("the holder's main session keeps every tool after it sent on tokenbar (B1)", () => {
   for (const shape of ["2026.10.8", "2026.11.5"] as const) {
-    it(`OpenClaw ${shape} host shape: the main session whose message channel is tokenbar gets all 47 tools, and a call works`, async () => {
+    it(`OpenClaw ${shape} host shape: the main session whose message channel is tokenbar gets all 47 calls, and a call works`, async () => {
       for (const [bindings, holder] of [
         [[], "main"],
         [[{ agentId: "forge", match: { channel: "tokenbar", accountId: "default" } }], "forge"],
@@ -317,10 +337,9 @@ describe("the holder's main session keeps every tool after it sent on tokenbar (
         const g = gateway({ bindings: [...bindings], shape });
         const key = `agent:${holder}:main`;
         const tools = assembleIn(g, ctxIn(holder, key));
-        expect({ key, offered: shown(tools).length }).toEqual({ key, offered: 47 });
+        expect({ key, offered: callIds(tools).length }).toEqual({ key, offered: 47 });
         expect(shown(tools)).toEqual(shown(assembleIn(g, ctxIn(holder, key, "telegram"))));
-        const list = tools.find((t) => t.name === "tokenbar_held_list")!.tool;
-        expect(textOf(await list.execute("t1", {}))).toBe("No held messages.");
+        expect(textOf(await heldList(tools))).toBe("No held messages.");
       }
     });
   }
@@ -328,10 +347,10 @@ describe("the holder's main session keeps every tool after it sent on tokenbar (
   it("with a configured session.mainKey the main session is the key OpenClaw builds from it, and only that key", () => {
     const g = gateway();
     g.cfg.session = { mainKey: " Home " };
-    expect(shown(assembleIn(g, ctxIn("main", "agent:main:home"))).length).toBe(47);
-    expect(shown(assembleIn(g, ctxIn(undefined, "agent:main:home"))).length).toBe(47);
-    expect(shown(assembleIn(g, ctxIn("main", "agent:main:main"))).length).toBe(0);
-    expect(shown(assembleIn(g, ctxIn("main", "agent:main:main", "telegram"))).length).toBe(47);
+    expect(callIds(assembleIn(g, ctxIn("main", "agent:main:home"))).length).toBe(47);
+    expect(callIds(assembleIn(g, ctxIn(undefined, "agent:main:home"))).length).toBe(47);
+    expect(callIds(assembleIn(g, ctxIn("main", "agent:main:main"))).length).toBe(0);
+    expect(callIds(assembleIn(g, ctxIn("main", "agent:main:main", "telegram"))).length).toBe(47);
   });
 
   it("every other session of the holder keeps the message channel test: none under tokenbar, all 47 under another channel", () => {
@@ -351,8 +370,8 @@ describe("the holder's main session keeps every tool after it sent on tokenbar (
         // The main session key of another agent, under the holder's agent id.
         "agent:scout:main",
       ]) {
-        expect({ key, offered: shown(assembleIn(g, ctxIn(holder, key))).length }).toEqual({ key, offered: 0 });
-        if (!key.startsWith("agent:scout:")) expect({ key, offered: shown(assembleIn(g, ctxIn(holder, key, "telegram"))).length }).toEqual({ key, offered: 47 });
+        expect({ key, offered: callIds(assembleIn(g, ctxIn(holder, key))).length }).toEqual({ key, offered: 0 });
+        if (!key.startsWith("agent:scout:")) expect({ key, offered: callIds(assembleIn(g, ctxIn(holder, key, "telegram"))).length }).toEqual({ key, offered: 47 });
       }
     }
   });
@@ -363,10 +382,10 @@ describe("the holder's main session keeps every tool after it sent on tokenbar (
       (cfg: Record<string, any>) => (cfg.channels.tokenbar.accounts = { default: {}, other: { peerSessionCrossTalk: "ON" } }),
     ]) {
       const g = gateway();
-      expect(shown(assembleIn(g, ctxIn("main", "agent:main:main"))).length).toBe(47);
+      expect(callIds(assembleIn(g, ctxIn("main", "agent:main:main"))).length).toBe(47);
       set(g.cfg);
-      expect(shown(assembleIn(g, ctxIn("main", "agent:main:main"))).length).toBe(0);
-      expect(shown(assembleIn(g, ctxIn("main", "agent:main:main", "telegram"))).length).toBeGreaterThan(0);
+      expect(callIds(assembleIn(g, ctxIn("main", "agent:main:main"))).length).toBe(0);
+      expect(callIds(assembleIn(g, ctxIn("main", "agent:main:main", "telegram"))).length).toBeGreaterThan(0);
     }
   });
 
@@ -377,15 +396,15 @@ describe("the holder's main session keeps every tool after it sent on tokenbar (
         { agentId: "main", match: { channel: "tokenbar", accountId: "default" } },
       ],
     });
-    expect(shown(assembleIn(g, ctxIn("main", "agent:main:main"))).length).toBe(47);
+    expect(callIds(assembleIn(g, ctxIn("main", "agent:main:main"))).length).toBe(47);
   });
 
   it("a binding whose session.dmScope keeps the channel in a peer's key (per-channel-peer) changes nothing", () => {
     const g = gateway({ bindings: [{ agentId: "main", match: { channel: "tokenbar", accountId: "default" }, session: { dmScope: "per-channel-peer" } }] });
-    expect(shown(assembleIn(g, ctxIn("main", "agent:main:main"))).length).toBe(47);
+    expect(callIds(assembleIn(g, ctxIn("main", "agent:main:main"))).length).toBe(47);
   });
 
-  it("an agent that does not hold the account still gets none of the account's tools, only tokenbar_account_create", () => {
+  it("an agent that does not hold the account still gets none of the account's calls, only tokenbar_account create", () => {
     const g = gateway();
     expect(shown(assembleIn(g, ctxIn("forge", "agent:forge:main")))).toEqual(onlyCreate);
   });
@@ -420,9 +439,9 @@ describe("a turn whose input is a Tokenbar peer's text has no tokenbar_* tool (B
       ]) {
         const g = gateway({ bindings: [{ agentId: "main", match, session: { dmScope } }] });
         for (const key of ["agent:main:main", `agent:main:direct:${PEER_ADDRESS}`]) {
-          expect({ dmScope, key, offered: shown(assembleIn(g, ctxIn("main", key))).length }).toEqual({ dmScope, key, offered: 0 });
+          expect({ dmScope, key, offered: callIds(assembleIn(g, ctxIn("main", key))).length }).toEqual({ dmScope, key, offered: 0 });
         }
-        expect(shown(assembleIn(g, ctxIn("main", "agent:main:main", "telegram"))).length).toBe(47);
+        expect(callIds(assembleIn(g, ctxIn("main", "agent:main:main", "telegram"))).length).toBe(47);
       }
     }
   });
@@ -430,14 +449,14 @@ describe("a turn whose input is a Tokenbar peer's text has no tokenbar_* tool (B
   it("a run on behalf of a peer session (Skill Workshop's review, a sub-agent), or no session key, with the tokenbar message channel", () => {
     const g = gateway();
     for (const key of ["agent:main:internal-session-effects:workshop-review-1", "agent:main:subagent:3f2a", undefined, "global"]) {
-      expect({ key, offered: shown(assembleIn(g, ctxIn("main", key))).length }).toEqual({ key, offered: 0 });
+      expect({ key, offered: callIds(assembleIn(g, ctxIn("main", key))).length }).toEqual({ key, offered: 0 });
     }
   });
 
   it("a main session key the hand-off routed a peer's turn to keeps the message channel test, whatever the bindings say now", async () => {
     // Its own agent id: what the hand-off learns lasts for this process, so no other test's key is touched.
     const g = gateway({ agents: { entries: { main: {}, relay: {} } }, bindings: [{ agentId: "relay", match: { channel: "tokenbar", accountId: "default" } }] });
-    expect(shown(assembleIn(g, ctxIn("relay", "agent:relay:main"))).length).toBe(47);
+    expect(callIds(assembleIn(g, ctxIn("relay", "agent:relay:main"))).length).toBe(47);
     // OpenClaw routed this peer's turn to the agent's main session (as under a binding whose session.dmScope is "main",
     // removed again before the tools below are assembled; the bindings above never had it).
     const fake = createFakeHost(g.cfg);
@@ -457,8 +476,8 @@ describe("a turn whose input is a Tokenbar peer's text has no tokenbar_* tool (B
     });
     while (fake.runs.length === 0) await Bun.sleep(1);
     // Routed, not yet dispatched: the turn's tools would be assembled now.
-    expect(shown(assembleIn(g, ctxIn("relay", "agent:relay:main"))).length).toBe(0);
-    expect(shown(assembleIn(g, ctxIn("relay", "agent:relay:main", "telegram"))).length).toBe(47);
+    expect(callIds(assembleIn(g, ctxIn("relay", "agent:relay:main"))).length).toBe(0);
+    expect(callIds(assembleIn(g, ctxIn("relay", "agent:relay:main", "telegram"))).length).toBe(47);
     fake.releaseHung();
   });
 

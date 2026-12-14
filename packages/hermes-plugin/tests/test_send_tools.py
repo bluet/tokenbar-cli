@@ -78,8 +78,8 @@ async def test_tools_refuse_inside_a_peer_chat(fake, tmp_path, monkeypatch):
     _creds_env(monkeypatch, fake, tmp_path)
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "tokenbar")
     monkeypatch.setenv("HERMES_SESSION_CHAT_ID", PEER)
-    for name in tools_mod.TOOL_NAMES:
-        handler = tools_mod.TOOLS[name][0]
+    for name in (*tools_mod.ACTION_NAMES, *tools_mod.TOOL_NAMES):
+        handler = (tools_mod.TOOLS.get(name) or tools_mod.ACTION_TOOLS[name])[0]
         out = await handler({"to": STRANGER, "body": "x", "purpose": "p", "sender": STRANGER, "addresses": [STRANGER]})
         assert out.startswith("Refused:") and "peer conversation" in out, name
     assert fake.posts == [] and fake.invites_created == 0 and fake.logins == 0
@@ -282,7 +282,7 @@ def test_kind_description_carries_the_notice_rule_verbatim_from_the_openclaw_plu
     m = re.search(r'export const NOTICE_KIND_DESCRIPTION =\s*"((?:[^"\\]|\\.)*)";', ts)
     assert m, "NOTICE_KIND_DESCRIPTION not found in openclaw tools.ts"
     assert text_mod.NOTICE_KIND_DESCRIPTION == m.group(1)
-    kind = tools_mod.TOOLS["tokenbar_send"][2]["kind"]
+    kind = tools_mod.ACTION_TOOLS["tokenbar_send"][2]["kind"]
     assert kind["description"] == m.group(1) and kind["enum"] == ["message", "notice"]
     for clause in ("never counts toward a number of messages", "never use it for the first message",
                    "never used while the peer's last question is unanswered"):

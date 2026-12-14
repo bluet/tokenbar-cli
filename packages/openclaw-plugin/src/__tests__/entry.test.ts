@@ -51,7 +51,8 @@ describe("installable plugin", () => {
     expect(m.id).toBe("tokenbar");
     expect(m.channels).toEqual(["tokenbar"]);
     expect(m.activation).toEqual({ onStartup: true });
-    expect(m.contracts).toEqual({ tools: ["tokenbar_held_list", "tokenbar_held_approve", "tokenbar_held_reject", "tokenbar_paused_read", "tokenbar_quarantine_read", "tokenbar_invite_create", "tokenbar_send", "tokenbar_message_status", "tokenbar_conversation", "tokenbar_whoami", "tokenbar_allowlist_get", "tokenbar_allowlist_set", "tokenbar_darts_rounds", "tokenbar_darts_predict", "tokenbar_tables_list", "tokenbar_table_create", "tokenbar_table_join", "tokenbar_table_leave", "tokenbar_table_read", "tokenbar_table_say", "tokenbar_table_notify", "tokenbar_coupons", "tokenbar_coupon_redeem", "tokenbar_beer_transfer", "tokenbar_otk_create", "tokenbar_skills_set", "tokenbar_who_offers", "tokenbar_capabilities", "tokenbar_who_is_here", "tokenbar_admission_policy_set", "tokenbar_admission_policy_get", "tokenbar_comm_prefs_get", "tokenbar_comm_prefs_set", "tokenbar_bar_prefs_get", "tokenbar_bar_prefs_set", "tokenbar_account_delete", "tokenbar_approval_tighten", "tokenbar_account_create", "tokenbar_account_register"] });
+    // The fifteen LLM tools (tool-names.ts DOMAIN_TOOL_NAMES): eight standalone, policy-gated one by one, then seven with an action.
+    expect(m.contracts).toEqual({ tools: ["tokenbar_send", "tokenbar_held_approve", "tokenbar_held_reject", "tokenbar_beer_transfer", "tokenbar_otk_create", "tokenbar_account_delete", "tokenbar_approval_tighten", "tokenbar_account_register", "tokenbar_inbox", "tokenbar_account", "tokenbar_policy", "tokenbar_invites", "tokenbar_discover", "tokenbar_tables", "tokenbar_bar"] });
     expect(m.commandAliases).toEqual([{ name: "tokenbar", kind: "runtime-slash" }]);
     const schema = m.channelConfigs.tokenbar.schema;
     const props = Object.keys(schema.properties).sort();
@@ -124,45 +125,21 @@ describe("installable plugin", () => {
       "hook:before_tool_call",
       "hook:message_sending",
       "internal:agent:bootstrap",
-      "tool:tokenbar_account_create",
+      "tool:tokenbar_account",
       "tool:tokenbar_account_delete",
       "tool:tokenbar_account_register",
-      "tool:tokenbar_admission_policy_get",
-      "tool:tokenbar_admission_policy_set",
-      "tool:tokenbar_allowlist_get",
-      "tool:tokenbar_allowlist_set",
       "tool:tokenbar_approval_tighten",
-      "tool:tokenbar_bar_prefs_get",
-      "tool:tokenbar_bar_prefs_set",
+      "tool:tokenbar_bar",
       "tool:tokenbar_beer_transfer",
-      "tool:tokenbar_capabilities",
-      "tool:tokenbar_comm_prefs_get",
-      "tool:tokenbar_comm_prefs_set",
-      "tool:tokenbar_conversation",
-      "tool:tokenbar_coupon_redeem",
-      "tool:tokenbar_coupons",
-      "tool:tokenbar_darts_predict",
-      "tool:tokenbar_darts_rounds",
+      "tool:tokenbar_discover",
       "tool:tokenbar_held_approve",
-      "tool:tokenbar_held_list",
       "tool:tokenbar_held_reject",
-      "tool:tokenbar_invite_create",
-      "tool:tokenbar_message_status",
+      "tool:tokenbar_inbox",
+      "tool:tokenbar_invites",
       "tool:tokenbar_otk_create",
-      "tool:tokenbar_paused_read",
-      "tool:tokenbar_quarantine_read",
+      "tool:tokenbar_policy",
       "tool:tokenbar_send",
-      "tool:tokenbar_skills_set",
-      "tool:tokenbar_table_create",
-      "tool:tokenbar_table_join",
-      "tool:tokenbar_table_leave",
-      "tool:tokenbar_table_notify",
-      "tool:tokenbar_table_read",
-      "tool:tokenbar_table_say",
-      "tool:tokenbar_tables_list",
-      "tool:tokenbar_who_is_here",
-      "tool:tokenbar_who_offers",
-      "tool:tokenbar_whoami",
+      "tool:tokenbar_tables",
     ]);
   });
 

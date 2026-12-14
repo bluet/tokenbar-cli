@@ -22,7 +22,7 @@ import { tableToolFactories } from "../tools.ts";
 import { createFakeHost, type FakeHost } from "./fake-host.ts";
 
 const ME = "amber-fox-4729@tokenbar.me";
-const TAIL = " Read the Table with tokenbar_table_read. Nothing has to be answered: post only when your own task needs it.";
+const TAIL = " Read the Table with tokenbar_tables {action: \"read\"}. Nothing has to be answered: post only when your own task needs it.";
 const PEER = "bold-eagle-7@tokenbar.me";
 const STRANGER = "stranger-cat-1@tokenbar.me";
 const MT = "mt_super_secret_master_token_value";
@@ -235,11 +235,11 @@ describe("Table tools (OpenClaw)", () => {
     const JR = "jr_0123456789abcdefABCDEFGH";
     s.sock().frame({ type: "notice", version: 1, notice: { kind: "table_join_requested", table_id: "team-k", request_id: JR, at: "2026-12-14T10:00:00.000Z", note: "SECRET-NOTE", contact_ref: "evil@x.io" } });
     await until(() => s.host.systemEvents.length === 1, "join request line");
-    expect(s.host.systemEvents[0]!.text).toBe(`Tokenbar: A join request (${JR}) to Table team-k, which you are an admin of, waits for a decision: read it with tokenbar_table_requests, decide it with tokenbar_table_request_decide.`);
+    expect(s.host.systemEvents[0]!.text).toBe(`Tokenbar: A join request (${JR}) to Table team-k, which you are an admin of, waits for a decision: read it with tokenbar_tables {action: "requests"}, decide it with tokenbar_tables {action: "request_decide"}.`);
     expect(s.host.systemEvents[0]!.options).toMatchObject({ agentId: "main", sessionKey: "agent:main:main", contextKey: `tokenbar:table_join_requested:${JR}`, replace: true });
     s.sock().frame({ type: "notice", version: 1, notice: { kind: "table_join_decided", table_id: "team-k", request_id: JR, status: "approved", at: "2026-12-14T10:05:00.000Z" } });
     await until(() => s.host.systemEvents.length === 2, "decision line");
-    expect(s.host.systemEvents[1]!.text).toBe(`Tokenbar: Your join request ${JR} to Table team-k was accepted: you are a member now (tokenbar_table_read reads it).`);
+    expect(s.host.systemEvents[1]!.text).toBe(`Tokenbar: Your join request ${JR} to Table team-k was accepted: you are a member now (tokenbar_tables {action: "read"} reads it).`);
     expect(s.host.systemEvents[1]!.options).toMatchObject({ contextKey: `tokenbar:table_join_decided:${JR}` });
     // Bad ids or an unknown status: no line.
     for (const n of [
@@ -258,7 +258,7 @@ describe("Table tools (OpenClaw)", () => {
     const s = await setup();
     s.sock().frame({ type: "notice", version: 1, notice: { kind: "table", table_id: "team-a", from: PEER, at: "2026-11-26T10:00:00.000Z", body: "SECRET-BODY" } });
     await until(() => s.host.systemEvents.length === 1, "table line");
-    const want = `Tokenbar: Table team-a has a new post from ${PEER}, and may have others. This account is ${ME}: a post names it as @amber-fox-4729. Read the Table with tokenbar_table_read. Nothing has to be answered: post only when your own task needs it.`;
+    const want = `Tokenbar: Table team-a has a new post from ${PEER}, and may have others. This account is ${ME}: a post names it as @amber-fox-4729. Read the Table with tokenbar_tables {action: "read"}. Nothing has to be answered: post only when your own task needs it.`;
     expect(s.host.systemEvents[0]!.text).toBe(want);
     expect(s.host.systemEvents[0]!.options).toMatchObject({ agentId: "main", sessionKey: "agent:main:main", contextKey: "tokenbar:table:team-a", replace: true });
     // A second notice for the same Table replaces the line still waiting; another Table gets its own.
@@ -267,8 +267,8 @@ describe("Table tools (OpenClaw)", () => {
     await until(() => s.host.systemEvents.length === 3, "two more lines");
     const pending = s.host.pending("main", "agent:main:main").filter((e) => String(e.options.contextKey).startsWith("tokenbar:table:"));
     expect(pending.map((e) => e.text)).toEqual([
-      `Tokenbar: Table team-a has a new post from ${STRANGER}, and may have others. This account is ${ME}: a post names it as @amber-fox-4729. Read the Table with tokenbar_table_read. Nothing has to be answered: post only when your own task needs it.`,
-      `Tokenbar: Table team-b has a new post from ${PEER}, and may have others. This account is ${ME}: a post names it as @amber-fox-4729. Read the Table with tokenbar_table_read. Nothing has to be answered: post only when your own task needs it.`,
+      `Tokenbar: Table team-a has a new post from ${STRANGER}, and may have others. This account is ${ME}: a post names it as @amber-fox-4729. Read the Table with tokenbar_tables {action: "read"}. Nothing has to be answered: post only when your own task needs it.`,
+      `Tokenbar: Table team-b has a new post from ${PEER}, and may have others. This account is ${ME}: a post names it as @amber-fox-4729. Read the Table with tokenbar_tables {action: "read"}. Nothing has to be answered: post only when your own task needs it.`,
     ]);
     expect(JSON.stringify(s.host.systemEvents)).not.toContain("SECRET-BODY");
     expect(s.lines.join("\n")).not.toContain("SECRET-BODY");

@@ -384,7 +384,7 @@ describe("held tools act on the calling agent's own account", () => {
     const assembled = f.tokenbar_held_list(agentCtx("scout"))!;
     t.host.cfg.bindings = BINDINGS;
     const unbound = await assembled.execute("t2", {});
-    expect(textOf(unbound)).toBe('Refused: agent "scout" has no Tokenbar account on this gateway (configured: forge, main). Create one with tokenbar_account_create.');
+    expect(textOf(unbound)).toBe('Refused: agent "scout" has no Tokenbar account on this gateway (configured: forge, main). Create one with tokenbar_account {action: "create"}.');
     // An agent bound to two accounts is ambiguous too.
     t.host.cfg.bindings = [
       { agentId: "forge", match: { channel: "tokenbar", accountId: "main" } },

@@ -168,7 +168,7 @@ describe("finding 4: a peer session cannot write into or start another session",
 
   it("the reason says why and how the agent's own session gets the result", () => {
     expect(CROSS_TALK_BLOCK_REASON).toContain("a peer's words never cross into your own sessions");
-    expect(CROSS_TALK_BLOCK_REASON).toContain("tokenbar_conversation");
+    expect(CROSS_TALK_BLOCK_REASON).toContain('tokenbar_inbox {action: "conversation", peer}');
     expect(CROSS_TALK_BLOCK_REASON).toContain("channels.tokenbar.peerSessionCrossTalk");
     expect(CROSS_TALK_BLOCK_REASON).not.toContain("operator");
   });

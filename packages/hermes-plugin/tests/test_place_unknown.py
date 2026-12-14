@@ -147,7 +147,7 @@ def test_a_reader_that_raises_after_the_mark_reads_as_unknown_and_logs_one_warni
 async def test_the_gate_refuses_every_tokenbar_tool_and_a_tool_call_answers_with_the_refusal(monkeypatch):
     monkeypatch.setattr(tools_mod, "_platform_registered", True)
     _break_reader(monkeypatch)
-    for name in tools_mod.TOOL_NAMES:
+    for name in (*tools_mod.ACTION_NAMES, *tools_mod.TOOL_NAMES):
         with pytest.raises(tools_mod.Refused) as e:
             tools_mod._gate(name, {"to": PEER, "peer": PEER, "sender": PEER})
         assert str(e.value) == UNKNOWN.format(t=name) == text_mod.place_unknown_refused(name)

@@ -67,7 +67,7 @@ def _py_side() -> dict:
     return {
         "file": rc.APPROVAL_STATE_FILE, "ttl": rc.HOLD_TTL_MS, "name": rc.APPROVAL_TIGHTEN_TOOL_NAME,
         "description": rc.APPROVAL_TIGHTEN_DESCRIPTION,
-        "schema": tools_mod.TOOLS["tokenbar_approval_tighten"][2],
+        "schema": tools_mod.ACTION_TOOLS["tokenbar_approval_tighten"][2],
         "states": states,
         "formats": [rc.format_approval_state("agent", None), rc.format_approval_state("human", "2026-11-11T08:00:00.000Z")],
         "stricter": [rc.stricter_approval(a, b) for a in ("agent", "human") for b in ("agent", "human")],
@@ -147,7 +147,7 @@ async def test_tighten_is_refused_in_a_peer_chat_and_the_notices_chat(fake, acco
 
 
 def test_the_tool_is_registered_with_the_shared_schema():
-    handler, description, properties, required = tools_mod.TOOLS["tokenbar_approval_tighten"]
+    handler, description, properties, required = tools_mod.ACTION_TOOLS["tokenbar_approval_tighten"]
     assert description == rc.APPROVAL_TIGHTEN_DESCRIPTION and required == []
     assert set(properties) == {"reason"} and "tokenbar_approval_tighten" in tools_mod.TOOL_NAMES
     assert "tokenbar_approval_tighten" not in tools_mod.NOTICES_CHAT_TOOLS

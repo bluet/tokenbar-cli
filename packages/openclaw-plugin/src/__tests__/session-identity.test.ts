@@ -43,7 +43,7 @@ import {
   startSessionRuntime,
   stopAllSessionRuntimes,
 } from "../session-identity.ts";
-import { ACCOUNT_REGISTER_TOOL_NAME, COMMAND_CHANNEL_REFUSAL, accountRegisterToolFactory, hitlCommands, inviteToolFactories, pausedReadToolFactory, selfToolFactories, type ToolDeps } from "../tools.ts";
+import { ACCOUNT_REGISTER_TOOL_NAME, COMMAND_CHANNEL_REFUSAL, accountRegisterToolFactory, hitlCommands, inviteToolFactories, pausedReadToolFactory, selfToolFactories, toolFactories, type ToolDeps } from "../tools.ts";
 import { createFakeHost, type FakeHost } from "./fake-host.ts";
 import { HostRecord } from "./host-record.ts";
 
@@ -349,6 +349,15 @@ describe("two sessions, two isolated identities", () => {
     expect(addressOf(await g.whoami(KEY_B))).toBe(recB.address);
     expect(addressOf(await g.whoami(KEY_C))).toBe(DEFAULT_ADDR);
     expect(await g.whoami(KEY_A)).toContain("identity: this session's own Tokenbar identity");
+    // The registered fifteen-tool surface (tokenbar_account whoami, the default action) answers per session alike.
+    const domain = toolFactories(g.deps);
+    const viaDomain = async (k: string) => textOf(await domain.tokenbar_account(toolCtx(k))!.execute("t", {}));
+    expect(addressOf(await viaDomain(KEY_A))).toBe(recA.address);
+    expect(addressOf(await viaDomain(KEY_B))).toBe(recB.address);
+    expect(addressOf(await viaDomain(KEY_C))).toBe(DEFAULT_ADDR);
+    // A bound session has no create action (it has an identity), and registration stays its own standalone tool.
+    expect(domain.tokenbar_account(toolCtx(KEY_A))!.parameters).toMatchObject({ properties: { action: { enum: ["whoami", "skills_set"] } } });
+    expect(domain.tokenbar_account_register(toolCtx(KEY_A))?.name).toBe(ACCOUNT_REGISTER_TOOL_NAME);
     const statusA = await g.run("tokenbar_account", "", KEY_A);
     expect(statusA).toStartWith(`Tokenbar ${recA.address}`);
     expect(statusA).toContain("identity: this session's own (session-bound since");

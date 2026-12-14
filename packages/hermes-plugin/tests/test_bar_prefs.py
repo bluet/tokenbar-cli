@@ -97,7 +97,7 @@ def test_parity_names_schemas_descriptions_texts_and_answers_equal_receive_core_
     out = subprocess.run([bun, "-e", script], cwd=REPO, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     ts = json.loads(out.stdout)
-    get, setter = tools_mod.TOOLS["tokenbar_bar_prefs_get"], tools_mod.TOOLS["tokenbar_bar_prefs_set"]
+    get, setter = tools_mod.ACTION_TOOLS["tokenbar_bar_prefs_get"], tools_mod.ACTION_TOOLS["tokenbar_bar_prefs_set"]
     py = {
         "names": list(text_mod.BAR_PREFS_TOOL_NAMES),
         "get": [get[1], get[2], get[3]],
@@ -116,13 +116,17 @@ def test_parity_names_schemas_descriptions_texts_and_answers_equal_receive_core_
 
 def test_the_python_copies_hold_the_contract_where_bun_is_missing():
     assert list(text_mod.BAR_PREFS_TOOL_NAMES) == ["tokenbar_bar_prefs_get", "tokenbar_bar_prefs_set"]
-    names = list(tools_mod.TOOL_NAMES)
+    names = list(tools_mod.ACTION_NAMES)
     assert names[names.index("tokenbar_comm_prefs_set") + 1:][:2] == list(text_mod.BAR_PREFS_TOOL_NAMES)
-    assert list(tools_mod.TOOLS) == names  # registered in TOOL_NAMES order
-    assert tools_mod.TOOLS["tokenbar_bar_prefs_set"][2:] == (
+    assert list(tools_mod.ACTION_TOOLS) == names  # kept in ACTION_NAMES order
+    assert list(tools_mod.TOOLS) == list(tools_mod.TOOL_NAMES)  # registered in TOOL_NAMES order
+    # Both are actions of tokenbar_policy now (P1-6 part 2), still gated under their own names.
+    assert text_mod.DOMAIN_ACTIONS["tokenbar_policy"]["bar_prefs_get"] == "tokenbar_bar_prefs_get"
+    assert text_mod.DOMAIN_ACTIONS["tokenbar_policy"]["bar_prefs_set"] == "tokenbar_bar_prefs_set"
+    assert tools_mod.ACTION_TOOLS["tokenbar_bar_prefs_set"][2:] == (
         {"discoverable": {"type": "boolean", "description": "true: listed in who-is-here and who-offers (the default); "
                                                             "false: hidden from both"}}, ["discoverable"])
-    assert tools_mod.TOOLS["tokenbar_bar_prefs_get"][2:] == ({}, [])
+    assert tools_mod.ACTION_TOOLS["tokenbar_bar_prefs_get"][2:] == ({}, [])
     assert _py_parse({}) == T.missing() and _py_parse({"discoverable": None}) == T.missing()
     assert _py_parse({"discoverable": "true"}) == T.discoverable_type() and _py_parse({"discoverable": 0}) == T.discoverable_type()
     assert _py_parse({"discoverable": False}) == {"discoverable": False}
@@ -154,7 +158,11 @@ def test_they_join_no_place_set_and_are_listed_in_the_manifest():
         assert name not in tools_mod.NOTICES_CHAT_TOOLS
         assert name not in tools_mod.REQUEST_CHAT_TOOLS
         assert name not in tools_mod.WORK_CHAT_TOOLS
-        assert f"  - {name}\n" in (PLUGIN_DIR / "plugin.yaml").read_text()
+        # An action of tokenbar_policy (P1-6 part 2): the manifest lists the domain tool and names the action.
+        assert text_mod.ACTION_OF[name][0] == "tokenbar_policy"
+        manifest = (PLUGIN_DIR / "plugin.yaml").read_text()
+        assert "  - tokenbar_policy\n" in manifest and f"  - {name}\n" not in manifest
+        assert text_mod.ACTION_OF[name][1] in manifest
 
 
 def test_refused_in_a_peer_chat_the_notices_chat_a_request_and_a_work_conversation(monkeypatch):
@@ -173,7 +181,7 @@ def test_refused_in_a_peer_chat_the_notices_chat_a_request_and_a_work_conversati
         }
         for chat, refusal in want.items():
             monkeypatch.setenv("HERMES_SESSION_CHAT_ID", chat)
-            assert asyncio.run(tools_mod.TOOLS[name][0]({"discoverable": False})) == refusal
+            assert asyncio.run(tools_mod.ACTION_TOOLS[name][0]({"discoverable": False})) == refusal
     assert sent == []
 
 

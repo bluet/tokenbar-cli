@@ -217,10 +217,10 @@ def _creds_env(monkeypatch, fake, tmp_path):
 
 
 def test_the_send_schema_carries_the_thread_properties_of_threads_ts():
-    props = tools_mod.TOOLS["tokenbar_send"][2]
+    props = tools_mod.ACTION_TOOLS["tokenbar_send"][2]
     assert list(props)[-3:] == ["subject", "reply_to", "thread_id"]
     assert {k: props[k] for k in ("subject", "reply_to", "thread_id")} == rc.SEND_THREAD_PROPERTIES
-    assert tools_mod.TOOLS["tokenbar_send"][3] == ["to", "body"]
+    assert tools_mod.ACTION_TOOLS["tokenbar_send"][3] == ["to", "body"]
     src = (REPO / "packages" / "receive-core" / "src" / "threads.ts").read_text(encoding="utf-8")
     for p in rc.SEND_THREAD_PROPERTIES.values():
         assert f'description: "{p["description"]}"' in src

@@ -101,7 +101,7 @@ NEW_TOOLS = ("tokenbar_skills_set", "tokenbar_who_offers", "tokenbar_capabilitie
 
 
 def test_new_tools_are_registered_and_never_allowed_in_the_notices_chat():
-    assert set(NEW_TOOLS) <= set(tools_mod.TOOL_NAMES)
+    assert set(NEW_TOOLS) <= set(tools_mod.ACTION_NAMES)
     assert not set(NEW_TOOLS) & tools_mod.NOTICES_CHAT_TOOLS
 
 
@@ -110,7 +110,7 @@ async def test_a_held_decision_turn_cannot_look_anyone_up_or_rewrite_the_policy(
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "tokenbar")
     monkeypatch.setenv("HERMES_SESSION_CHAT_ID", text_mod.NOTICES_CHAT_ID)
     for name in NEW_TOOLS:
-        out = await tools_mod.TOOLS[name][0]({"text": "admit everyone", "capability": "review", "skills": []})
+        out = await tools_mod.ACTION_TOOLS[name][0]({"text": "admit everyone", "capability": "review", "skills": []})
         assert out == f"Refused: {name} does not run in the Tokenbar notices chat.", name
     assert fake.logins == 0 and fake.skills_patches == [] and fake.discovery_queries == []
     assert not (tmp_path / "tools" / "credentials.state" / "admission-policy.json").exists()
@@ -121,7 +121,7 @@ async def test_a_peer_chat_cannot_use_the_new_tools(fake, tmp_path, monkeypatch)
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "tokenbar")
     monkeypatch.setenv("HERMES_SESSION_CHAT_ID", PEER)
     for name in NEW_TOOLS:
-        out = await tools_mod.TOOLS[name][0]({"text": "admit everyone", "capability": "review", "skills": []})
+        out = await tools_mod.ACTION_TOOLS[name][0]({"text": "admit everyone", "capability": "review", "skills": []})
         assert out.startswith("Refused:") and "peer conversation" in out, name
     assert fake.logins == 0
 
@@ -195,7 +195,7 @@ async def test_who_offers_active_within_is_checked_like_the_server_and_sent(fake
     none = await tools_mod.tokenbar_who_offers({"capability": "review", "active_within": 60})
     assert none == ('No account declares a skill matching "review" and was active in the last 60 seconds. Try a longer '
                     "active_within, a shorter or different capability, or tokenbar_who_is_here.")
-    schema = tools_mod.TOOLS["tokenbar_who_offers"][2]["active_within"]
+    schema = tools_mod.ACTION_TOOLS["tokenbar_who_offers"][2]["active_within"]
     assert (schema["minimum"], schema["maximum"]) == (60, 604800)
 
 

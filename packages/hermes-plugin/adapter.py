@@ -119,6 +119,7 @@ from .settings import (APPROVAL_UNRECOGNIZED_EVENT, PLATFORM, WORK_OFFER_MAX_CHA
                        env_enabled, env_home_channel)
 from . import tools as _tb_tools
 from .tools import mark_platform_registered
+from .text import domain_text  # every turn names the consolidated tools (text.DOMAIN_ACTIONS)
 from .text import (FIRST_CONTACT_LINE, NOTICES_CHAT_ID, PLATFORM_HINT, held_notice_text, held_overflow_text,
                    inbound_text, request_chat_address, request_chat_id, request_chat_line, work_chat_address, work_chat_id,
                    work_chat_line, work_line_text)
@@ -542,7 +543,7 @@ class SessionReceiver:
         source = a.build_source(chat_id=chat, chat_name=f"Tokenbar notices ({self.address})", chat_type="dm",
                                 user_id=self.address, user_name="Tokenbar", message_id=message_id)
         await a.handle_message(MessageEvent(
-            text=text, message_type=MessageType.TEXT, source=source, message_id=message_id, user_id=self.address,
+            text=domain_text(text), message_type=MessageType.TEXT, source=source, message_id=message_id, user_id=self.address,
             user_name="Tokenbar", allow_gateway_control=False, reply_expected=False,
             raw_message={"tokenbar_kind": "system", "tokenbar_account": self.account_id}))
 
@@ -609,7 +610,7 @@ class SessionReceiver:
         source = a.build_source(chat_id=chat, chat_name=f"{sender} (to {self.address})", chat_type="dm", user_id=sender,
                                 user_name=sender, message_id=last["id"])
         event = MessageEvent(
-            text=text, message_type=MessageType.TEXT, source=source, message_id=last["id"],
+            text=domain_text(text), message_type=MessageType.TEXT, source=source, message_id=last["id"],
             user_id=sender, user_name=sender, timestamp=_parse_ts(last.get("posted_at")),
             raw_message={"tokenbar_ids": ids, "tokenbar_kind": "notice" if notice_only else "message",
                          "tokenbar_account": self.account_id},
@@ -1235,7 +1236,7 @@ class TokenbarAdapter(BasePlatformAdapter):
         # No ``metadata=``: native admission refuses any on this platform (session_envelope._native_metadata).
         # ``raw_message`` is adapter-side only (not in the admitted envelope); message_id (the last id) is.
         event = MessageEvent(
-            text=text, message_type=MessageType.TEXT, source=source, message_id=last["id"],
+            text=domain_text(text), message_type=MessageType.TEXT, source=source, message_id=last["id"],
             user_id=sender, user_name=sender, timestamp=_parse_ts(last.get("posted_at")),
             raw_message={"tokenbar_ids": ids, "tokenbar_kind": "notice" if notice_only else "message"},
             allow_gateway_control=False,  # peer text never resolves gateway commands
@@ -1318,7 +1319,7 @@ class TokenbarAdapter(BasePlatformAdapter):
             source = self.build_source(chat_id=work_chat_id(peer), chat_name=f"Tokenbar work for {peer}", chat_type="dm",
                                        user_id=self.address, user_name="Tokenbar", message_id=message_id)
             event = MessageEvent(
-                text=text, message_type=MessageType.TEXT, source=source, message_id=message_id, user_id=self.address,
+                text=domain_text(text), message_type=MessageType.TEXT, source=source, message_id=message_id, user_id=self.address,
                 user_name="Tokenbar", allow_gateway_control=False, reply_expected=False,
                 raw_message={"tokenbar_kind": "work", "tokenbar_peer": peer})
             self._work_open = message_id
@@ -1366,7 +1367,7 @@ class TokenbarAdapter(BasePlatformAdapter):
             source = self.build_source(chat_id=chat, chat_name=f"Tokenbar requests to {peer}", chat_type="dm",
                                        user_id=self.address, user_name="Tokenbar", message_id=message_id)
             event = MessageEvent(
-                text=text, message_type=MessageType.TEXT, source=source, message_id=message_id, user_id=self.address,
+                text=domain_text(text), message_type=MessageType.TEXT, source=source, message_id=message_id, user_id=self.address,
                 user_name="Tokenbar", allow_gateway_control=False, reply_expected=False,
                 raw_message={"tokenbar_kind": "request", "tokenbar_peer": peer})
             logger.info("[%s] request_line peer=%s posted_at=%s requests=%s", self.name, peer, posted_at, ids)
@@ -1463,7 +1464,7 @@ class TokenbarAdapter(BasePlatformAdapter):
         source = self.build_source(chat_id=NOTICES_CHAT_ID, chat_name="Tokenbar notices", chat_type="dm",
                                    user_id=self.address, user_name="Tokenbar", message_id=message_id)
         await self.handle_message(MessageEvent(
-            text=text, message_type=MessageType.TEXT, source=source, message_id=message_id, user_id=self.address,
+            text=domain_text(text), message_type=MessageType.TEXT, source=source, message_id=message_id, user_id=self.address,
             user_name="Tokenbar", allow_gateway_control=False, reply_expected=False,
             raw_message={"tokenbar_kind": "system"}))
 

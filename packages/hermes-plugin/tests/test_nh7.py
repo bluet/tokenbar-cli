@@ -123,7 +123,7 @@ def test_human_preset_rule_changes_match_both_typescript_plugins():
 
 
 def test_allowlist_set_schema_offers_admit_if():
-    _, description, props, required = tools_mod.TOOLS["tokenbar_allowlist_set"]
+    _, description, props, required = tools_mod.ACTION_TOOLS["tokenbar_allowlist_set"]
     assert props["admit_if"] == text_mod.ADMIT_IF_SCHEMA and required == ["addresses"]
     assert text_mod.ALLOWLIST_ON_MISS_NOTE in description
 
@@ -132,9 +132,9 @@ def test_allowlist_set_schema_offers_admit_if():
 
 async def test_whoami_rule_line_and_description_say_what_deny_costs(fake, tmp_path, monkeypatch):
     _creds_env(monkeypatch, fake, tmp_path)
-    _, description, _, _ = tools_mod.TOOLS["tokenbar_allowlist_set"]
+    _, description, _, _ = tools_mod.ACTION_TOOLS["tokenbar_allowlist_set"]
     assert text_mod.DENY_ADMIT_IF_NOTE in description
-    assert tools_mod.TOOLS["tokenbar_whoami"][1] == text_mod.WHOAMI_DESCRIPTION
+    assert tools_mod.ACTION_TOOLS["tokenbar_whoami"][1] == text_mod.WHOAMI_DESCRIPTION
     fake.rules = [{"type": "allowlist", "addresses": [PEER], "on_miss": "deny"}]
     out = await tools_mod.tokenbar_whoami({})
     assert f"\nrules: allowlist of 1 address(es), on_miss deny. {text_mod.DENY_ADMIT_IF_NOTE}\n" in out

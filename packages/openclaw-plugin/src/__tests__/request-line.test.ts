@@ -25,7 +25,11 @@ import { AccountRuntime, LINE_STAYS_IN_SESSION } from "../account.ts";
 import { resolveTokenbarAccount } from "../config.ts";
 import { ORDER_REFUSED, orderKeptText } from "../text.ts";
 import { inviteToolFactories } from "../tools.ts";
+import { domainToolText } from "../tool-names.ts";
 import { createFakeHost, type FakeHost, type FakeHostOptions } from "./fake-host.ts";
+
+/** The request line as the main session gets it: the shared text, every tool it names one of the fifteen (tool-names.ts). */
+const lineText = (...a: Parameters<typeof requestLineText>) => domainToolText(requestLineText(...a));
 
 const ME = "amber-fox-4729@tokenbar.me";
 const PEER = "bold-eagle-7@tokenbar.me";
@@ -164,7 +168,7 @@ describe("open requests and the request line (OpenClaw)", () => {
     await Bun.sleep(20); // the turn was accepted and settled: still nothing but the record on disk
     expect(s.files()).toEqual([`${mid("a")}.json`]);
     const ev = s.requestEvents()[0]!;
-    expect(ev.text).toBe(requestLineText(PEER, posted, [record]));
+    expect(ev.text).toBe(lineText(PEER, posted, [record]));
     expect(ev.text).not.toContain("PEER-ONLY-7731");
     expect(ev.text).not.toContain(mid("z"));
     expect(ev.text).not.toContain(OTHER);
@@ -202,7 +206,7 @@ describe("open requests and the request line (OpenClaw)", () => {
     const p2 = later(61);
     s.message("done again", p2);
     await until(() => s.requestEvents().length === 2, "a line at the next message");
-    expect(s.requestEvents()[1]!.text).toBe(requestLineText(PEER, p2, s.rt.openRequests()));
+    expect(s.requestEvents()[1]!.text).toBe(lineText(PEER, p2, s.rt.openRequests()));
     await Bun.sleep(20);
     expect(s.files()).toEqual([`${mid("a")}.json`]);
   });
@@ -247,7 +251,7 @@ describe("open requests and the request line (OpenClaw)", () => {
     const open = s.rt.openRequests();
     expect(open.map((r) => r.message_id)).toEqual([mid("b")]);
     // Built now, for the latest posted_at, from what is owed now: b only, a is not shown as open.
-    expect(s.requestEvents()[1]!.text).toBe(requestLineText(PEER, p2, open));
+    expect(s.requestEvents()[1]!.text).toBe(lineText(PEER, p2, open));
     expect(s.requestEvents()[1]!.text).toContain(" You have 1 open request(s) to ");
     expect(s.requestEvents()[1]!.text).not.toContain(mid("a"));
     s.host.settleTurns();
@@ -312,7 +316,7 @@ describe("open requests and the request line (OpenClaw)", () => {
     s.message("3 bytes.", posted);
     await until(() => s.requestEvents().length === 1, "a line for the order");
     // The line lists the order only, never the record that is no order.
-    expect(s.requestEvents()[0]!.text).toBe(requestLineText(PEER, posted, [s.rt.openRequests()[1]!]));
+    expect(s.requestEvents()[0]!.text).toBe(lineText(PEER, posted, [s.rt.openRequests()[1]!]));
     expect(s.requestEvents()[0]!.text).not.toContain(mid("a"));
     const kept = s.lines.filter((l) => l.includes("request_kept"));
     expect(kept).toHaveLength(2);

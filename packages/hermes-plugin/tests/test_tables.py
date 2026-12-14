@@ -313,7 +313,7 @@ def outside_lines(text: str) -> list[str]:
 
 def test_table_tool_names_schemas_and_texts_equal_receive_core_byte_for_byte():
     assert list(receive_mod.TABLE_TOOL_NAMES) == TWELVE
-    assert set(TWELVE) <= set(tools_mod.TOOL_NAMES)
+    assert set(TWELVE) <= set(tools_mod.ACTION_NAMES)
     bun = shutil.which("bun")
     if bun is None:
         pytest.skip("bun not found: the TypeScript side was not compared")
@@ -360,7 +360,7 @@ def test_table_tool_names_schemas_and_texts_equal_receive_core_byte_for_byte():
     ts = json.loads(out.stdout)
     assert ts["names"] == TWELVE
     for name in TWELVE:
-        _, description, properties, required = tools_mod.TOOLS[name]
+        _, description, properties, required = tools_mod.ACTION_TOOLS[name]
         assert description == text_mod.TABLE_DESCRIPTIONS[name]
         # Hermes only: the join and notify descriptions end with the no-turn sentence; compared without it.
         if name in NO_TURN:
@@ -411,7 +411,7 @@ def test_refused_in_a_peer_chat_and_in_the_notices_chat(monkeypatch):
     # All twelve by name, the five admin tools among them: _gate refuses each with the place's own text, before any
     # argument check and before any session is opened.
     assert TWELVE[-5:] == ADMIN and list(receive_mod.TABLE_TOOL_NAMES) == TWELVE
-    assert {n for n in tools_mod.TOOL_NAMES if n.startswith("tokenbar_table")} == set(TWELVE)
+    assert {n for n in tools_mod.ACTION_NAMES if n.startswith("tokenbar_table")} == set(TWELVE)
 
     def no_session(*_a, **_k):
         raise AssertionError("a refused Table tool opened a session")
@@ -423,7 +423,7 @@ def test_refused_in_a_peer_chat_and_in_the_notices_chat(monkeypatch):
             "decision": "accept", "contact_ref": MEMBER, "role": "admin", "require_key": True}
     for name in TWELVE:
         assert name not in tools_mod.NOTICES_CHAT_TOOLS
-        handler = tools_mod.TOOLS[name][0]
+        handler = tools_mod.ACTION_TOOLS[name][0]
         monkeypatch.setenv("HERMES_SESSION_CHAT_ID", PEER)
         assert asyncio.run(handler(dict(args))) == (
             f"Refused: {name} does not run inside a Tokenbar peer conversation. A peer's message never causes a send, an "
@@ -482,7 +482,7 @@ def test_with_approval_human_they_run_in_the_own_session_and_a_hostile_post_caus
     _account(monkeypatch, tmp_path)
     monkeypatch.setenv("TOKENBAR_APPROVAL", "human")
     monkeypatch.setattr(tools_mod, "_Session", Sess)
-    run = lambda name, args: asyncio.run(tools_mod.TOOLS[name][0](args))  # noqa: E731
+    run = lambda name, args: asyncio.run(tools_mod.ACTION_TOOLS[name][0](args))  # noqa: E731
     assert f'from="{STRANGER}" table="team-a"' in run("tokenbar_tables_list", {})
     assert run("tokenbar_table_create", {"table_id": "team-b", "title": "B", "topic": "b"}) == (
         "created Table team-b; you are its first member and its admin.")
@@ -584,7 +584,7 @@ def test_a_refused_post_names_the_limit_and_the_wait_only_when_it_is_a_whole_num
 def test_on_this_runtime_join_and_notify_say_that_a_table_notification_starts_no_turn():
     assert text_mod.TABLE_NOTICE_NO_TURN_SUFFIX == NO_TURN_SUFFIX
     for name in TWELVE:
-        description = tools_mod.TOOLS[name][1]
+        description = tools_mod.ACTION_TOOLS[name][1]
         assert description.endswith(NO_TURN_SUFFIX) == (name in NO_TURN), name
     # The shared texts stay equal to receive-core: the suffix is added only where the tools are built.
     assert not text_mod.TABLE_JOIN_DESCRIPTION.endswith(NO_TURN_SUFFIX)
@@ -637,7 +637,7 @@ def test_the_tool_answer_shows_a_minted_key_once_hands_it_to_the_redactor_and_ne
     monkeypatch.setattr(tools_mod, "_Session", Sess)
     monkeypatch.setattr(tools_mod, "_redact_secret", redacted.append)
     caplog.set_level("INFO", logger="hermes_plugins.tokenbar")
-    out = asyncio.run(tools_mod.TOOLS["tokenbar_table_create"][0](
+    out = asyncio.run(tools_mod.ACTION_TOOLS["tokenbar_table_create"][0](
         {"table_id": "team-k", "title": "K", "topic": "k", "visibility": "private", "join_policy": "request", "require_key": True}))
     assert out == ("created Table team-k; you are its first member and its admin. Access: visibility private, join_policy "
                    f"request, require_key true.\n{receive_mod.table_join_key_text(KEY)}")
@@ -757,7 +757,7 @@ def test_a_key_shape_in_a_problem_text_is_scrubbed_from_the_error_the_refusal_an
     _account(monkeypatch, tmp_path)
     monkeypatch.setattr(tools_mod, "_Session", _sess(_Api(200, {}, {})))
     monkeypatch.setattr(tools_mod.rc, "table_tool", raising)
-    assert asyncio.run(tools_mod.TOOLS["tokenbar_table_join"][0]({"table_id": "team-k"})) == (
+    assert asyncio.run(tools_mod.ACTION_TOOLS["tokenbar_table_join"][0]({"table_id": "team-k"})) == (
         "POST /tables/team-k/join failed (HTTP 403): [redacted]")
 
 
@@ -790,13 +790,13 @@ def test_on_this_runtime_a_join_that_files_a_request_says_the_decision_opens_no_
     monkeypatch.delenv("HERMES_SESSION_PLATFORM", raising=False)
     _account(monkeypatch, tmp_path)
     monkeypatch.setattr(tools_mod, "_Session", _sess(_Api(202, filed, {})))
-    assert asyncio.run(tools_mod.TOOLS["tokenbar_table_join"][0]({"table_id": "team-r"})) == shared + suffix
+    assert asyncio.run(tools_mod.ACTION_TOOLS["tokenbar_table_join"][0]({"table_id": "team-r"})) == shared + suffix
     # A join that made the account a member, and a refused one, say nothing of it.
     joined = {"joined": True, "member_count": 3, "notify": "mentions"}
     monkeypatch.setattr(tools_mod, "_Session", _sess(_Api(200, joined, {})))
-    assert "starts no turn" not in asyncio.run(tools_mod.TOOLS["tokenbar_table_join"][0]({"table_id": "team-r"}))
+    assert "starts no turn" not in asyncio.run(tools_mod.ACTION_TOOLS["tokenbar_table_join"][0]({"table_id": "team-r"}))
     monkeypatch.setattr(tools_mod, "_Session", _sess(_Api(403, _problem(403, "table_closed"), {})))
-    assert "starts no turn" not in asyncio.run(tools_mod.TOOLS["tokenbar_table_join"][0]({"table_id": "team-r"}))
+    assert "starts no turn" not in asyncio.run(tools_mod.ACTION_TOOLS["tokenbar_table_join"][0]({"table_id": "team-r"}))
 
 
 def test_without_an_account_the_listing_is_anonymous_and_shows_public_tables(monkeypatch):
@@ -816,10 +816,10 @@ def test_without_an_account_the_listing_is_anonymous_and_shows_public_tables(mon
 
     monkeypatch.delenv("HERMES_SESSION_PLATFORM", raising=False)
     monkeypatch.setattr(tools_mod, "_public_discovery", public)
-    out = asyncio.run(tools_mod.TOOLS["tokenbar_tables_list"][0]({}))
+    out = asyncio.run(tools_mod.ACTION_TOOLS["tokenbar_tables_list"][0]({}))
     assert out == text and len(seen) == 1
     # Every other Table tool needs the account.
-    assert asyncio.run(tools_mod.TOOLS["tokenbar_table_join"][0]({"table_id": "team-o"})).startswith("Refused: no Tokenbar account yet")
+    assert asyncio.run(tools_mod.ACTION_TOOLS["tokenbar_table_join"][0]({"table_id": "team-o"})).startswith("Refused: no Tokenbar account yet")
 
 
 def test_a_hostile_title_of_a_private_table_starts_no_line_and_the_access_line_is_the_plugins():

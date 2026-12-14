@@ -188,7 +188,7 @@ describe("tokenbar_who_offers before the account started", () => {
     const out = textOf(await tool.execute("w", { capability: "review", active_within: 600 }));
     expect(calls).toEqual([{ url: "https://tb.example.test/bartender/who-offers/review", auth: false }]);
     expect(out).toStartWith('2 account(s) declare a skill matching "review". This session has no Tokenbar account yet, so Tokenbar shows only this count: no addresses, unranked, and active_within is ignored.');
-    expect(out).toEndWith("Wait for this account to start (the gateway registers it), then call tokenbar_who_offers again for the list.");
+    expect(out).toEndWith("Wait for this account to start (the gateway registers it), then call tokenbar_discover {action: \"who_offers\"} again for the list.");
     const capabilities = tools.tokenbar_capabilities(MAIN_CTX)!;
     expect(textOf(await capabilities.execute("c", { limit: 0 }))).toBe("Refused: limit must be an integer from 1 to 100.");
     const index = await capabilities.execute("c", { limit: 3 });

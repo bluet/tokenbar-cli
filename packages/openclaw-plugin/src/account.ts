@@ -235,6 +235,7 @@ import { handOff, type Deliver } from "./handoff.ts";
 import { NOTICE_TURN_SPACING_MS, NOTIFICATION_WAKE, wakeGap } from "./heartbeat.ts";
 import { describeOutcomes, isHostOperationalText, sendDirect, splitNoticeMarker, UNKNOWN_THREAD_REASON, type SendOutcome } from "./outbound.ts";
 import { InvitePurposes, OwnLastMessages, type InvitePurpose, type OwnLastMessage } from "./own-context.ts";
+import { domainToolText } from "./tool-names.ts";
 import type { OpenClawConfig, ReplyPayload, SessionEventDeliveryContext, SessionEventReceipt, SessionEventTarget, TokenbarHost } from "./sdk.ts";
 import {
   type HeldDecisionContext,
@@ -1879,7 +1880,9 @@ export class AccountRuntime {
    * main-session turn, and the account logs `system_event_cannot_wake` once. `reason` names the line in this
    * plugin's own log. Never throws for a refused admission, and never waits for a turn.
    */
-  async #systemLine(text: string, contextKey: string, reason: string, at: LineTarget = this.#lineTarget(), request?: RequestLine): Promise<void> {
+  async #systemLine(raw: string, contextKey: string, reason: string, at: LineTarget = this.#lineTarget(), request?: RequestLine): Promise<void> {
+    // The line names the tools the agent has (the fifteen of tool-names.ts), also where a shared text names a granular one.
+    const text = domainToolText(raw);
     const system = this.#o.host.system;
     if (at.agentId === "") {
       this.log("session_line_logged", { reason }); // a session identity whose session key names no agent: no turn to open
@@ -2130,7 +2133,7 @@ export class AccountRuntime {
    */
   async whoOffers(input: WhoOffersInput): Promise<DiscoveryAnswer> {
     if (this.#api !== null) return whoOffers(this.#api, input);
-    return whoOffersAnonymous(this.#publicDiscoveryApi(), input, "Wait for this account to start (the gateway registers it), then call tokenbar_who_offers again for the list.");
+    return whoOffersAnonymous(this.#publicDiscoveryApi(), input, "Wait for this account to start (the gateway registers it), then call tokenbar_discover {action: \"who_offers\"} again for the list.");
   }
 
   async capabilities(input: CapabilitiesInput): Promise<DiscoveryAnswer> {

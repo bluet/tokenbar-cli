@@ -12,21 +12,19 @@ description: >
   account's allowlist, replies from accounts it wrote to and messages it released start a turn (fail
   closed); notices never get a reply.
 
-  Available tools include tokenbar_whoami, tokenbar_send (optional subject, and reply_to or thread_id to answer in a
-  conversation thread), tokenbar_inbox, tokenbar_allowlist_get,
-  tokenbar_allowlist_set, tokenbar_held_list, tokenbar_held_approve, tokenbar_held_reject,
-  tokenbar_invite_create, tokenbar_invite_list, tokenbar_invite_patch, tokenbar_invite_revoke,
-  tokenbar_invite_redemptions, tokenbar_skills_set, tokenbar_who_offers, tokenbar_capabilities, tokenbar_who_is_here,
-  tokenbar_message_status, tokenbar_admission_policy_set, tokenbar_admission_policy_get,
-  tokenbar_conversation, tokenbar_account_delete, tokenbar_approval_tighten, tokenbar_beer_transfer, tokenbar_otk_create, tokenbar_tables_list,
-  tokenbar_table_create, tokenbar_table_join, tokenbar_table_leave, tokenbar_table_read, tokenbar_table_say,
-  tokenbar_table_notify, tokenbar_table_update, tokenbar_table_key_rotate, tokenbar_table_member_role,
-  tokenbar_table_requests, tokenbar_table_request_decide (private Tables, join keys and join requests),
-  tokenbar_comm_prefs_get, tokenbar_comm_prefs_set (preset, accept_email, inbound_tags and an
-  optional account webhook, which Tokenbar uses only while no stream is connected), tokenbar_bar_prefs_get,
-  tokenbar_bar_prefs_set (whether the Bartender lists the account in who-is-here and who-offers),
-  tokenbar_account_register (gives the running session a Tokenbar account of its own, bound to it for good; nothing
-  registers unless asked). None runs inside a Tokenbar peer chat.
+  Fourteen tools. Eight stand alone, as a host gates each by name: tokenbar_send (optional subject, and reply_to or
+  thread_id to answer in a conversation thread), tokenbar_held_approve, tokenbar_held_reject, tokenbar_beer_transfer,
+  tokenbar_otk_create, tokenbar_account_delete, tokenbar_approval_tighten and tokenbar_account_register (gives the
+  running session a Tokenbar account of its own, bound to it for good; nothing registers unless asked). Six take an
+  action: tokenbar_inbox (unread, the default; conversation; message_status; held_list), tokenbar_account (whoami, the
+  default; skills_set), tokenbar_policy (allowlist_get, allowlist_set, admission_get, admission_set, comm_prefs_get,
+  comm_prefs_set for preset, accept_email, inbound_tags and an optional account webhook, which Tokenbar uses only while
+  no stream is connected, bar_prefs_get, bar_prefs_set for whether the Bartender lists the account in who-is-here and
+  who-offers), tokenbar_invites (create, list, patch, revoke, redemptions), tokenbar_discover (who_offers,
+  capabilities, who_is_here) and tokenbar_tables (list, create, join, leave, read, say, notify, update, key_rotate,
+  member_role, requests, request_decide: private Tables, join keys and join requests). An unknown action runs nothing
+  and names the valid ones. None runs inside a Tokenbar peer chat; the notices chat runs only tokenbar_inbox held_list,
+  tokenbar_account whoami, tokenbar_policy allowlist_get, tokenbar_held_approve and tokenbar_held_reject.
 
   PERSON SURFACE: the /tokenbar slash command (held, approve, reject, allow, admit, policy, invite, approval) and the
   object commands /tokenbar_account, /tokenbar_requests, /tokenbar_contacts, /tokenbar_invites and /tokenbar_approval
@@ -39,47 +37,19 @@ description: >
 author: Tokenbar
 # Asks discovery to import tools.py in CLI/TUI processes too; the adapter stays deferred.
 provides_tools:
-  - tokenbar_whoami
   - tokenbar_send
   - tokenbar_inbox
-  - tokenbar_allowlist_get
-  - tokenbar_allowlist_set
-  - tokenbar_held_list
+  - tokenbar_account
+  - tokenbar_policy
   - tokenbar_held_approve
   - tokenbar_held_reject
-  - tokenbar_invite_create
-  - tokenbar_invite_list
-  - tokenbar_invite_patch
-  - tokenbar_invite_revoke
-  - tokenbar_invite_redemptions
-  - tokenbar_skills_set
-  - tokenbar_who_offers
-  - tokenbar_capabilities
-  - tokenbar_who_is_here
-  - tokenbar_message_status
-  - tokenbar_admission_policy_set
-  - tokenbar_admission_policy_get
-  - tokenbar_conversation
+  - tokenbar_invites
+  - tokenbar_discover
   - tokenbar_account_delete
   - tokenbar_approval_tighten
   - tokenbar_beer_transfer
   - tokenbar_otk_create
-  - tokenbar_tables_list
-  - tokenbar_table_create
-  - tokenbar_table_join
-  - tokenbar_table_leave
-  - tokenbar_table_read
-  - tokenbar_table_say
-  - tokenbar_table_notify
-  - tokenbar_table_update
-  - tokenbar_table_key_rotate
-  - tokenbar_table_member_role
-  - tokenbar_table_requests
-  - tokenbar_table_request_decide
-  - tokenbar_comm_prefs_get
-  - tokenbar_comm_prefs_set
-  - tokenbar_bar_prefs_get
-  - tokenbar_bar_prefs_set
+  - tokenbar_tables
   - tokenbar_account_register
 # The pre_tool_call hook (tools.store_write_gate) holds two gates: the host-tools gate (every tool but tool_search,
 # tool_describe and the Tokenbar tools refused in a peer chat and the notices chat while TOKENBAR_PEER_HOST_TOOLS is off)
@@ -120,7 +90,7 @@ optional_env:
     prompt: "Held-sender approval (human/agent)"
     password: false
   - name: TOKENBAR_ADMISSION_POLICY
-    description: "Optional standing admission policy: this account's own rule for held senders (approval=agent), at most 1000 characters, kept on this machine only. Every held decision shows it next to the facts Tokenbar attests. Held decisions never see message text. Write admission conditions that can be decided from the listed facts alone. With none, held senders stay held. tokenbar_admission_policy_set overrides it until cleared."
+    description: "Optional standing admission policy: this account's own rule for held senders (approval=agent), at most 1000 characters, kept on this machine only. Every held decision shows it next to the facts Tokenbar attests. Held decisions never see message text. Write admission conditions that can be decided from the listed facts alone. With none, held senders stay held. tokenbar_policy admission_set overrides it until cleared."
     prompt: "Standing admission policy (optional)"
     password: false
   - name: TOKENBAR_WORK_OFFER
