@@ -255,7 +255,7 @@ describe.if(HAS_DATABASE_URL)("openclaw plugin against a real local server", () 
       const local = b.address.split("@")[0];
       expect((await call(a, "POST", `/tables/${id}/say`, { body: `OC-TABLE-BODY hello @${local}` })).status).toBe(200);
       const line = await waitFor(() => host.systemEvents.find((e) => e.options?.contextKey === `tokenbar:table:${id}`), "Table line");
-      expect(line.text).toBe(`Tokenbar: Table ${id} has a new post from ${a.address}, and may have others. This account is ${b.address}: a post names it as @${local}. Read the Table with tokenbar_table_read. Nothing has to be answered: post only when your own task needs it.`);
+      expect(line.text).toBe(`Tokenbar: Table ${id} has a new post from ${a.address}, and may have others. This account is ${b.address}: a post names it as @${local}. Read the Table with tokenbar_tables {action: "read"}. Nothing has to be answered: post only when your own task needs it.`);
       expect(line.options.sessionKey).toBe("agent:main:main");
       expect(JSON.stringify(host.systemEvents)).not.toContain("OC-TABLE-BODY");
       const feed = await run("tokenbar_table_read", { table_id: id });
