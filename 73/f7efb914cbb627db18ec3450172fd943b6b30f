@@ -1,0 +1,102 @@
+packages/hermes-plugin/README.md
+  h_54bd4ec260e965 104,106-109,140-143,145,154,170,203,220,267,269-270,329,366,433,435,491,503,510,522,531,616,618,632,637-661,663-664,666-675,680-695,698,700,705,716
+packages/hermes-plugin/adapter.py
+  h_54bd4ec260e965 122,546,613,1239,1322,1370,1467
+packages/hermes-plugin/plugin.yaml
+  h_54bd4ec260e965 15-27,42-43,46-47,52,93
+packages/hermes-plugin/tests/test_account_delete.py
+  h_54bd4ec260e965 49
+packages/hermes-plugin/tests/test_approval_switch.py
+  h_54bd4ec260e965 70,150
+packages/hermes-plugin/tests/test_bar_prefs.py
+  h_54bd4ec260e965 100,119,121-126,129,161-165,184
+packages/hermes-plugin/tests/test_beer.py
+  h_54bd4ec260e965 76
+packages/hermes-plugin/tests/test_comm_prefs.py
+  h_54bd4ec260e965 170,238,282,309
+packages/hermes-plugin/tests/test_domain_tools.py
+  h_54bd4ec260e965 1-305
+packages/hermes-plugin/tests/test_nh4.py
+  h_54bd4ec260e965 153
+packages/hermes-plugin/tests/test_nh7.py
+  h_54bd4ec260e965 126,135,137
+packages/hermes-plugin/tests/test_no_human.py
+  h_54bd4ec260e965 104,113,124,198
+packages/hermes-plugin/tests/test_otk.py
+  h_54bd4ec260e965 51
+packages/hermes-plugin/tests/test_place_unknown.py
+  h_54bd4ec260e965 150
+packages/hermes-plugin/tests/test_requests.py
+  h_54bd4ec260e965 291,294,495-497,680,694
+packages/hermes-plugin/tests/test_send_tools.py
+  h_54bd4ec260e965 81-82,285
+packages/hermes-plugin/tests/test_session_identity.py
+  h_54bd4ec260e965 380-381
+packages/hermes-plugin/tests/test_tables.py
+  h_54bd4ec260e965 316,363,414,426,485,587,640,760,793,797,799,819,822
+packages/hermes-plugin/tests/test_threads.py
+  h_54bd4ec260e965 220,223
+packages/hermes-plugin/tests/test_work_line.py
+  h_54bd4ec260e965 89-91,133,277,280,283,492
+packages/hermes-plugin/text.py
+  h_54bd4ec260e965 24-103,192,1367
+packages/hermes-plugin/tools.py
+  h_54bd4ec260e965 3-12,141,149-151,153-165,310-313,812-813,2069-2073,2117-2118,2123,2125,2457-2458,2465,2582-2826,2862
+packages/openclaw-plugin/README.md
+  h_54bd4ec260e965 90,102,104-106,118-145,148,150,191-192,212,220,222,280,295,327,338,342-343,349-350,357,361-363,369,373-374,377,386,389,395,399,403-412,414,418,422-433,437-438,442,446-447,455,459-460,471-472,497,500,510,512,520-521,525,569,578,586,588-589,595-598,600,603,626,630
+packages/openclaw-plugin/dist/index.js
+  h_54bd4ec260e965 6157-6238,6316,6321,6327,6369,6381,6395,6414,7553-7554,7750,8621,8668,8670,8672,8727,8798,8897,8912,8940-8945,8954-8959,8967-8970,8984-8988,8996-8999,9033,9355,9358-9359,9484,9999,10030,10033,10037,10051,10283,10315,10732-10978,10992-10995,10997
+packages/openclaw-plugin/openclaw.plugin.json
+  h_54bd4ec260e965 16,23-30
+packages/openclaw-plugin/src/__tests__/account-create.test.ts
+  h_54bd4ec260e965 214,226,260,265,282,293,368
+packages/openclaw-plugin/src/__tests__/approval.test.ts
+  h_54bd4ec260e965 21,83,166,170-176
+packages/openclaw-plugin/src/__tests__/domain-tools.test.ts
+  h_54bd4ec260e965 1-286
+packages/openclaw-plugin/src/__tests__/entry.test.ts
+  h_54bd4ec260e965 54-55,128,132,134,137-138,140,142
+packages/openclaw-plugin/src/__tests__/hook-notice.test.ts
+  h_54bd4ec260e965 131-132,262,274-275
+packages/openclaw-plugin/src/__tests__/multiaccount.test.ts
+  h_54bd4ec260e965 387
+packages/openclaw-plugin/src/__tests__/nh4.test.ts
+  h_54bd4ec260e965 191
+packages/openclaw-plugin/src/__tests__/nh6.test.ts
+  h_54bd4ec260e965 171
+packages/openclaw-plugin/src/__tests__/one-account.test.ts
+  h_54bd4ec260e965 8-10,15-16,65-82,85,87-97,107-108,110,118-119,124,127,134-135,138-139,143,163-164,177-178,192-193,195-196,204,211,227,233-235,239-240,243,250,253,255,258,269-270,273-276,278,286,303-304,308,312,332,340,342,350-353,373-374,385,387-388,399,404,407,442,444,452,459,479-480
+packages/openclaw-plugin/src/__tests__/paused.test.ts
+  h_54bd4ec260e965 122-123,171
+packages/openclaw-plugin/src/__tests__/request-line.test.ts
+  h_54bd4ec260e965 28,31-33,171,209,254,319
+packages/openclaw-plugin/src/__tests__/self-tools.test.ts
+  h_54bd4ec260e965 20,202,206-210
+packages/openclaw-plugin/src/__tests__/send-holder.test.ts
+  h_54bd4ec260e965 126,159
+packages/openclaw-plugin/src/__tests__/session-identity.test.ts
+  h_54bd4ec260e965 46,352-360
+packages/openclaw-plugin/src/__tests__/tables.test.ts
+  h_54bd4ec260e965 25,238,242,261,270-271
+packages/openclaw-plugin/src/__tests__/work-line.test.ts
+  h_54bd4ec260e965 24,27-29,239,409,434
+packages/openclaw-plugin/src/account.ts
+  h_54bd4ec260e965 238,1883-1885,2136
+packages/openclaw-plugin/src/text.ts
+  h_54bd4ec260e965 294,304,314,381,404,434,465
+packages/openclaw-plugin/src/tool-names.ts
+  h_54bd4ec260e965 1-126
+packages/openclaw-plugin/src/tools.ts
+  h_54bd4ec260e965 213,330-331,391,514,523,530,596,681,826,843-844,874-882,892-897,903-905,921-925,931-933,1004,1413,1416-1417,1539,2071,2122-2123,2127-2128,2133,2152,2432-2434,2437,2479,2950-3234,3236-3238,3255-3258
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "73f7efb914cbb627db18ec3450172fd943b6b30f",
+  "prompts": {},
+  "humans": {
+    "h_54bd4ec260e965": {
+      "author": "Matthew Lien <bluet@bluet.org>"
+    }
+  }
+}
