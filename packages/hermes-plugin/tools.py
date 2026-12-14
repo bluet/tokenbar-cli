@@ -98,9 +98,10 @@ Session identities (P1-1, session_identity.py): nothing registers on its own. A 
 through tokenbar_account_register or "/tokenbar_account register [name]", and keeps it for good; from then on every tool
 and command it runs acts as that account (_settings), with its own state dir, and updates only that account's receiver
 (_receiver). A session without one acts as the default account, as before. The object commands ("/tokenbar_account",
-"/tokenbar_requests", "/tokenbar_contacts", "/tokenbar_invites", "/tokenbar_approval") are the person's, gated as
-"/tokenbar" is; with no argument each only shows. The master token is rotated only by "/tokenbar_account rotate" and is
-never shown or logged.
+"/tokenbar_requests", "/tokenbar_contacts", "/tokenbar_invites", "/tokenbar_approval", "/tokenbar_update") are the
+person's, gated as "/tokenbar" is; with no argument each only shows. The master token is rotated only by
+"/tokenbar_account rotate" and is never shown or logged. "/tokenbar_update" (update.py) checks GitHub for a newer plugin
+release and, with "apply", runs the one fixed "hermes plugins update tokenbar --yes"; it is never a model tool.
 """
 
 from __future__ import annotations
@@ -122,6 +123,7 @@ import httpx
 
 from . import receive as rc
 from . import session_identity as si
+from . import update as up
 from .settings import PLATFORM, Settings, config_extra
 from .text import (HUMAN_MODE_LINE, BEER_TRANSFER_DESCRIPTION, OTK_CREATE_DESCRIPTION, ACCOUNT_DELETE_CONFIRM_DESCRIPTION, ACCOUNT_DELETE_DESCRIPTION, ADMISSION_POLICY_GET_DESCRIPTION, ADMIT_IF_SCHEMA, ADMISSION_POLICY_MAX_CHARS, ADMISSION_POLICY_SET_DESCRIPTION,
                    ALLOWLIST_ON_MISS_NOTE, CONVERSATION_DESCRIPTION, CONVERSATION_LIMIT, CONVERSATION_MAX_LIMIT,
@@ -2412,6 +2414,14 @@ def _approval_status() -> str:
     return f"Tokenbar: approval: {e['mode']} ({rc.approval_source_text(e)}): {who}.\n{APPROVAL_USAGE}"
 
 
+@_object_command
+async def tokenbar_update_command(raw: str) -> str:
+    """``/tokenbar_update [check | apply]``: the plugin's own update (update.py), for the person only. check (the
+    default) reads the installed and the latest release; apply runs ``hermes plugins update tokenbar --yes`` once, never
+    with ``--force``. It acts on the plugin, never on an account, so it works with no account configured."""
+    return await up.update_command_text(raw)
+
+
 # (name, handler, description, args hint): registered after /tokenbar, in this order.
 OBJECT_COMMANDS: tuple[tuple[str, Any, str, str], ...] = (
     ("tokenbar_account", tokenbar_account_command,
@@ -2429,6 +2439,7 @@ OBJECT_COMMANDS: tuple[tuple[str, Any, str, str], ...] = (
     ("tokenbar_approval", tokenbar_approval_command,
      "Tokenbar approval: show who decides held senders, make it you (human), or hand it back (agent, unlock)",
      "[human | agent | unlock]"),
+    (up.UPDATE_COMMAND_NAME, tokenbar_update_command, up.UPDATE_DESCRIPTION, up.UPDATE_ARGS_HINT),
 )
 OBJECT_COMMAND_NAMES = tuple(c[0] for c in OBJECT_COMMANDS)
 
@@ -2861,4 +2872,4 @@ def register_tools(ctx) -> None:
 __all__ = ["register_tools", "register_commands", "register_hooks", "store_write_gate", "tokenbar_command", "TOOL_NAMES",
            "TOOLS", "ACTION_NAMES", "ACTION_TOOLS", "DOMAIN_TOOL_NAMES", "STANDALONE_TOOL_NAMES", "session_place", "read_session_chat", "mark_platform_registered", "OBJECT_COMMANDS",
            "OBJECT_COMMAND_NAMES", "tokenbar_account_command", "tokenbar_requests_command", "tokenbar_contacts_command",
-           "tokenbar_invites_command", "tokenbar_approval_command", "tokenbar_account_register"]
+           "tokenbar_invites_command", "tokenbar_approval_command", "tokenbar_update_command", "tokenbar_account_register"]

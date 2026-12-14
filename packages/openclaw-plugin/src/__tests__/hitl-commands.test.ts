@@ -1,5 +1,6 @@
-// hitl-commands.test.ts — the person's five noun commands beside the legacy "/tokenbar" (P1-6): tokenbar_account,
-// tokenbar_requests, tokenbar_contacts, tokenbar_invites and tokenbar_approval, against the loopback Tokenbar fake.
+// hitl-commands.test.ts — the person's noun commands beside the legacy "/tokenbar" (P1-6): tokenbar_account,
+// tokenbar_requests, tokenbar_contacts, tokenbar_invites and tokenbar_approval, against the loopback Tokenbar fake
+// (tokenbar_update, the sixth, acts on the plugin itself: update-command.test.ts).
 //
 // Pins: each needs the legacy command's scopes (operator.approvals) and requireAuth, and is refused from a Tokenbar
 // conversation before anything is read; without arguments each only reads; every verb takes exactly its own arguments

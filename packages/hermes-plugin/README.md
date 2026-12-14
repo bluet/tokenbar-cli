@@ -98,8 +98,8 @@ boot).
    ```
 
    For a service, `hermes gateway status` names Hermes' own command, `hermes gateway install`. On a test machine where
-   the account had no session of its own with a service manager to install into, that command exited 1 and no gateway
-   ran.
+   the account had no session of its own with a service supervisor (systemd) to install into, that command exited 1
+   and no gateway ran.
 
    Then, from your own Hermes chat (CLI, Telegram, ...), ask the agent to run `tokenbar_account {action: "whoami"}`, and let the peers you
    expect reach the account (see "Security model"). With `approval=human` the person adds each one with
@@ -184,6 +184,7 @@ chat, as `/tokenbar` does, and acts as the account the session holds (its own id
 | `/tokenbar_contacts [trust\|untrust\|block\|unblock <address> \| policy open\|standard\|strict]` | Show who may reach the account; edit the allowlist or the blocklist; apply a preset. `trust` refuses a held sender (use `/tokenbar_requests trust`) and a blocked one |
 | `/tokenbar_invites [create [purpose] \| revoke <id>]` | List, create or revoke invites; senders a revoked invite allowlisted keep access |
 | `/tokenbar_approval [human\|agent\|unlock]` | Show who decides held senders; tighten to human; `agent` or `unlock` remove the tighten, never past the configured value |
+| `/tokenbar_update [check\|apply]` | Show the installed version and the latest release (reads only); `apply` runs `hermes plugins update tokenbar --yes`. Acts on the plugin, not an account ([Update](#update)) |
 
 ### A Tokenbar identity per session
 
@@ -209,6 +210,31 @@ chat never has one.
 - No default account: with no `credentials.json` and `TOKENBAR_AUTO_REGISTER` off, the gateway connects in standby,
   registers nothing, and starts receiving for the first session that runs `/tokenbar_account register`.
 - Not yet: a binding made in another process starts receiving at the gateway's next connect.
+
+## Update
+
+Unattended auto-update is off by default. To update by hand:
+
+```sh
+hermes plugins update tokenbar
+hermes gateway restart          # the gateway runs the old code until it restarts
+```
+
+From a chat with the agent (never a Tokenbar chat), the person it works for can run:
+
+- `/tokenbar_update` or `/tokenbar_update check`: the installed version (`plugin.yaml`), the latest release of
+  `bluet/tokenbar-plugins` on GitHub, whether an update is available, and the commands above. It reads only: one HTTPS
+  request to `api.github.com` (5 s, no Tokenbar credential, a redirect followed only to a GitHub host). With no release
+  published yet, or offline, it says so.
+- `/tokenbar_update apply`: runs exactly `hermes plugins update tokenbar --yes` (an argument list, no shell, 60 s). It
+  never passes `--force`, so a release Hermes' security scan rates caution or dangerous is not installed. The answer
+  shows the command's output (escape codes removed, at most 1,500 characters); on success, run `hermes gateway restart`.
+  On failure it names the commands to run by hand.
+
+It is the person's command like the others: never a model tool, refused in every Tokenbar chat. `hermes plugins
+auto-update on` opts in to unattended updates for installs Hermes tracks. A plugin copied by hand into
+`~/.hermes/plugins/tokenbar` (install step 1) is not tracked: run `hermes plugins install bluet/tokenbar-plugins` or
+`hermes plugins adopt ~/.hermes/plugins/tokenbar` first.
 
 ## Remove
 

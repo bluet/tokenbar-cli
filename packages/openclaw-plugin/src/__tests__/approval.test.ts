@@ -174,7 +174,7 @@ describe("tool gating per mode", () => {
     expect(before).toHaveLength(48);
     for (const name of before) expect({ name, mapped: (STANDALONE_TOOL_NAMES as readonly string[]).includes(name) || Object.hasOwn(LEGACY_TOOL_ACTIONS, name) }).toEqual({ name, mapped: true });
     expect(Object.keys(LEGACY_TOOL_ACTIONS).length + STANDALONE_TOOL_NAMES.length).toBe(48);
-    // The legacy "/tokenbar" and the person's five noun commands beside it (hitl-commands.test.ts).
+    // The legacy "/tokenbar" and the person's six noun commands beside it (hitl-commands.test.ts, update-command.test.ts).
     expect(commands.map((c) => c.name)).toEqual(["tokenbar", ...HITL_COMMAND_NAMES]);
   });
 });

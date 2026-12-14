@@ -327,6 +327,7 @@ import {
   type EffectiveApproval,
 } from "@tokenbar/receive-core";
 import { describeOutcomes } from "./outbound.ts";
+import { UPDATE_COMMAND_NAME, UPDATE_DESCRIPTION, hostUpdateRunner, updateCommandText, type UpdateDeps } from "./update.ts";
 import { ACTION_TOOL_NAMES, DOMAIN_TOOL_NAMES, LEGACY_TOOL_ACTIONS, STANDALONE_TOOL_NAMES, domainToolText, type ActionToolName, type DomainToolName } from "./tool-names.ts";
 import { PAUSED_READ_LIMIT, QUARANTINE_READ_LIMIT, defaultCredentialsPath, noteAccountCreateAsked, type AccountRuntime, type HeldEntry } from "./account.ts";
 import {
@@ -408,6 +409,8 @@ export interface ToolDeps {
   readonly stateDir?: () => string | undefined;
   /** What a newly registered session identity's live runtime starts with (default: the running channel's; runtime.ts). */
   readonly sessionEnv?: () => SessionRuntimeEnv | null;
+  /** "/tokenbar_update": its release fetch, argv runner and installed version (default: fetch, the host's runner, package.json). */
+  readonly update?: UpdateDeps;
 }
 
 /** The host's mutateConfigFile (2026.11.5). */
@@ -2608,8 +2611,9 @@ function fromTokenbarChannel(ctx: PluginCommandContext): boolean {
   return norm(ctx.channel) === CHANNEL_ID || norm(ctx.channelId) === CHANNEL_ID || isPeerSessionKey(ctx.sessionKey);
 }
 
-export const HITL_COMMAND_NAMES = ["tokenbar_account", "tokenbar_requests", "tokenbar_contacts", "tokenbar_invites", "tokenbar_approval"] as const;
-type HitlCommandName = (typeof HITL_COMMAND_NAMES)[number];
+export const HITL_COMMAND_NAMES = ["tokenbar_account", "tokenbar_requests", "tokenbar_contacts", "tokenbar_invites", "tokenbar_approval", "tokenbar_update"] as const;
+/** The five account noun commands; tokenbar_update acts on the plugin itself (tokenbarUpdateCommand). */
+type HitlCommandName = Exclude<(typeof HITL_COMMAND_NAMES)[number], typeof UPDATE_COMMAND_NAME>;
 
 const ACCOUNT_FLAG_USAGE = 'add "--account <id>" when several Tokenbar accounts are configured.';
 
@@ -2841,7 +2845,32 @@ function approvalText(rt: AccountRuntime, e: EffectiveApproval, flag: string | u
   return `${head}${e.mode === "human" ? `\n${HUMAN_MODE_LINE}` : ""}\n${next}`;
 }
 
-/** The five noun commands, in HITL_COMMAND_NAMES order. */
+/**
+ * "/tokenbar_update [check | apply]" (update.ts): the plugin's own update, never a model tool. The person's like every
+ * noun command (same scopes, requireAuth, refused from a Tokenbar conversation), but it names no account: it works with
+ * no account configured and with several. check only reads; apply re-checks the caller (assertOwnerCurrent) before it
+ * runs the one fixed argv "openclaw plugins update tokenbar".
+ */
+export function tokenbarUpdateCommand(deps: ToolDeps): OpenClawPluginCommandDefinition {
+  return {
+    name: UPDATE_COMMAND_NAME,
+    description: UPDATE_DESCRIPTION,
+    acceptsArgs: true,
+    requireAuth: true,
+    requiredScopes: [...COMMAND_SCOPES],
+    handler: async (ctx: PluginCommandContext) => {
+      if (fromTokenbarChannel(ctx)) return { text: COMMAND_CHANNEL_REFUSAL };
+      const assertOwner = ctx.assertOwnerCurrent; // captured before any await (tools-and-commands.md)
+      try {
+        return { text: await updateCommandText(typeof ctx.args === "string" ? ctx.args : "", deps.update ?? {}, assertOwner) };
+      } catch (err) {
+        return { text: `Tokenbar: ${(err as Error).message}` };
+      }
+    },
+  };
+}
+
+/** The six noun commands, in HITL_COMMAND_NAMES order: the five account commands, then tokenbar_update. */
 export function hitlCommands(deps: ToolDeps): OpenClawPluginCommandDefinition[] {
   const specs: HitlSpec[] = [
     {
@@ -2944,7 +2973,7 @@ export function hitlCommands(deps: ToolDeps): OpenClawPluginCommandDefinition[] 
       },
     },
   ];
-  return specs.map((s) => hitlCommand(deps, s));
+  return [...specs.map((s) => hitlCommand(deps, s)), tokenbarUpdateCommand(deps)];
 }
 
 // ── the fifteen-tool surface (Wave 4 P1-6 part 2) ─────────────────────────────────────────────────────────────────
@@ -3251,6 +3280,7 @@ export function registerTokenbarTools(api: Pick<OpenClawPluginApi, "registerTool
     ...(deps?.credentialsExist !== undefined ? { credentialsExist: deps.credentialsExist } : {}),
     ...(deps?.stateDir !== undefined ? { stateDir: deps.stateDir } : {}),
     ...(deps?.sessionEnv !== undefined ? { sessionEnv: deps.sessionEnv } : {}),
+    update: deps?.update ?? { runner: () => hostUpdateRunner(() => (api.runtime as unknown as Partial<TokenbarHost> | undefined)?.system) },
   };
   const tools = toolFactories(d);
   for (const name of DOMAIN_TOOL_NAMES) api.registerTool(tools[name], { name });

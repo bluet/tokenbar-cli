@@ -320,7 +320,7 @@ import {
   type ActionToolName,
 } from "./tool-names.ts";
 
-export const PLUGIN_VERSION = "0.1.0";
+export const PLUGIN_VERSION = "0.2.0";
 const MIRROR_MAX_AGE_MS = 30_000;
 
 /** Resolve after `p` or after `ms`, whichever is first (never rejects). */

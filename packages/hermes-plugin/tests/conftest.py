@@ -27,6 +27,14 @@ from fake_tokenbar import FakeTokenbar  # noqa: E402
 from tbtest import adapter_mod, tools_mod  # noqa: E402
 
 
+async def _offline_fetch(url, headers):
+    raise OSError("tests are offline")
+
+
+async def _no_runner(argv, timeout):
+    raise AssertionError(f"a test ran {argv!r} without its own runner")
+
+
 @pytest.fixture(autouse=True)
 def _isolated_env(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
@@ -39,6 +47,9 @@ def _isolated_env(tmp_path, monkeypatch):
     # test starts as a process where none was built, and monkeypatch puts both flags back after it.
     monkeypatch.setattr(tools_mod, "_platform_registered", False)
     monkeypatch.setattr(tools_mod, "_place_unreadable_warned", False)
+    # /tokenbar_update never reaches GitHub or starts "hermes" from a test: a test that wants an answer sets its own.
+    monkeypatch.setattr(tools_mod.up, "FETCH", _offline_fetch)
+    monkeypatch.setattr(tools_mod.up, "RUNNER", _no_runner)
     yield
 
 

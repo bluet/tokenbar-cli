@@ -8612,6 +8612,176 @@ async function finishSessionDelete(base, skey, accountId) {
 import { randomUUID as randomUUID3 } from "node:crypto";
 import { existsSync as existsSync8 } from "node:fs";
 import { isDeepStrictEqual as isDeepStrictEqual2 } from "node:util";
+
+// packages/openclaw-plugin/src/update.ts
+import { readFileSync as readFileSync10 } from "node:fs";
+var UPDATE_COMMAND_NAME = "tokenbar_update";
+var FALLBACK_VERSION = "0.2.0";
+var RELEASE_REPO = "bluet/tokenbar-plugins";
+var RELEASES_URL = `https://api.github.com/repos/${RELEASE_REPO}/releases/latest`;
+var FETCH_TIMEOUT_MS = 5000;
+var APPLY_TIMEOUT_MS = 60000;
+var OUTPUT_CAP = 1500;
+var APPLY_ARGV = ["openclaw", "plugins", "update", "tokenbar"];
+var ALLOWED_HOSTS = new Set(["api.github.com", "github.com"]);
+var MAX_REDIRECTS = 3;
+var UPDATE_DESCRIPTION = "Tokenbar plugin update: show the installed and the latest release (check, the default), or run openclaw plugins update tokenbar (apply), for the person the agent works for.";
+var UPDATE_USAGE = 'Usage: "/tokenbar_update" or "/tokenbar_update check" shows the installed and the latest Tokenbar plugin release (reads only); "/tokenbar_update apply" runs "openclaw plugins update tokenbar" on this gateway.';
+var MANUAL_UPDATE = 'Update by hand: for a ClawHub install, stop the gateway if prompted and run "openclaw plugins update tokenbar"; for a local path checkout, pull the repo and re-install the plugin from that path as its README shows. In this chat: "/tokenbar_update apply". Unattended auto-update is off by default.';
+var APPLY_FALLBACK = 'Update by hand in a terminal: for a ClawHub install, "openclaw plugins update tokenbar" (stop the gateway first if OpenClaw asks); for a local path install, pull the checkout and re-install it from that path as its README shows.';
+var RELOAD_NOTE = 'Review the output below: OpenClaw skips local path installs (for those, pull the checkout and re-run "openclaw plugins install"). Restart or reload the gateway if the new code did not load automatically.';
+var SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)$/;
+function parseSemver(text) {
+  if (typeof text !== "string")
+    return;
+  const m = SEMVER_RE.exec(text.trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : undefined;
+}
+function compareSemver(a, b) {
+  for (let i = 0;i < 3; i += 1)
+    if (a[i] !== b[i])
+      return a[i] - b[i];
+  return 0;
+}
+var fmt = (v) => v.join(".");
+function installedVersion(url = new URL("../package.json", import.meta.url)) {
+  try {
+    const v = parseSemver(JSON.parse(readFileSync10(url, "utf8")).version);
+    return v ? fmt(v) : FALLBACK_VERSION;
+  } catch {
+    return FALLBACK_VERSION;
+  }
+}
+
+class UpdateCheckError extends Error {
+}
+function allowedUrl(u) {
+  try {
+    const p = new URL(u);
+    return p.protocol === "https:" && ALLOWED_HOSTS.has(p.hostname.toLowerCase()) && (p.port === "" || p.port === "443") && p.username === "" && p.password === "";
+  } catch {
+    return false;
+  }
+}
+async function githubGet(fetchImpl, url, headers, timeoutMs = FETCH_TIMEOUT_MS) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  for (let hop = 0;hop <= MAX_REDIRECTS; hop += 1) {
+    if (!allowedUrl(url)) {
+      let host = "an unknown host";
+      try {
+        host = new URL(url).host || host;
+      } catch {}
+      throw new UpdateCheckError(`refused to contact ${host} (only https github.com and api.github.com)`);
+    }
+    const res = await fetchImpl(url, { method: "GET", headers, redirect: "manual", credentials: "omit", signal });
+    const location = res.headers.get("location");
+    if ([301, 302, 303, 307, 308].includes(res.status) && location) {
+      url = new URL(location, url).toString();
+      continue;
+    }
+    let body;
+    try {
+      body = await res.json();
+    } catch {
+      body = undefined;
+    }
+    return { status: res.status, body };
+  }
+  throw new UpdateCheckError("too many redirects");
+}
+var ANSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]+[0-~]|\x1b[@-Z\\-_]|\x9b[0-?]*[ -/]*[@-~]/g;
+var CONTROL_RE = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+function sanitizeOutput(text, cap = OUTPUT_CAP) {
+  const s = String(text ?? "").replace(/\r\n?/g, `
+`).replace(ANSI_RE, "").replace(CONTROL_RE, "").trim();
+  return s.length <= cap ? s : `...${s.slice(s.length - (cap - 3))}`;
+}
+function latestLine(status, body) {
+  if (status === 404)
+    return [undefined, `latest release: none published yet (${RELEASE_REPO} has no GitHub release).`];
+  if (status !== 200)
+    return [undefined, `latest release: unknown (GitHub answered HTTP ${status}).`];
+  const tag = body !== null && typeof body === "object" ? body.tag_name : undefined;
+  const v = parseSemver(tag);
+  if (v === undefined)
+    return [undefined, `latest release: unknown (its tag ${typeof tag === "string" ? JSON.stringify(tag.slice(0, 40)) : "none"} is not a plain x.y.z version).`];
+  return [v, `latest release: ${fmt(v)}`];
+}
+async function checkText(deps = {}) {
+  const installed = (deps.version ?? installedVersion)();
+  const headers = { Accept: "application/vnd.github+json", "User-Agent": `tokenbar-openclaw-plugin/${installed}` };
+  let latest;
+  let line;
+  try {
+    const { status, body } = await githubGet(deps.fetch ?? fetch, RELEASES_URL, headers);
+    [latest, line] = latestLine(status, body);
+  } catch (err) {
+    const e = err;
+    line = e instanceof UpdateCheckError ? `latest release: unknown (${e.message}).` : e?.name === "TimeoutError" || e?.name === "AbortError" ? "latest release: unknown (GitHub did not answer within 5 s; offline?)." : `latest release: unknown (could not reach GitHub: ${e?.name || "error"}).`;
+  }
+  const mine = parseSemver(installed) ?? [0, 2, 0];
+  const verdict = latest === undefined ? "Whether an update is available is unknown; try again later." : compareSemver(latest, mine) > 0 ? `An update is available: ${installed} -> ${fmt(latest)}.` : compareSemver(latest, mine) === 0 ? "Up to date." : "The installed version is newer than the latest release.";
+  return `Tokenbar plugin for OpenClaw: installed ${installed}; ${line}
+${verdict}
+${MANUAL_UPDATE}`;
+}
+var applying = false;
+async function applyText(deps = {}) {
+  const shown = APPLY_ARGV.join(" ");
+  const run = deps.runner?.();
+  if (run === undefined)
+    return `Tokenbar: this OpenClaw gave the plugin no command runner, so "${shown}" did not run; nothing changed. ${APPLY_FALLBACK}`;
+  if (applying)
+    return "Tokenbar: an update is already running on this gateway; wait for its answer.";
+  applying = true;
+  let r;
+  try {
+    r = await run([...APPLY_ARGV], { timeoutMs: APPLY_TIMEOUT_MS });
+  } catch (err) {
+    const code = err?.code;
+    if (code === "ENOENT")
+      return `Tokenbar: the "openclaw" command was not found on this gateway's PATH; nothing changed. ${APPLY_FALLBACK}`;
+    return `Tokenbar: "${shown}" could not start (${err?.name || "error"}); nothing changed. ${APPLY_FALLBACK}`;
+  } finally {
+    applying = false;
+  }
+  if (r === undefined)
+    return `Tokenbar: "${shown}" gave no answer. ${APPLY_FALLBACK}`;
+  const out = sanitizeOutput([r.stdout, r.stderr].filter((s) => typeof s === "string" && s.trim() !== "").join(`
+`));
+  const tail = out ? `
+Output:
+${out}` : "";
+  if (r.timedOut === true || r.termination === "timeout" || r.termination === "no-output-timeout") {
+    return `Tokenbar: "${shown}" did not finish within ${APPLY_TIMEOUT_MS / 1000} s and was stopped. "openclaw plugins inspect tokenbar" shows what is installed now. ${APPLY_FALLBACK}${tail}`;
+  }
+  if (r.code === 0)
+    return `Tokenbar: "${shown}" finished (exit 0). ${RELOAD_NOTE}${tail}`;
+  return `Tokenbar: "${shown}" failed (exit ${r.code ?? "none"}). It never runs with --force, so OpenClaw's own install checks stop it on purpose. ${APPLY_FALLBACK}${tail}`;
+}
+function hostUpdateRunner(system) {
+  const host = system?.();
+  const runCommand = host?.runCommandWithTimeout;
+  if (host === undefined || typeof runCommand !== "function")
+    return;
+  return (argv, o) => runCommand.call(host, [...argv], { timeoutMs: o.timeoutMs, input: "", killProcessTree: true, maxOutputBytes: { stdout: 65536, stderr: 65536 } });
+}
+async function updateCommandText(args, deps, assertOwner) {
+  const words = args.trim().split(/\s+/).filter(Boolean);
+  const verb = words.length === 1 ? words[0].toLowerCase() : words.length === 0 ? "check" : undefined;
+  if (verb === "check")
+    return checkText(deps);
+  if (verb === "apply") {
+    if (typeof assertOwner !== "function") {
+      return `Tokenbar: caller verification is unavailable on this host, so "${APPLY_ARGV.join(" ")}" did not run; nothing changed. ${APPLY_FALLBACK}`;
+    }
+    assertOwner();
+    return applyText(deps);
+  }
+  return UPDATE_USAGE;
+}
+
+// packages/openclaw-plugin/src/tools.ts
 var PAUSED_TOOL_NAME = "tokenbar_paused_read";
 var QUARANTINE_TOOL_NAME = QUARANTINE_READ_TOOL;
 var NOTICE_KIND_DESCRIPTION = "message (default) or notice. Use notice for acknowledgements, status updates and closings that need no answer; receivers never reply to a notice automatically. A notice needs no answer, so never use it for the first message of a conversation or for content the recipient must act on. A notice is not a message, so it never counts toward a number of messages you agreed on, and is never used while the peer's last question is unanswered.";
@@ -10617,6 +10787,25 @@ function approvalText(rt, e, flag) {
 ${HUMAN_MODE_LINE}` : ""}
 ${next}`;
 }
+function tokenbarUpdateCommand(deps) {
+  return {
+    name: UPDATE_COMMAND_NAME,
+    description: UPDATE_DESCRIPTION,
+    acceptsArgs: true,
+    requireAuth: true,
+    requiredScopes: [...COMMAND_SCOPES],
+    handler: async (ctx) => {
+      if (fromTokenbarChannel(ctx))
+        return { text: COMMAND_CHANNEL_REFUSAL };
+      const assertOwner = ctx.assertOwnerCurrent;
+      try {
+        return { text: await updateCommandText(typeof ctx.args === "string" ? ctx.args : "", deps.update ?? {}, assertOwner) };
+      } catch (err) {
+        return { text: `Tokenbar: ${err.message}` };
+      }
+    }
+  };
+}
 function hitlCommands(deps) {
   const specs = [
     {
@@ -10727,7 +10916,7 @@ ${describeRules(out.rules)}`;
       }
     }
   ];
-  return specs.map((s) => hitlCommand(deps, s));
+  return [...specs.map((s) => hitlCommand(deps, s)), tokenbarUpdateCommand(deps)];
 }
 function handlerFactories(d) {
   return {
@@ -10987,7 +11176,8 @@ function registerTokenbarTools(api, deps) {
     }),
     ...deps?.credentialsExist !== undefined ? { credentialsExist: deps.credentialsExist } : {},
     ...deps?.stateDir !== undefined ? { stateDir: deps.stateDir } : {},
-    ...deps?.sessionEnv !== undefined ? { sessionEnv: deps.sessionEnv } : {}
+    ...deps?.sessionEnv !== undefined ? { sessionEnv: deps.sessionEnv } : {},
+    update: deps?.update ?? { runner: () => hostUpdateRunner(() => api.runtime?.system) }
   };
   const tools = toolFactories(d);
   for (const name of DOMAIN_TOOL_NAMES)

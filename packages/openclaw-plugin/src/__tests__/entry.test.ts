@@ -120,6 +120,7 @@ describe("installable plugin", () => {
       "command:tokenbar_contacts",
       "command:tokenbar_invites",
       "command:tokenbar_requests",
+      "command:tokenbar_update",
       "hook:before_tool_call",
       "hook:before_tool_call",
       "hook:before_tool_call",

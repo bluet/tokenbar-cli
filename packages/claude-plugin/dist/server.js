@@ -21122,7 +21122,7 @@ function pullSenderResolver(api, account) {
 }
 
 // packages/claude-plugin/src/plugin.ts
-var PLUGIN_VERSION = "0.1.0";
+var PLUGIN_VERSION = "0.2.0";
 var MIRROR_MAX_AGE_MS = 30000;
 async function withTimeout(p, ms) {
   let timer;

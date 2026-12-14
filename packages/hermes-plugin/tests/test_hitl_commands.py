@@ -1,5 +1,5 @@
-"""The person's object commands (P1-6): /tokenbar_account, /tokenbar_requests, /tokenbar_contacts, /tokenbar_invites and
-/tokenbar_approval, registered after /tokenbar (which keeps working). Each refuses on the tokenbar platform and in every
+"""The person's object commands (P1-6): /tokenbar_account, /tokenbar_requests, /tokenbar_contacts, /tokenbar_invites,
+/tokenbar_approval and /tokenbar_update (test_update_command.py), registered after /tokenbar (which keeps working). Each refuses on the tokenbar platform and in every
 Tokenbar chat with no request; with no argument each only shows; a release covers only what was shown (D48 up_to); trust
 refuses a held sender (pointing to "/tokenbar_requests trust") and a blocked one; block and unblock edit the blocklist
 only; the master token rotation saves the new token atomically (0600), hands it to the live receiver and never shows or
@@ -23,6 +23,7 @@ RULE = {"type": "allowlist", "addresses": [PEER, OTHER], "on_miss": "hold", "adm
 HELD = {"sender": STRANGER, "count": 2, "first_at": "2026-11-09T09:00:00Z", "last_at": "2026-11-09T09:05:00Z"}
 COMMANDS = {name: handler for name, handler, _, _ in tools_mod.OBJECT_COMMANDS}
 NAMES = ["tokenbar_account", "tokenbar_requests", "tokenbar_contacts", "tokenbar_invites", "tokenbar_approval"]
+ALL_NAMES = [*NAMES, "tokenbar_update"]
 BANNED = re.compile(r"\b(operators?|owners?|principals?|users?|dashboards?)\b", re.IGNORECASE)
 
 
@@ -47,7 +48,7 @@ def _cmd(name: str):
 
 # ── registration ─────────────────────────────────────────────────────────────────────────────────────
 
-def test_the_five_object_commands_register_after_tokenbar_with_short_clean_texts():
+def test_the_six_object_commands_register_after_tokenbar_with_short_clean_texts():
     seen = []
 
     class Ctx:
@@ -55,13 +56,14 @@ def test_the_five_object_commands_register_after_tokenbar_with_short_clean_texts
             seen.append((name, handler, description, args_hint))
 
     tools_mod.register_commands(Ctx())
-    assert [s[0] for s in seen] == ["tokenbar", *NAMES] and tools_mod.OBJECT_COMMAND_NAMES == tuple(NAMES)
+    assert [s[0] for s in seen] == ["tokenbar", *ALL_NAMES] and tools_mod.OBJECT_COMMAND_NAMES == tuple(ALL_NAMES)
     assert seen[0][1] is tools_mod.tokenbar_command
     for name, handler, description, args_hint in seen[1:]:
         assert handler is COMMANDS[name] and 0 < len(description) <= 256 and args_hint, name
     texts = [s[2] for s in seen] + [s[3] for s in seen] + [
         tools_mod.ACCOUNT_USAGE, tools_mod.REQUESTS_USAGE, tools_mod.REQUESTS_GUIDANCE, tools_mod.CONTACTS_USAGE,
-        tools_mod.INVITES_USAGE, tools_mod.APPROVAL_USAGE, tools_mod.ACCOUNT_REGISTER_DESCRIPTION, tools_mod.ROTATE_LOST]
+        tools_mod.INVITES_USAGE, tools_mod.APPROVAL_USAGE, tools_mod.ACCOUNT_REGISTER_DESCRIPTION, tools_mod.ROTATE_LOST,
+        tools_mod.up.UPDATE_USAGE, tools_mod.up.MANUAL_UPDATE, tools_mod.up.AUTO_UPDATE_NOTE, tools_mod.up.APPLY_FALLBACK]
     for t in texts:
         assert not BANNED.search(t), t
 
@@ -76,19 +78,20 @@ def test_a_command_the_host_refuses_never_hides_the_others():
             seen.append(name)
 
     tools_mod.register_commands(Ctx())
-    assert seen == ["tokenbar", "tokenbar_account", "tokenbar_requests", "tokenbar_invites", "tokenbar_approval"]
+    assert seen == ["tokenbar", "tokenbar_account", "tokenbar_requests", "tokenbar_invites", "tokenbar_approval",
+                    "tokenbar_update"]
 
 
 # ── where they run ───────────────────────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("name", ALL_NAMES)
 async def test_every_object_command_refuses_in_a_tokenbar_chat_with_no_request(fake, account, monkeypatch, name):
     cmd = _cmd(name)
     assert await cmd("", platform="tokenbar") == tools_mod.COMMAND_NOT_HERE
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "tokenbar")
     for chat in (PEER, text_mod.NOTICES_CHAT_ID, text_mod.request_chat_id(PEER), text_mod.work_chat_id(PEER)):
         monkeypatch.setenv("HERMES_SESSION_CHAT_ID", chat)
-        for raw in ("", f"trust {NEW}", "register", "rotate", "human"):
+        for raw in ("", f"trust {NEW}", "register", "rotate", "human", "check", "apply"):
             assert await cmd(raw, platform="") == tools_mod.COMMAND_NOT_HERE, (chat, raw)
     assert fake.authed_calls == [] and fake.logins == 0 and fake.registrations == 0
 
