@@ -486,6 +486,79 @@ async def register_session_account(settings: Settings, name: Optional[str] = Non
     return {**record, "rules": rules, "tightened": tightened, "receiving": await _start_receiving(path)}, creds
 
 
+def account_settings(settings: Settings, account_id: str) -> Settings:
+    """``settings`` with the credentials file of the session identity ``account_id`` (a Tokenbar chat of that identity:
+    session_peer_chat_id, session_notices_chat_id). SessionIdentityError when no checked binding names that account, its
+    file is gone or holds another account or origin: never the default account in its place."""
+    if not (isinstance(account_id, str) and SAFE_ACCOUNT_ID_RE.fullmatch(account_id)):
+        raise SessionIdentityError("a Tokenbar chat names no safe session account id; nothing falls back to another account")
+    for rec in _checked_entries(settings):
+        if rec["account_id"] != account_id:
+            continue
+        path = Path(rec["credentials_path"])
+        creds = rc.load_credentials(path)
+        if creds is None:
+            raise SessionIdentityError(f"the session identity {account_id} has no credentials file any more; nothing falls "
+                                       "back to another account")
+        check_binding_matches(rec, creds)
+        return dataclasses.replace(settings, credentials_path=path)
+    raise SessionIdentityError(f"no session binding names the account {account_id}; nothing falls back to another account")
+
+
+# ── the Tokenbar chats of a session identity ─────────────────────────────────────────────────────────
+# A session identity's admitted peer gets a chat of its own, named by the identity and the peer, so no two identities
+# ever share a chat and no chat of a session identity is ever the default account's (whose peer chats are named by the
+# bare address). ":" is in neither a safe account id nor an address (receive.ADDRESS_RE), so the parts come back exactly.
+
+SESSION_CHAT_PREFIX = "session:"
+SESSION_NOTICES = "notices"
+ACCOUNT_ID_RE = SAFE_ACCOUNT_ID_RE
+
+
+def session_peer_chat_id(account_id: str, peer_address: str) -> str:
+    """The chat id of ``peer_address``'s chat with the session identity ``account_id`` (the address in lower case)."""
+    if not (isinstance(account_id, str) and ACCOUNT_ID_RE.fullmatch(account_id)) or not rc.is_address(peer_address):
+        raise ValueError("session_peer_chat_id: not a safe account id and an address")
+    return f"{SESSION_CHAT_PREFIX}{account_id}:{peer_address.lower()}"
+
+
+def _split_session_chat_id(chat_id: object) -> Optional[tuple[str, str]]:
+    if not isinstance(chat_id, str) or not chat_id.startswith(SESSION_CHAT_PREFIX):
+        return None
+    account_id, sep, rest = chat_id[len(SESSION_CHAT_PREFIX):].partition(":")
+    if not sep or not ACCOUNT_ID_RE.fullmatch(account_id) or ":" in rest:
+        return None
+    return account_id, rest
+
+
+def parse_session_peer_chat_id(chat_id: object) -> Optional[tuple[str, str]]:
+    """(account id, peer address) of a session identity's peer chat id, or None for any other chat id (fail closed)."""
+    parts = _split_session_chat_id(chat_id)
+    if parts is None:
+        return None
+    account_id, peer = parts
+    return (account_id, peer) if rc.is_address(peer) and peer == peer.lower() else None
+
+
+def session_notices_chat_id(account_id: str) -> str:
+    """The chat id of the session identity ``account_id``'s own notices chat (content-free plugin lines only)."""
+    if not (isinstance(account_id, str) and ACCOUNT_ID_RE.fullmatch(account_id)):
+        raise ValueError("session_notices_chat_id: not a safe account id")
+    return f"{SESSION_CHAT_PREFIX}{account_id}:{SESSION_NOTICES}"
+
+
+def parse_session_notices_chat_id(chat_id: object) -> Optional[str]:
+    """The account id of a session identity's notices chat id, or None for any other chat id."""
+    parts = _split_session_chat_id(chat_id)
+    return parts[0] if parts is not None and parts[1] == SESSION_NOTICES else None
+
+
+def session_chat_account(chat_id: object) -> Optional[str]:
+    """The session identity a Tokenbar chat id belongs to (its peer chats and its notices chat), else None."""
+    peer = parse_session_peer_chat_id(chat_id)
+    return peer[0] if peer is not None else parse_session_notices_chat_id(chat_id)
+
+
 def _redact_secrets(*secrets: Optional[str]) -> None:
     """Hand new secrets to the gateway adapter's log redactor where this process runs one."""
     try:
@@ -514,4 +587,5 @@ async def _start_receiving(path: Path) -> str:
 __all__ = ["read_session_key", "resolve_session_credentials", "session_settings", "register_session_account",
            "bound_credentials_paths", "binding_for_path", "unbind_credentials", "current_binding", "load_bindings",
            "checked_binding", "check_binding_matches", "check_sessions_root", "SessionIdentityError", "BINDINGS_FILE",
-           "SESSIONS_DIR", "MAX_SESSION_BINDINGS"]
+           "SESSIONS_DIR", "MAX_SESSION_BINDINGS", "account_settings", "session_peer_chat_id", "parse_session_peer_chat_id",
+           "session_notices_chat_id", "parse_session_notices_chat_id", "session_chat_account", "ACCOUNT_ID_RE"]

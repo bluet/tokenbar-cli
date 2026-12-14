@@ -239,6 +239,7 @@ import type { OpenClawConfig, ReplyPayload, SessionEventDeliveryContext, Session
 import {
   type HeldDecisionContext,
   declinedNoticeText,
+  sessionKeptNoticeText,
   gapNoticeText,
   heldNoticeText,
   heldOverflowNoticeText,
@@ -357,7 +358,17 @@ export interface AccountRuntimeOptions {
    * it runs inside the loop's start() and stop() and must not start or stop this account.
    */
   readonly onStatus?: (s: AccountStatus) => unknown;
+  /**
+   * A session identity (session-identity.ts): the one session that registered this account owns it. Its messages are
+   * kept in its own inbox and open no peer turn (a peer turn would answer through the configured accounts' send
+   * path); a content-free line in the owning session names them, and every other line (held, gap, invite, Table) goes
+   * to that session too, never to an agent's main session.
+   */
+  readonly session?: { readonly sessionKey: string };
 }
+
+/** The declined reason a session identity's kept messages carry (tokenbar_paused_read reads them). */
+export const SESSION_KEPT_REASON = "session_identity";
 
 /**
  * Credentials files (absolute) whose account was deleted in this gateway process (identity-and-sso §11 "Account
@@ -461,6 +472,16 @@ export function lineDeliveryContext(entry: unknown): SessionEventDeliveryContext
 export function lineRoute(routing: Pick<TokenbarHost["channel"]["routing"], "resolveAgentRoute">, cfg: OpenClawConfig, accountId: string): { agentId: string; sessionKey: string } {
   const route = resolveAccountRoute(routing, { cfg, channel: CHANNEL_ID, accountId });
   return { agentId: route.agentId, sessionKey: route.mainSessionKey };
+}
+
+/**
+ * Where a session identity's lines go (AccountRuntimeOptions.session): the session that owns it and the agent its key
+ * names (`agent:<agent>:<rest>`; the agent id in lower case). An agent of "" when the key names none: the line is logged only.
+ */
+export function sessionLineRoute(sessionKey: string): { agentId: string; sessionKey: string } {
+  const k = sessionKey.trim();
+  const m = /^agent:([^:]+):(.+)$/i.exec(k);
+  return { agentId: m !== null && m[1]!.trim() !== "" ? m[1]!.trim().toLowerCase() : "", sessionKey: k };
 }
 
 /** Where a Tokenbar line goes; on OpenClaw 2026.11.5 also its session-event target, captured early (#lineTarget). */
@@ -573,6 +594,16 @@ export class AccountRuntime {
 
   get accountId(): string {
     return this.#o.account.accountId;
+  }
+
+  /** This account's credentials file (its state dir is next to it). */
+  get credentialsPath(): string {
+    return this.#o.credentialsPath;
+  }
+
+  /** The session that owns this account when it is a session identity (session-identity.ts), else undefined. */
+  get sessionKey(): string | undefined {
+    return this.#o.session?.sessionKey;
   }
 
   /** The mode held lines use: the account's install value (from start; a config change restarts the channel) made stricter by its tighten record. */
@@ -875,6 +906,8 @@ export class AccountRuntime {
       const what = ms.length === 1 ? `a direct message (id ${last.id}) arrived from a sender whose address could not be resolved; it is kept locally and was not shown.` : `${ms.length} direct messages (ids ${ids.join(", ")}) arrived from a sender whose address could not be resolved; they are kept locally and were not shown.`;
       return this.#systemLine(`Tokenbar: ${what}`, `tokenbar:unresolved:${last.id}`, "tokenbar-message");
     }
+    // A session identity opens no peer turn: its messages are kept for the session that owns it (AccountRuntimeOptions).
+    if (this.#o.session !== undefined) return this.#keepForSession(ms, sender);
     // A held tokenbar_send to this sender becomes a contact only when the server attests its release: one bounded check
     // before the lead and the reply record are decided (a timeout fails closed; the next message checks again).
     if (senderAdmission(this.#mirror, this.#contacted, sender) === null && this.#pending !== null && this.#contacted !== null) {
@@ -947,6 +980,8 @@ export class AccountRuntime {
    * none set, nothing is logged.
    */
   #workOffer(): string | undefined {
+    // A session identity opens no peer turn, so it never offers work (its messages are kept for its session).
+    if (this.#o.session !== undefined) return undefined;
     const cfg = this.#o.config();
     const offer = currentWorkOffer(cfg, this.#o.account.accountId);
     if (offer === undefined && !this.#workOfferTooLongLogged && resolveTokenbarAccount(cfg, this.#o.account.accountId).workOfferTooLong === true) {
@@ -1075,6 +1110,20 @@ export class AccountRuntime {
     return true;
   }
 
+  /**
+   * A session identity's messages: kept (declined with SESSION_KEPT_REASON, durably, before they are marked notified) and
+   * one content-free line in the owning session per sender. Never a body.
+   */
+  async #keepForSession(ms: readonly StoredMessage[], sender: string): Promise<void> {
+    const store = this.#store!;
+    const ids = ms.map((m) => m.id);
+    for (const id of ids) store.markDeclined(id, SESSION_KEPT_REASON);
+    const peer = sender.toLowerCase();
+    const count = store.declinedUnread().filter((d) => d.reason === SESSION_KEPT_REASON && d.sender.toLowerCase() === peer).length;
+    this.log("session_kept", { ...(ids.length === 1 ? { message_id: ids[0] } : { message_ids: ids }), from: peer });
+    return this.#pausedLine(sender, SESSION_KEPT_REASON, count);
+  }
+
   /** Keep the declined ids (one turn, durably, before they are marked notified) and tell the agent. Never a body. */
   async #declined(ids: readonly string[], sender: string, reason: string): Promise<void> {
     const store = this.#store!;
@@ -1101,6 +1150,7 @@ export class AccountRuntime {
   /** One replaced line per (peer, reason class): the loop guard per peer, any other reason per (peer, reason). */
   #pausedLine(sender: string, reason: string, count: number): Promise<void> {
     const peer = sender.toLowerCase();
+    if (reason === SESSION_KEPT_REASON) return this.#systemLine(sessionKeptNoticeText({ peer: sender, count, address: this.address }), `tokenbar:session:${peer}`, "tokenbar-session");
     const contextKey = reason === LOOP_GUARD_REASON ? `tokenbar:paused:${peer}` : `tokenbar:declined:${peer}:${reason}`;
     return this.#systemLine(declinedNoticeText({ peer: sender, count, reason }), contextKey, "tokenbar-paused");
   }
@@ -1792,6 +1842,8 @@ export class AccountRuntime {
 
   /** This account's id when the gateway runs several Tokenbar accounts (commands then need --account). */
   #commandAccount(): string | undefined {
+    // A session identity's commands find it by the session they run in, never by --account.
+    if (this.#o.session !== undefined) return undefined;
     return listTokenbarAccountIds(this.#o.config()).length > 1 ? this.#o.account.accountId : undefined;
   }
 
@@ -1803,8 +1855,9 @@ export class AccountRuntime {
    */
   #lineTarget(): LineTarget {
     const host = this.#o.host;
-    const at = lineRoute(host.channel.routing, this.#o.config(), this.#o.account.accountId);
-    if (typeof host.system.enqueueSessionEvent !== "function") return at;
+    const at = this.#o.session !== undefined ? sessionLineRoute(this.#o.session.sessionKey) : lineRoute(host.channel.routing, this.#o.config(), this.#o.account.accountId);
+    // A session identity whose session key names no agent: its lines are logged only (#systemLine).
+    if (at.agentId === "" || typeof host.system.enqueueSessionEvent !== "function") return at;
     let target: Promise<SessionEventTarget>;
     try {
       target = host.system.captureSessionEventTarget(at.agentId, at.sessionKey);
@@ -1828,6 +1881,10 @@ export class AccountRuntime {
    */
   async #systemLine(text: string, contextKey: string, reason: string, at: LineTarget = this.#lineTarget(), request?: RequestLine): Promise<void> {
     const system = this.#o.host.system;
+    if (at.agentId === "") {
+      this.log("session_line_logged", { reason }); // a session identity whose session key names no agent: no turn to open
+      return;
+    }
     if (typeof system.enqueueSessionEvent === "function") {
       await this.#noticeTurn(at, text, contextKey, reason, request);
     } else {

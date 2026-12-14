@@ -50,7 +50,8 @@
       "tokenbar_bar_prefs_set",
       "tokenbar_account_delete",
       "tokenbar_approval_tighten",
-      "tokenbar_account_create"
+      "tokenbar_account_create",
+      "tokenbar_account_register"
     ]
   },
   "commandAliases": [

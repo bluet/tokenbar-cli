@@ -233,7 +233,7 @@ async def test_two_sessions_get_two_isolated_identities(fake, make_harness, monk
     assert f"address: {SESSION_ADDR}" in await tools_mod.tokenbar_whoami({})
 
 
-async def test_a_session_identitys_messages_stay_in_its_own_inbox_and_open_no_turn(fake, make_harness, monkeypatch):
+async def test_an_unlisted_senders_message_to_a_session_identity_stays_in_its_own_inbox(fake, make_harness, monkeypatch):
     async def script(ws, n):
         if fake.ws_accounts[n] == SESSION_ADDR:
             await ws.send_json(msg_frame("msg_s1", PEER, "hello, session identity"))
@@ -246,10 +246,10 @@ async def test_a_session_identitys_messages_stay_in_its_own_inbox_and_open_no_tu
     await tools_mod.tokenbar_account_register({})
     assert "msg_s1" in await fake.wait_acks(1)
     await h.settle()
-    assert h.events == []  # no chat turn for a session identity
+    assert h.events == []  # PEER is not on the session identity's allowlist: no turn (Rule #1, its own mirror)
     assert "msg_s1" not in {m["id"] for m in h.store.unread()}  # never in the default account's inbox
     out = await tools_mod.tokenbar_inbox({})
-    assert "hello, session identity" in out and "kept for this session's own account" in out
+    assert "hello, session identity" in out and "sender not on your allowlist" in out
     assert "<untrusted_tokenbar_message" in out
     _session(monkeypatch, "43")
     assert "hello, session identity" not in await tools_mod.tokenbar_inbox({})
@@ -430,10 +430,31 @@ async def test_session_receivers_start_with_no_default_account(fake, make_harnes
     assert adapter_mod.active_adapter() is None and a.receiver_for(path) is None
 
 
-async def test_missing_default_account_with_no_bindings_still_fails_setup(tmp_path):
+async def test_missing_default_account_with_no_bindings_enters_standby_and_the_first_registration_receives(
+        fake, tmp_path, monkeypatch):
+    """Day-1: no credentials file, no bindings, no auto-registration. connect() succeeds in standby (no account of its
+    own, nothing registered), and the first session's registration starts its receiver at once, with no restart."""
     from gateway.config import PlatformConfig
-    a = adapter_mod.TokenbarAdapter(PlatformConfig(enabled=True, extra={"credentials_path": str(tmp_path / "none.json")}))
-    assert await a.connect() is False and "TOKENBAR_AUTO_REGISTER" in a.note
+    creds = tmp_path / "tb" / "credentials.json"
+    a = adapter_mod.TokenbarAdapter(PlatformConfig(enabled=True, extra={"credentials_path": str(creds)}))
+    a.reconnect = (0.05, 0.2)
+    a.handle_message = lambda e: None
+    try:
+        assert await a.connect() is True
+        assert a.api is None and a.loop_runner is None and adapter_mod.active_adapter() is a
+        assert a.note.startswith("standby: no default account") and "TOKENBAR_AUTO_REGISTER" in a.note
+        assert fake.registrations == 0 and fake.ws_accounts == [] and not creds.exists()
+        fake.multi_register = True
+        _install(monkeypatch, fake, creds)
+        _session(monkeypatch, "42")
+        out = await tools_mod.tokenbar_account_register({})
+        assert out.startswith(f"Registered {SESSION_ADDR}") and "this gateway receives its messages now" in out, out
+        await _until(lambda: SESSION_ADDR in fake.ws_accounts)
+        path = creds.parent / si.SESSIONS_DIR / "sess-1-otter" / si.CREDENTIALS_FILE
+        assert a.receiver_for(path) is not None and a.receiver_for(path).running()
+        assert a.receiver_for(creds) is None and fake.registrations == 1
+    finally:
+        await a.disconnect()
 
 
 async def test_session_receivers_use_the_adapters_dial_and_reconnect(fake, make_harness, monkeypatch):

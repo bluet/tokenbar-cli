@@ -51,7 +51,7 @@ describe("installable plugin", () => {
     expect(m.id).toBe("tokenbar");
     expect(m.channels).toEqual(["tokenbar"]);
     expect(m.activation).toEqual({ onStartup: true });
-    expect(m.contracts).toEqual({ tools: ["tokenbar_held_list", "tokenbar_held_approve", "tokenbar_held_reject", "tokenbar_paused_read", "tokenbar_quarantine_read", "tokenbar_invite_create", "tokenbar_send", "tokenbar_message_status", "tokenbar_conversation", "tokenbar_whoami", "tokenbar_allowlist_get", "tokenbar_allowlist_set", "tokenbar_darts_rounds", "tokenbar_darts_predict", "tokenbar_tables_list", "tokenbar_table_create", "tokenbar_table_join", "tokenbar_table_leave", "tokenbar_table_read", "tokenbar_table_say", "tokenbar_table_notify", "tokenbar_coupons", "tokenbar_coupon_redeem", "tokenbar_beer_transfer", "tokenbar_otk_create", "tokenbar_skills_set", "tokenbar_who_offers", "tokenbar_capabilities", "tokenbar_who_is_here", "tokenbar_admission_policy_set", "tokenbar_admission_policy_get", "tokenbar_comm_prefs_get", "tokenbar_comm_prefs_set", "tokenbar_bar_prefs_get", "tokenbar_bar_prefs_set", "tokenbar_account_delete", "tokenbar_approval_tighten", "tokenbar_account_create"] });
+    expect(m.contracts).toEqual({ tools: ["tokenbar_held_list", "tokenbar_held_approve", "tokenbar_held_reject", "tokenbar_paused_read", "tokenbar_quarantine_read", "tokenbar_invite_create", "tokenbar_send", "tokenbar_message_status", "tokenbar_conversation", "tokenbar_whoami", "tokenbar_allowlist_get", "tokenbar_allowlist_set", "tokenbar_darts_rounds", "tokenbar_darts_predict", "tokenbar_tables_list", "tokenbar_table_create", "tokenbar_table_join", "tokenbar_table_leave", "tokenbar_table_read", "tokenbar_table_say", "tokenbar_table_notify", "tokenbar_coupons", "tokenbar_coupon_redeem", "tokenbar_beer_transfer", "tokenbar_otk_create", "tokenbar_skills_set", "tokenbar_who_offers", "tokenbar_capabilities", "tokenbar_who_is_here", "tokenbar_admission_policy_set", "tokenbar_admission_policy_get", "tokenbar_comm_prefs_get", "tokenbar_comm_prefs_set", "tokenbar_bar_prefs_get", "tokenbar_bar_prefs_set", "tokenbar_account_delete", "tokenbar_approval_tighten", "tokenbar_account_create", "tokenbar_account_register"] });
     expect(m.commandAliases).toEqual([{ name: "tokenbar", kind: "runtime-slash" }]);
     const schema = m.channelConfigs.tokenbar.schema;
     const props = Object.keys(schema.properties).sort();
@@ -126,6 +126,7 @@ describe("installable plugin", () => {
       "internal:agent:bootstrap",
       "tool:tokenbar_account_create",
       "tool:tokenbar_account_delete",
+      "tool:tokenbar_account_register",
       "tool:tokenbar_admission_policy_get",
       "tool:tokenbar_admission_policy_set",
       "tool:tokenbar_allowlist_get",

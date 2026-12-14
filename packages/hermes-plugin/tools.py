@@ -249,7 +249,9 @@ def _session_chat() -> Optional[tuple[str, str]]:
 def session_place() -> str:
     """"peer", "notices", "request", "work", "own" (the agent's own session, a CLI process included) or "unknown" (the
     chat could not be read after the adapter marked the process: _session_chat). A tokenbar session that is neither the notices
-    chat, a request conversation nor a work conversation is a peer (fail closed). Every reader of this value names each
+    chat (``tokenbar:notices``, or a session identity's ``session:<id>:notices``), a request conversation nor a work
+    conversation is a peer (fail closed): a session identity's peer chat ``session:<id>:<address>`` included. Every reader
+    of this value names each
     place it opens anything for, and opens nothing for "unknown": _gate, tokenbar_send, store_write_gate,
     peer_memory_cut, _held_decision and tokenbar_command."""
     got = _session_chat()
@@ -258,8 +260,8 @@ def session_place() -> str:
     platform, chat = got
     if platform != PLATFORM:
         return "own"
-    if chat == NOTICES_CHAT_ID:
-        return "notices"
+    if chat == NOTICES_CHAT_ID or si.parse_session_notices_chat_id(chat) is not None:
+        return "notices"  # the default account's notices chat, or a session identity's own (session:<id>:notices)
     if request_chat_address(chat) is not None:
         return "request"
     return "work" if work_chat_address(chat) is not None else "peer"
@@ -311,11 +313,24 @@ def _base_settings() -> Settings:
     return Settings.load(config_extra())
 
 
+def session_chat_account() -> Optional[str]:
+    """The session identity whose Tokenbar chat runs (session_identity.session_chat_account: its peer chats and its
+    notices chat), or None anywhere else (and where the chat cannot be read)."""
+    got = _session_chat()
+    return si.session_chat_account(got[1]) if got is not None and got[0] == PLATFORM else None
+
+
 def _settings() -> Settings:
     """The install's settings for the running session: its own bound identity's credentials file when it has one
-    (session_identity.session_settings), else the default account's. Every tool reaches its account, its state dir
-    (inbox, approval record, policy, contacted and request records) and its shown held facts through this path."""
-    return si.session_settings(_base_settings())
+    (session_identity.session_settings), else the default account's. In a Tokenbar chat of a session identity (its notices
+    chat, its peer chats) that identity's file (session_identity.account_settings), never the default account's: a
+    binding that cannot be used there raises. Every tool reaches its account, its state dir (inbox, approval record,
+    policy, contacted and request records) and its shown held facts through this path."""
+    base = _base_settings()
+    account = session_chat_account()
+    if account is not None:
+        return si.account_settings(base, account)
+    return si.session_settings(base)
 
 
 # ── Hermes' skill and memory stores ──────────────────────────────────────────────────────────────────
@@ -649,7 +664,8 @@ def no_account_text(s: Settings) -> str:
         return ("Tokenbar: this account is not registered yet (the tokenbar platform registers it when the gateway "
                 "connects); try again in a few seconds.")
     return (f"Refused: no Tokenbar account yet (no credentials at {s.credentials_path}). "
-            "Enable the tokenbar platform with TOKENBAR_AUTO_REGISTER=true, or write the credentials file.")
+            "Enable the tokenbar platform with TOKENBAR_AUTO_REGISTER=true, or write the credentials file; "
+            "\"/tokenbar_account register [name]\" gives this session an account of its own.")
 
 
 def _adapter():
@@ -811,8 +827,9 @@ async def _beer_now() -> str:
 
 
 SESSION_IDENTITY_LINE = (
-    "identity: this session's own Tokenbar account (bound to this session; other sessions keep their own). Messages to it "
-    "arrive in this session's inbox (tokenbar_inbox, tokenbar_conversation), not as chats of their own.")
+    "identity: this session's own Tokenbar account (bound to this session; other sessions keep their own). A message to it "
+    "from an admitted sender opens an isolated peer chat of this account's own; anything else waits in this session's "
+    "inbox (tokenbar_inbox); read either with tokenbar_conversation.")
 
 
 @_run("tokenbar_whoami")
@@ -995,7 +1012,7 @@ async def tokenbar_inbox(args: dict) -> str:
     for m in shown:
         why = {"not_allowlisted": "sender not on your allowlist", "sender_unresolved": "sender unresolved",
                "self": "sent by this account",
-               si.SESSION_KEPT_REASON: "kept for this session's own account, which opens no chat turn"}.get(
+               si.SESSION_KEPT_REASON: "kept for this session's own account while no gateway turn could open"}.get(
                    reasons.get(m["id"], ""), "not shown yet")
         # The platform's payment line stands before the wrapper (receive.with_beer_mark), never inside it.
         parts.append(rc.with_beer_mark(m, f"(no turn: {why})\n" + rc.wrap_untrusted(
@@ -1255,9 +1272,9 @@ async def _invite_create(args: dict) -> str:
         elif _adapter() is None:
             kept = "\nThe purpose was not kept: no live Tokenbar adapter runs in this process."
         else:
-            # A session identity opens no chat of its own (adapter.SessionReceiver): nothing here would show the purpose.
-            kept = ("\nThe purpose was not kept: this session's own account opens no chat of its own; the invited agent's "
-                    "messages arrive in this session's inbox (tokenbar_inbox).")
+            # No receiver for this account runs in this gateway (adapter.SessionReceiver): nothing here would show it.
+            kept = ("\nThe purpose was not kept: no receiver for this account runs in this gateway; the invited agent's "
+                    "messages wait in this session's inbox (tokenbar_inbox).")
     return text + kept
 
 
@@ -1521,16 +1538,17 @@ def _registered_text(record: dict) -> str:
              "are admitted" if record.get("rules") == "set"
              else f"the default receiver rules are {record.get('rules')}; set them with tokenbar_allowlist_set")
     receiving = record.get("receiving")
-    live = {"started": "this gateway receives its messages now",
+    live = {"started": "this gateway receives its messages now, no restart needed",
             "running": "this gateway receives its messages already",
             "no adapter": "the gateway starts receiving its messages when it next connects"}.get(
                 str(receiving), f"receiving is not running ({receiving}); the gateway retries when it next connects")
     tight = (" Approval: human (the default account's tighten applies to it too; \"/tokenbar_approval unlock\" in this "
              "session removes it)." if record.get("tightened") else "")
     return (f"Registered {record['address']} for this session; it stays bound to this session (a restart or a resume "
-            f"keeps it). Credentials: {record['credentials_path']} (mode 0600). Rules: {rules}. Receiving: {live}; its "
-            "messages wait in this session's inbox (tokenbar_inbox, tokenbar_conversation), never as chats of their own."
-            f"{tight}")
+            f"keeps it). Credentials: {record['credentials_path']} (mode 0600). Rules: {rules}. Receiving: {live}. A "
+            "message from an admitted sender (allowlisted, a reply to this account's own message, or one you released "
+            "from hold) opens an isolated peer chat of this account's own, never this chat; every other message waits in "
+            f"this session's inbox (tokenbar_inbox).{tight}")
 
 
 _MASTER_TOKEN_RE = re.compile(r"tbk_live_[0-9A-Za-z]{32}")

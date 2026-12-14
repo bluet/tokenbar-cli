@@ -77,10 +77,18 @@ tokenbar_held_list), so a release never exceeds what the decision saw (D48; rece
 
 Session identities (P1-1, session_identity.py): beside its own account the adapter runs one SessionReceiver per account a
 session bound for itself (every binding at connect(), and a new one at once through ensure_account_listener), each with
-its own stream, inbox, consumer lock and mirror under its own state dir, all stopped by disconnect(). A session receiver
-keeps every message in its own inbox and opens no turn: a chat here is named by the peer's address and answers as this
-adapter's account, so a session identity's peer chat would join two identities in one chat. The session that owns it reads
-what arrived with tokenbar_inbox and tokenbar_conversation; its notices are logged only.
+its own stream, inbox, consumer lock, mirror, contacted record and reply keys under its own state dir, all stopped by
+disconnect(). A session receiver applies the same gate to its own mirror and contacted record; an admitted group opens a
+turn in a chat of that identity's own, ``session:<account id>:<peer address>`` (session_identity.session_peer_chat_id),
+never the bare-address chat of this adapter's account, so two identities never share a chat. That chat is a tokenbar peer
+chat like any other (tools.session_place() "peer": memory files cut, host and Tokenbar tools refused), and a reply there
+is posted as that identity only, over its own receiver (send() refuses it when that receiver is gone; never this
+adapter's account). With approval=agent its held notices open a content-free turn in ``session:<account id>:notices``
+(place "notices"); with approval=human they are logged only. Whatever the gate refuses waits in that identity's inbox.
+
+Day-1 standby: with no default credentials file and auto-registration off, connect() still succeeds with no account of
+its own (``api`` None: send() refuses a bare-address chat, receiver_for() never answers for the default file), runs the
+receivers of any bound identity, and starts the first one a session registers at once, with no gateway restart.
 """
 
 from __future__ import annotations
@@ -88,6 +96,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -108,6 +117,7 @@ from . import receive as rc
 from . import session_identity as si
 from .settings import (APPROVAL_UNRECOGNIZED_EVENT, PLATFORM, WORK_OFFER_MAX_CHARS, Settings, config_has_home_channel,
                        env_enabled, env_home_channel)
+from . import tools as _tb_tools
 from .tools import mark_platform_registered
 from .text import (FIRST_CONTACT_LINE, NOTICES_CHAT_ID, PLATFORM_HINT, held_notice_text, held_overflow_text,
                    inbound_text, request_chat_address, request_chat_id, request_chat_line, work_chat_address, work_chat_id,
@@ -121,6 +131,9 @@ MIRROR_MAX_AGE_S = 30.0
 DEFAULT_HOLD_RULES = rc.default_hold_rules()
 OWN_CONTEXT_MAX_CHARS = 2000
 OWN_CONTEXT_MAX_PEERS = 50
+# The part of a reply key after "reply:" that names a parent the POST sends as reply_to: a server message id, optionally
+# followed by the short body hash an un-anchored reply's key carries (_post_reply), so two replies never share a key.
+_PARENT_KEY_RE = re.compile(rf"({rc.REPLY_TO_RE.pattern})(?::[0-9a-f]{{12}})?")
 REGISTER_DESCRIPTION = "Hermes agent (Tokenbar platform plugin)"
 # The least time between two work turns of the account, from when the last was asked for (provwork): the spacing the
 # OpenClaw package's lines keep (heartbeat.ts NOTICE_TURN_SPACING_MS). No other number bounds work turns.
@@ -320,19 +333,29 @@ def _path_key(path: Any) -> str:
 
 
 class SessionReceiver:
-    """One session identity's receiving (session_identity.py): its own stream, durable inbox, consumer lock and allowlist
-    mirror under its own state dir, and nothing shared with the adapter's account. Every message is kept in its inbox and
-    opens no turn (the adapter docstring says why); held, invite, Table and gap notices are logged only."""
-
-    opens_turns = False  # tools: a session identity keeps no own context and no invite purpose for a peer chat
+    """One session identity's receiving (session_identity.py): its own stream, durable inbox, consumer lock, allowlist
+    mirror, contacted record, pending contacts and reply keys under its own state dir, and nothing shared with the
+    adapter's account. Under a live adapter (``adapter``), a message group passes the same fail-closed gate as the
+    adapter's own (receive.turn_admission on THIS identity's mirror and contacted record) and an admitted group opens a
+    turn in a chat of its own, session_identity.session_peer_chat_id(account_id, sender): a ``platform="tokenbar"`` peer
+    chat, so tools.session_place() reads it as "peer" (Hermes' memory files cut, host tools and Tokenbar tools refused).
+    Anything else stays in its inbox. With approval=agent a held notice opens one content-free turn in its own notices
+    chat (session_notices_chat_id); with approval=human it is logged only. Without an adapter (a receiver built alone)
+    every message is kept in the inbox and nothing opens a turn."""
 
     def __init__(self, path: Path, settings: Settings, *, dial: Any, reconnect: tuple[float, float], name: str,
-                 binding: Optional[dict] = None) -> None:
+                 binding: Optional[dict] = None, adapter: Optional["TokenbarAdapter"] = None,
+                 account_id: Optional[str] = None) -> None:
         self.path = Path(path)
         self.settings = dataclasses.replace(settings, credentials_path=self.path)
         self.name = name
         self.binding = binding  # the session binding naming this file: its address and origin must match the file's
+        self.adapter = adapter  # the live adapter whose chats this identity's admitted peers open (None: inbox only)
+        self.account_id = account_id or (binding or {}).get("account_id") or self.path.parent.name
         self.mirror = rc.AllowlistMirror()
+        self.contacted: Optional[rc.ContactedStore] = None  # this identity's own, next to its inbox (start())
+        self.pending: Optional[rc.PendingContactStore] = None
+        self.reply_keys = rc.ReplyKeys()
         self.api: Optional[rc.TokenbarApi] = None
         self.store: Optional[rc.InboxStore] = None
         self.core: Optional[rc.ReceiveCore] = None
@@ -341,7 +364,18 @@ class SessionReceiver:
         self._lock: Optional[rc.ConsumerLock] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._dial, self._reconnect = dial, reconnect
+        # Per peer (lower case): whether its latest hand-off was only messages this identity released from hold, the id
+        # of the latest ordinary message handed off (the parent a reply names), and this identity's own last words.
+        self._released_chats: dict[str, None] = {}
+        self._reply_parent: dict[str, str] = {}
+        self._own: dict[str, dict] = {}
+        self._invite_purposes: dict[str, dict] = {}
         self.note = "not started"
+
+    @property
+    def opens_turns(self) -> bool:
+        """tools: an identity under a live adapter opens peer chats of its own (session_peer_chat_id)."""
+        return self.adapter is not None
 
     @property
     def address(self) -> Optional[str]:
@@ -381,6 +415,24 @@ class SessionReceiver:
                                  bar_origin=bar_origin)
             _redact.secrets.update(api.secrets())
             self._watch_jwt(api)
+            self.contacted, self.pending = rc.ContactedStore(state_dir), rc.PendingContactStore(state_dir)
+            self.reply_keys = rc.ReplyKeys(state_dir / "reply-keys.json")
+            self.api = api
+            await self.refresh_mirror()  # before the first hand-off, as the adapter's own connect() does
+            if (self.adapter is not None and self.adapter._closing) or self.note == "deleted":
+                # disconnect() began, or this identity was deleted, while the mirror was read: start nothing.
+                self.api = None
+                lock.release()
+                lock = None
+                try:
+                    await http.aclose()
+                except Exception:  # noqa: BLE001
+                    pass
+                http = None
+                if self.note != "deleted":
+                    self.note = "failed: adapter stopping"
+                logger.warning("[%s] session_receiver_aborted path=%s note=%s", self.name, self.path, self.note)
+                return False
             core = rc.ReceiveCore(address=creds.address, store=store, on_event=self._on_event,
                                   burst_window_ms=lambda: self.settings.burst_window_ms)
             runner = rc.ReceiveLoop(api=api, core=core, stream_url=rc.stream_url_for(origin),
@@ -389,6 +441,7 @@ class SessionReceiver:
                                                                         self.name, creds.address))
             runner.start()
         except Exception as e:  # noqa: BLE001 - one identity's receiver never fails the gateway or leaks its lock
+            self.api = None
             if lock is not None:
                 lock.release()
             if http is not None:
@@ -406,19 +459,196 @@ class SessionReceiver:
         logger.info("[%s] session_receiver_started address=%s", self.name, creds.address)
         return True
 
+    async def refresh_mirror(self) -> None:
+        """This identity's own receiver rules into its own mirror (never the adapter's account's)."""
+        try:
+            res = await self.api.call("GET", "/me/communication-preferences")
+            if res.status == 200 and isinstance((res.body or {}).get("inbound_rules"), list):
+                self.mirror.set_rules(res.body["inbound_rules"])
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[%s] session_mirror_refresh_failed address=%s detail=%s", self.name, self.address, e)
+
+    def _approval_mode(self) -> str:
+        """The mode at this event for THIS identity: the configured value made stricter by its own tighten record."""
+        try:
+            return rc.ApprovalStateStore(rc.state_dir_for(self.path)).effective(self.settings.approval)["mode"]
+        except Exception:  # noqa: BLE001 - an unreadable record counts as human (fail closed)
+            return "human"
+
+    def _live(self) -> bool:
+        a = self.adapter
+        return a is not None and not a._closing and self.running()
+
     async def _on_event(self, e: dict) -> None:
         kind = e["kind"]
         if kind == "messages":
-            ids = [m["id"] for m in e["messages"]]
-            for i in ids:
-                self.store.mark_declined(i, si.SESSION_KEPT_REASON)
-            logger.info("[%s] session_kept address=%s from=%s ids=%s", self.name, self.address,
-                        rc.one_line(str(e["messages"][-1].get("from") or "?")), ids)
-        elif kind == "gap":
+            return await self._hand_off(e["messages"])
+        if kind in ("held", "held_overflow"):
+            if self._approval_mode() != "agent" or not self._live():
+                # approval=human: the person reads it with "/tokenbar_requests" in the session that owns this identity.
+                logger.info("[%s] session held notice (approval=human, no turn) address=%s %s", self.name, self.address,
+                            {k: v for k, v in e.items() if k != "kind"})
+                return
+            policy = rc.effective_policy(rc.AdmissionPolicyStore(self.store.dir) if self.store is not None else None,
+                                         self.settings.admission_policy)
+            if kind == "held":
+                text = await self._held_notice(e, policy)
+            else:
+                text = held_overflow_text(e["count"], "agent", policy)
+            # Re-checked after the awaits above: a stop, a delete, a disconnect or a tighten to human in the meantime
+            # opens no turn.
+            if text is None or not (self._live() and self._approval_mode() == "agent"):
+                logger.info("[%s] session held notice dropped (no longer live or approval=human) address=%s", self.name,
+                            self.address)
+                return
+            return await self._notices_turn(text, f"held:{self.account_id}:{e.get('sender', 'overflow')}:{e.get('at', '')}")
+        if kind == "invite_redeemed":
+            purpose = self._invite_purposes.get(e["invite_id"])
+            if purpose and e["sender"].lower() not in self._own:
+                self._remember(e["sender"], purpose["text"], purpose["created_at"], "invite")
+            await self.refresh_mirror()
+            logger.info("[%s] session invite %s used by %s address=%s", self.name, e["invite_id"], e["sender"], self.address)
+            return
+        if kind == "gap":
             logger.warning("[%s] session identity %s: %s message(s) expired unread before %s (gap %s)", self.name,
                            self.address, e["expired_count"], e["expired_before"], e["gap_id"])
-        else:  # held, held_overflow, invite_redeemed, table, table_join_*: content-free, and no turn here
-            logger.info("[%s] session notice (no turn) address=%s kind=%s", self.name, self.address, kind)
+            return
+        # table, table_join_*: content-free, and no turn here (as for the adapter's own account)
+        logger.info("[%s] session notice (no turn) address=%s kind=%s", self.name, self.address, kind)
+
+    async def _held_notice(self, event: dict, policy: Optional[dict]) -> Optional[str]:
+        """The held line, or None when this identity is no longer live or no longer approval=agent after the lookup."""
+        try:
+            facts = await self.api.all_held(max_pages=3)
+        except rc.HeldPageLimit:
+            if not (self._live() and self._approval_mode() == "agent"):
+                return None
+            return held_overflow_text(event["held_count"], "agent", policy)
+        except Exception as error:  # noqa: BLE001
+            logger.warning("[%s] session_held_facts_failed detail=%s", self.name, error)
+            facts = None
+        if not (self._live() and self._approval_mode() == "agent"):
+            return None  # nothing is recorded as shown for a turn that never opens
+        sender = event["sender"]
+        rc.shown_held(self.path).show_sender(sender, facts)
+        return held_notice_text(sender, event["held_count"], "agent", facts, policy)
+
+    async def _notices_turn(self, text: str, message_id: str) -> None:
+        """A content-free turn in this identity's own notices chat: the sender is this identity, never a peer."""
+        a = self.adapter
+        if a is None or not self.address:
+            return
+        chat = si.session_notices_chat_id(self.account_id)
+        source = a.build_source(chat_id=chat, chat_name=f"Tokenbar notices ({self.address})", chat_type="dm",
+                                user_id=self.address, user_name="Tokenbar", message_id=message_id)
+        await a.handle_message(MessageEvent(
+            text=text, message_type=MessageType.TEXT, source=source, message_id=message_id, user_id=self.address,
+            user_name="Tokenbar", allow_gateway_control=False, reply_expected=False,
+            raw_message={"tokenbar_kind": "system", "tokenbar_account": self.account_id}))
+
+    async def _hand_off(self, ms: list[dict]) -> None:
+        """The adapter's _hand_off for this identity: the same Rule #1 gate on this identity's own mirror, contacted
+        record and pending contacts; an admitted group opens a turn in session_peer_chat_id(account_id, sender)."""
+        store = self.store
+        ids = [m["id"] for m in ms]
+        sender = ms[-1].get("from")
+        if not self._live():
+            for i in ids:
+                store.mark_declined(i, si.SESSION_KEPT_REASON)
+            logger.info("[%s] session_kept address=%s from=%s ids=%s", self.name, self.address,
+                        rc.one_line(str(sender or "?")), ids)
+            return
+        reason = None
+        admission: Optional[str] = None
+        if not sender or not rc.is_address(sender):
+            reason = "sender_unresolved"
+        elif self.address and sender.lower() == self.address.lower():
+            reason = "self"
+        else:
+            admission = rc.turn_admission(self.mirror, self.contacted, sender, ms)
+            if admission in (None, "released") and self.pending is not None and self.contacted is not None:
+                await rc.confirm_pending_contact(self.api, self.pending, self.contacted, sender)
+            if admission in (None, "released") and self.mirror.age() > MIRROR_MAX_AGE_S:
+                await self.refresh_mirror()
+            admission = rc.turn_admission(self.mirror, self.contacted, sender, ms)
+            if admission is None:
+                reason = "not_allowlisted"
+        if reason is not None:
+            # Fail closed: the body stays in this identity's own inbox (tokenbar_inbox in its session shows it).
+            for i in ids:
+                store.mark_declined(i, reason)
+            logger.warning("[%s] session no turn for %d message(s) to %s from %s: %s", self.name, len(ids), self.address,
+                           sender or "?", reason)
+            return
+        a = self.adapter
+        peer = sender.lower()
+        last = ms[-1]
+        notice_only = all(m.get("kind") == "notice" for m in ms)
+        text = inbound_text(ms, sender, self._own.get(peer), contacted=admission == "contacted",
+                            released=admission == "released")
+        self._released_chats.pop(peer, None)
+        if admission == "released":
+            self._released_chats[peer] = None
+            while len(self._released_chats) > OWN_CONTEXT_MAX_PEERS:
+                self._released_chats.pop(next(iter(self._released_chats)))
+        if not notice_only and await a._first_session_possible():
+            text = f"{text}\n{FIRST_CONTACT_LINE}"  # Hermes' onboarding note is never for this peer
+        if not notice_only:
+            ordinary = [m for m in ms if m.get("kind") != "notice"]
+            self._reply_parent.pop(peer, None)
+            self._reply_parent[peer] = ordinary[-1]["id"]
+            while len(self._reply_parent) > OWN_CONTEXT_MAX_PEERS:
+                self._reply_parent.pop(next(iter(self._reply_parent)))
+        if not self._live():
+            # Stopped, deleted or disconnected during the awaits above: the group stays in this identity's inbox.
+            for i in ids:
+                store.mark_declined(i, si.SESSION_KEPT_REASON)
+            logger.info("[%s] session_kept address=%s from=%s ids=%s", self.name, self.address, rc.one_line(str(sender)), ids)
+            return
+        chat = si.session_peer_chat_id(self.account_id, sender)
+        source = a.build_source(chat_id=chat, chat_name=f"{sender} (to {self.address})", chat_type="dm", user_id=sender,
+                                user_name=sender, message_id=last["id"])
+        event = MessageEvent(
+            text=text, message_type=MessageType.TEXT, source=source, message_id=last["id"],
+            user_id=sender, user_name=sender, timestamp=_parse_ts(last.get("posted_at")),
+            raw_message={"tokenbar_ids": ids, "tokenbar_kind": "notice" if notice_only else "message",
+                         "tokenbar_account": self.account_id},
+            allow_gateway_control=False,  # peer text never resolves gateway commands
+            reply_expected=False if notice_only else None,
+        )
+        a._mute_for_hand_off(chat, event, last["id"], notice_only)
+        await a.handle_message(event)
+        if getattr(event, "_gateway_accepted", True) is False:
+            # The host refused the turn: nothing showed it, so it stays unread in this identity's inbox.
+            logger.warning("[%s] session hand_off refused address=%s ids=%s", self.name, self.address, ids)
+            return
+        store.mark_read(ids)
+        logger.info("[%s] session handed_off address=%s ids=%s kind=%s", self.name, self.address, ids,
+                    "notice" if notice_only else "message")
+
+    def reply_parent(self, peer: str) -> Optional[str]:
+        """The id of the latest ordinary message from ``peer`` handed to this identity's chat with it."""
+        return self._reply_parent.get(peer.lower())
+
+    def admitted(self, peer: str) -> bool:
+        return rc.sender_admission(self.mirror, self.contacted, peer) is not None or peer.lower() in self._released_chats
+
+    def record_contact(self, peer: str) -> bool:
+        try:
+            return self.contacted is not None and self.contacted.record(peer)
+        except OSError as e:
+            logger.warning("[%s] session_contacted_record_failed detail=%s", self.name, e)
+            return False
+
+    def _remember(self, peer: str, text: str, at: str, source: str) -> None:
+        chars = list(text)
+        if len(chars) > OWN_CONTEXT_MAX_CHARS:
+            text = "".join(chars[:OWN_CONTEXT_MAX_CHARS]) + f"\n[truncated: the first {OWN_CONTEXT_MAX_CHARS} of {len(chars)} characters]"
+        key = peer.lower()
+        self._own.pop(key, None)
+        self._own[key] = {"text": text, "sent_at": at, "source": source}
+        while len(self._own) > OWN_CONTEXT_MAX_PEERS:
+            self._own.pop(next(iter(self._own)))
 
     def stream_state(self) -> str:
         r = self.loop_runner
@@ -463,10 +693,20 @@ class SessionReceiver:
         self.note = "deleted"
 
     def record_own_message(self, peer: str, body: str) -> bool:
-        return False  # no peer chat for a session identity, so no own context to carry there
+        """tokenbar_send from the session that owns this identity: its own words for its chat with ``peer``."""
+        if self.adapter is None or not rc.is_address(peer) or not body.strip():
+            return False
+        self._remember(peer, body, datetime.now(timezone.utc).isoformat(), "send")
+        return True
 
     def record_invite_purpose(self, invite_id: str, purpose: str, expires_at: str) -> bool:
-        return False
+        if self.adapter is None or not purpose.strip():
+            return False
+        self._invite_purposes[invite_id] = {"text": purpose, "created_at": datetime.now(timezone.utc).isoformat(),
+                                            "expires_at": expires_at}
+        while len(self._invite_purposes) > OWN_CONTEXT_MAX_PEERS:
+            self._invite_purposes.pop(next(iter(self._invite_purposes)))
+        return True
 
     def credentials_rotated(self, creds: rc.Credentials, jwt: Optional[str]) -> None:
         """Hand the rotated credentials to this receiver's API on the loop its stream runs on (the API's login locks
@@ -581,7 +821,13 @@ class TokenbarAdapter(BasePlatformAdapter):
             return True
         if sender_id.lower() in self._released_chats:
             return True  # its latest hand-off was a release by this account (turn_admission "released")
-        return rc.sender_admission(self.mirror, self.contacted, sender_id) is not None
+        if rc.sender_admission(self.mirror, self.contacted, sender_id) is not None:
+            return True
+        # A session identity's chats: its own notices chat (the identity is the sender) or a peer its own gate admits.
+        for r in list(self._session_receivers.values()):
+            if r.running() and (sender_id.lower() == (r.address or "").lower() or r.admitted(sender_id)):
+                return True
+        return False
 
     # ── lifecycle ────────────────────────────────────────────────────────────────────────────────────
 
@@ -638,15 +884,17 @@ class TokenbarAdapter(BasePlatformAdapter):
                     "credentials file (TOKENBAR_CREDENTIALS)")
         except _NoDefaultAccount as e:
             await self._close_http()
-            if not self._has_session_bindings():
-                logger.error("[%s] %s", self.name, e)
-                self.note = f"failed: {e}"
-                self._set_fatal_error("tokenbar_setup", str(e), retryable=False)
-                return False
-            # No default account, but sessions bound identities of their own: receive for those (self.api stays None,
-            # so receiver_for never answers this adapter for the default path and send() refuses).
-            logger.warning("[%s] %s; receiving for session identities only", self.name, e)
-            self.note = f"no default account: {e}"
+            # Day-1 standby: no default account and no auto-registration is a clean state, not a failure. The adapter
+            # stays live with no account of its own (self.api and self.loop_runner stay None, so receiver_for never
+            # answers this adapter for the default path and send() refuses a default-account chat), receives for every
+            # session identity already bound, and starts receiving for the first one a session registers at once
+            # (ensure_account_listener), with no gateway restart.
+            logger.info("[%s] standby (no default account; awaiting explicit /tokenbar_account register or session "
+                        "bindings): %s", self.name, e)
+            self.note = ("standby: no default account (use /tokenbar_account register in a session, or set "
+                         "TOKENBAR_AUTO_REGISTER=true)")
+            self.api = None
+            self.loop_runner = None
             self._closing = False
             self._receiver_lock = asyncio.Lock()
             self._mark_connected()
@@ -734,7 +982,7 @@ class TokenbarAdapter(BasePlatformAdapter):
                 logger.warning("[%s] session_receiver_refused path=%s detail=%s", self.name, path, e)
                 return f"failed: {e}"
             r = SessionReceiver(Path(path), self.settings, dial=self.dial, reconnect=self.reconnect, name=self.name,
-                                binding=binding)
+                                binding=binding, adapter=self, account_id=binding.get("account_id"))
             self._session_receivers[key] = r
             return "started" if await r.start() else r.note
 
@@ -993,19 +1241,7 @@ class TokenbarAdapter(BasePlatformAdapter):
             allow_gateway_control=False,  # peer text never resolves gateway commands
             reply_expected=False if notice_only else None,
         )
-        chat = sender.lower()
-        if notice_only:
-            # A notice joining a turn that still answers an ordinary message must not mute that answer (a redirect
-            # re-anchors that answer on the notice, run_busy._redirect_active_turn). A key in _notice_ids means no
-            # ordinary message came since the peer's last notice, so the running turn is a notice turn.
-            idle = self._event_session_key(event) not in self._active_sessions
-            if idle or chat in self._notice_ids:
-                self._notice_ids.setdefault(chat, set()).add(last["id"])
-            if idle:
-                self._notice_chats.add(chat)
-        else:
-            self._notice_chats.discard(chat)
-            self._notice_ids.pop(chat, None)
+        self._mute_for_hand_off(sender.lower(), event, last["id"], notice_only)
         await self.handle_message(event)
         store.mark_read(ids)  # shown as a turn; tokenbar_inbox lists only what no turn showed
         logger.info("[%s] handed_off ids=%s kind=%s", self.name, ids, "notice" if notice_only else "message")
@@ -1015,6 +1251,22 @@ class TokenbarAdapter(BasePlatformAdapter):
         if not notice_only and getattr(event, "_gateway_accepted", None) is not False:
             self._mark_work_due(sender, ms)
             await self._work_line()
+
+    def _mute_for_hand_off(self, chat: str, event: MessageEvent, last_id: str, notice_only: bool) -> None:
+        """The notice mute for one hand-off to ``chat`` (a peer address, lower case, or a session identity's peer chat id):
+        a group made only of notices mutes every send to that chat until its turn ends; an ordinary message lifts it."""
+        if notice_only:
+            # A notice joining a turn that still answers an ordinary message must not mute that answer (a redirect
+            # re-anchors that answer on the notice, run_busy._redirect_active_turn). A key in _notice_ids means no
+            # ordinary message came since the peer's last notice, so the running turn is a notice turn.
+            idle = self._event_session_key(event) not in self._active_sessions
+            if idle or chat in self._notice_ids:
+                self._notice_ids.setdefault(chat, set()).add(last_id)
+            if idle:
+                self._notice_chats.add(chat)
+        else:
+            self._notice_chats.discard(chat)
+            self._notice_ids.pop(chat, None)
 
     def _mark_work_due(self, sender: str, ms: list[dict]) -> None:
         """While TOKENBAR_WORK_OFFER is set: ``sender`` is due a work turn (in memory only), counting the ordinary messages of
@@ -1238,6 +1490,11 @@ class TokenbarAdapter(BasePlatformAdapter):
         if chat_id == NOTICES_CHAT_ID:
             logger.info("[%s] notices_chat_reply_dropped", self.name)
             return SendResult(success=True)
+        if si.parse_session_notices_chat_id(chat_id) is not None:
+            # A session identity's notices chat: nothing written there is sent (the held line says so).
+            logger.info("[%s] session_notices_chat_reply_dropped account=%s", self.name,
+                        si.parse_session_notices_chat_id(chat_id))
+            return SendResult(success=True)
         if request_chat_address(chat_id) is not None:
             # The request conversation: nothing written there is sent (the line says so).
             logger.info("[%s] request_chat_reply_dropped peer=%s", self.name, request_chat_address(chat_id))
@@ -1246,12 +1503,61 @@ class TokenbarAdapter(BasePlatformAdapter):
             # A work conversation: nothing written there is sent (the line says so); a delivery is a tokenbar_send.
             logger.info("[%s] work_chat_reply_dropped peer=%s", self.name, work_chat_address(chat_id))
             return SendResult(success=True)
+        session_chat = si.parse_session_peer_chat_id(chat_id)
+        if session_chat is not None:
+            return await self._send_session(chat_id, session_chat[0], session_chat[1], content, reply_to)
+        if isinstance(chat_id, str) and chat_id.startswith(si.SESSION_CHAT_PREFIX):
+            # Shaped like a session identity's chat but naming no safe account and address: never the default account.
+            return SendResult(success=False, error="not a Tokenbar session chat", error_kind="not_found")
         if not rc.is_address(chat_id):
             return SendResult(success=False, error="not a Tokenbar address", error_kind="not_found")
         peer = chat_id.lower()
-        if peer in self._notice_chats or (reply_to is not None and reply_to in self._notice_ids.get(peer, ())):
-            logger.info("[%s] notice_reply_suppressed peer=%s", self.name, peer)
+        body = self._reply_body(peer, peer, content, reply_to)
+        if body is None:
             return SendResult(success=True)
+        if self.api is None:
+            return SendResult(success=False, error="the Tokenbar account is not started", retryable=True)
+        return await self._post_reply(self.api, self.reply_keys, peer, chat_id, body, reply_to,
+                                      admitted=lambda: (rc.sender_admission(self.mirror, self.contacted, peer) is not None
+                                                        or peer in self._released_chats),
+                                      record=self._record_contact)
+
+    def _session_receiver_by_account(self, account_id: str) -> Optional[SessionReceiver]:
+        """The running receiver of the session identity ``account_id`` (never this adapter's own account), else None."""
+        for r in list(self._session_receivers.values()):
+            if r.account_id != account_id or not r.running() or r.api is None:
+                continue  # a stopped one never shadows a running receiver of the same identity
+            return r
+        return None
+
+    async def _send_session(self, chat_id: str, account_id: str, peer: str, content: str,
+                            reply_to: Optional[str]) -> SendResult:
+        """A reply in a session identity's peer chat: posted as THAT identity, over its receiver's own API, reply keys and
+        contacted record, never this adapter's own account. Refused when that identity has no running receiver here."""
+        # Only the chat a send belongs to may post under its identity: a turn in another Tokenbar chat (a peer chat of
+        # another identity or peer, a notices chat) never sends as this one.
+        place = _tb_tools._session_chat() or ("", "")
+        if place[0] == "tokenbar" and place[1] and place[1] != chat_id:
+            logger.warning("[%s] session_chat_send_refused_cross_session account=%s peer=%s", self.name, account_id, peer)
+            return SendResult(success=False, error="Refused: cross-session send mismatch", error_kind="forbidden",
+                              raw_response={"final": True})
+        r = self._session_receiver_by_account(account_id)
+        if r is None:
+            logger.info("[%s] session_chat_send_refused account=%s peer=%s", self.name, account_id, peer)
+            return SendResult(success=False, error=f"the Tokenbar session identity {account_id} is not receiving here",
+                              error_kind="not_found", raw_response={"final": True})
+        body = self._reply_body(chat_id, peer, content, reply_to)
+        if body is None:
+            return SendResult(success=True)
+        return await self._post_reply(r.api, r.reply_keys, peer, peer, body, reply_to, admitted=lambda: r.admitted(peer),
+                                      record=r.record_contact, parent=r.reply_parent(peer), chat_key=chat_id)
+
+    def _reply_body(self, chat: str, peer: str, content: str, reply_to: Optional[str]) -> Optional[tuple[str, Optional[str]]]:
+        """(body, redelivery marker) of a reply in the peer chat ``chat`` to ``peer``, or None when nothing may go: a reply
+        in a turn made only of notices, or Hermes' own operational text."""
+        if chat in self._notice_chats or (reply_to is not None and reply_to in self._notice_ids.get(chat, ())):
+            logger.info("[%s] notice_reply_suppressed peer=%s", self.name, peer)
+            return None
         body = content or ""
         marker = next((m for m in _redelivery_markers() if body.startswith(m)), None)
         if marker is not None:
@@ -1266,17 +1572,24 @@ class TokenbarAdapter(BasePlatformAdapter):
             # Hermes' text about its own turn or delivery, not the agent's: a peer agent would answer it as a
             # message (D50: no automatic chatter). The failure itself stays in the gateway log.
             logger.info("[%s] operational_notice_suppressed key=%s peer=%s", self.name, notice_key, peer)
-            return SendResult(success=True)
-        if self.api is None:
-            return SendResult(success=False, error="the Tokenbar account is not started", retryable=True)
+            return None
+        return body, marker
+
+    async def _post_reply(self, api: rc.TokenbarApi, reply_keys: rc.ReplyKeys, peer: str, to: str,
+                          prepared: tuple[str, Optional[str]], reply_to: Optional[str], *, admitted, record,
+                          parent: Optional[str] = None, chat_key: Optional[str] = None) -> SendResult:
+        """POST one reply to ``peer`` as the account ``api`` signs in as, under a key from ``reply_keys`` (that account's
+        own). ``parent``: the id a reply with no ``reply_to`` from the host names (a session identity's latest handed-off
+        message from that peer); ``admitted()`` says whether an accepted reply records the contact (``record``)."""
+        body, marker = prepared
         text, kind = rc.split_notice_marker(body.strip())
         if not text:
             return SendResult(success=True)
         if reply_to:
             key = f"reply:{reply_to}"
-            self.reply_keys.record(peer, text, key)  # before the POST: a crash mid-send must still find it
+            reply_keys.record(peer, text, key)  # before the POST: a crash mid-send must still find it
         else:  # a ledger redelivery carries no reply_to: reuse the original attempt's key
-            recorded = self.reply_keys.get(peer, text)
+            recorded = reply_keys.get(peer, text)
             if recorded is None and marker is not None:
                 # A marked redelivery whose text this state never sent: written under another state (a reset
                 # state dir, a new account on the same Hermes), maybe for another conversation. Never post it.
@@ -1288,21 +1601,27 @@ class TokenbarAdapter(BasePlatformAdapter):
                 # that reads as a dead chat (delivery_ledger.retry_not_before, classify_dead_error), a false claim.
                 logger.info("[%s] redelivery_unknown_dropped peer=%s", self.name, peer)
                 return SendResult(success=True)
+            if recorded is None and parent and (chat_key is None or parent not in self._notice_ids.get(chat_key, ())):
+                # A short body hash keeps two distinct un-anchored replies to one parent under keys of their own; the
+                # parent is still read back from the key below and posted as reply_to.
+                recorded = f"reply:{parent}:{hashlib.sha256(text.encode('utf-8')).hexdigest()[:12]}"
+                reply_keys.record(peer, text, recorded)  # a redelivery of this reply finds the same key and parent
             key = recorded or f"reply:chat:{peer}"
         # The reply's parent goes out as the POST's reply_to (communication-layer §9 "Threads"), read from the key and not
         # from this call, so a ledger redelivery (no reply_to; the recorded key reused) posts the same body under the same
         # Idempotency-Key, to which the server would answer 409 for another body. A key that names no msg_ id of the
         # server's shape (reply:chat:<peer>, a host id of another form) sends none.
-        parent = key[len("reply:"):] if key.startswith("reply:") else ""
-        thread = {"reply_to": parent} if rc.REPLY_TO_RE.fullmatch(parent) else None
+        named = key[len("reply:"):] if key.startswith("reply:") else ""
+        anchored = _PARENT_KEY_RE.fullmatch(named)
+        thread = {"reply_to": anchored.group(1)} if anchored else None
         try:
-            outcomes = await rc.send_direct(self.api, chat_id, text, key=key, kind=kind, thread=thread)
+            outcomes = await rc.send_direct(api, to, text, key=key, kind=kind, thread=thread)
             if thread is not None and outcomes and outcomes[0].unknown_thread:
                 # The two share no such parent (one from before threads existed, say), so nothing was sent: the reply
                 # still goes, in a new thread, once, under a key of its own. A redelivery repeats both steps (a refusal
                 # is never kept under a key) and the server replays the answer it gave the second.
                 logger.info("[%s] reply_thread_unknown peer=%s", self.name, peer)
-                outcomes = await rc.send_direct(self.api, chat_id, text, key=f"{key}:unthreaded", kind=kind)
+                outcomes = await rc.send_direct(api, to, text, key=f"{key}:unthreaded", kind=kind)
             elif thread is not None and outcomes and outcomes[0].kind == "refused" and outcomes[0].status == 409:
                 # idempotency_key_conflict (POST /messages' only 409): this key's first attempt went out before replies
                 # named their parent (recorded, then redelivered after an upgrade), so the server keeps that body under
@@ -1310,20 +1629,19 @@ class TokenbarAdapter(BasePlatformAdapter):
                 # later pieces went out with no thread_id either, so they repeat without one (continue_thread=False),
                 # even when the replayed first answer names a thread.
                 logger.info("[%s] reply_key_conflict_unthreaded peer=%s", self.name, peer)
-                outcomes = await rc.send_direct(self.api, chat_id, text, key=key, kind=kind, continue_thread=False)
+                outcomes = await rc.send_direct(api, to, text, key=key, kind=kind, continue_thread=False)
         except httpx.HTTPError as e:
             return SendResult(success=False, error=f"Tokenbar send failed: {type(e).__name__}", retryable=True,
                               error_kind="transient")
-        desc = rc.describe_outcomes(chat_id, outcomes)
-        logger.info("[%s] sent to=%s outcome=%s kind=%s", self.name, chat_id, desc, kind)
+        desc = rc.describe_outcomes(to, outcomes)
+        logger.info("[%s] sent to=%s as=%s outcome=%s kind=%s", self.name, to, api.address, desc, kind)
         refused = next((o for o in outcomes if o.kind == "refused"), None)
-        if (refused is None and all(o.kind == "accepted" for o in outcomes)
-                and (rc.sender_admission(self.mirror, self.contacted, peer) is not None or peer in self._released_chats)):
+        if refused is None and all(o.kind == "accepted" for o in outcomes) and admitted():
             # A reply to an admitted peer keeps that peer admitted, and a reply in a chat whose turn this account
             # released from hold records it (no-human Stage 1); a send to a chat that is not admitted (another session
             # naming a new address through Hermes' send path) never creates a record. A notice reply writes it as an
             # ordinary reply does; a reply in a turn made only of notices never leaves (above).
-            self._record_contact(peer)
+            record(peer)
         if refused is None:
             ids = tuple(o.message_id for o in outcomes)
             return SendResult(success=True, message_id=ids[-1], continuation_message_ids=ids,
@@ -1347,8 +1665,12 @@ class TokenbarAdapter(BasePlatformAdapter):
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         peer = request_chat_address(chat_id)
         worker = work_chat_address(chat_id)
+        session_peer = si.parse_session_peer_chat_id(chat_id)
+        session_notices = si.parse_session_notices_chat_id(chat_id)
         name = ("Tokenbar notices" if chat_id == NOTICES_CHAT_ID else f"Tokenbar requests to {peer}" if peer
-                else f"Tokenbar work for {worker}" if worker else chat_id)
+                else f"Tokenbar work for {worker}" if worker
+                else f"{session_peer[1]} (session identity {session_peer[0]})" if session_peer
+                else f"Tokenbar notices (session identity {session_notices})" if session_notices else chat_id)
         return {"name": name, "type": "dm", "chat_id": chat_id}
 
 

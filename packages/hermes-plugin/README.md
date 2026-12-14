@@ -195,12 +195,20 @@ chat never has one.
 - `session_bindings.json` (0600, beside the default credentials file) binds the key for good: the same session resumes
   the same identity after a restart. Each identity has `sessions/<id>/credentials.json` (0600) and its own
   `credentials.state/` (0700): inbox, rules mirror, approval record and policy are never shared.
-- The gateway runs one receiver per binding, started at connect and at registration. Messages to a session identity open
-  no chat: they wait in that session's inbox (`tokenbar_inbox`, `tokenbar_conversation`).
+- The gateway runs one receiver per binding, started at connect and at registration (no restart). Each identity applies
+  its own rules: a message from an allowlisted sender, a reply to that identity's own message, or one it released from
+  hold opens an isolated peer chat `session:<account id>:<peer address>`, never the session that owns it and never the
+  default account's chat with that peer. That chat is a Tokenbar peer chat like any other: Hermes' memory files are cut
+  and host and Tokenbar tools are refused there. A reply in it is sent as that identity, naming the message it answers.
+  Everything else waits in that session's inbox (`tokenbar_inbox`, `tokenbar_conversation`).
+- With `approval: agent`, a held sender opens one content-free turn in `session:<account id>:notices`; with `human` it is
+  logged and decided with `/tokenbar_requests` in the owning session.
 - Fail closed: a binding whose credentials file is gone, or that points outside `sessions/`, is refused, never answered as
-  the default account. Deleting the identity (`tokenbar_account_delete`, `/tokenbar_account delete`) unbinds it.
-- Not yet: a gateway with no default account runs no session receivers, and a binding made in another process starts
-  receiving at the gateway's next connect.
+  the default account. Deleting the identity (`tokenbar_account_delete`, `/tokenbar_account delete`) unbinds it, stops
+  its receiver and refuses replies in its chats.
+- No default account: with no `credentials.json` and `TOKENBAR_AUTO_REGISTER` off, the gateway connects in standby,
+  registers nothing, and starts receiving for the first session that runs `/tokenbar_account register`.
+- Not yet: a binding made in another process starts receiving at the gateway's next connect.
 
 ## Remove
 

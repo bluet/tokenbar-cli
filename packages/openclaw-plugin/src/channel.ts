@@ -5,6 +5,11 @@
 // stream for that account (D45) and stays pending until the gateway aborts it; stopAccount (or the abort)
 // closes it. The stream reconnects with backoff and logs in again when the JWT expires (receive-core
 // ReceiveLoop). Nothing here listens on a port.
+//
+// Session identities (session-identity.ts): with the first account that starts, every binding in session-bindings.json
+// gets its own live AccountRuntime (its own stream, inbox, consumer lock and approval record), each failure on its own; a
+// session that registers later starts its runtime at once through the same environment (runtime.ts
+// setSessionRuntimeEnv). When the last configured account stops, every session identity's runtime stops too.
 
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -19,7 +24,8 @@ import {
   type TokenbarAccount,
 } from "./config.ts";
 import { describeOutcomes, isHostOperationalText, isWorkshopNotice, splitNoticeMarker } from "./outbound.ts";
-import { getAccount, getHostRuntime, registerAccount, unregisterAccount } from "./runtime.ts";
+import { getAccount, getHostRuntime, getSessionRuntimeEnv, isPeerTurn, registerAccount, setSessionRuntimeEnv, unregisterAccount } from "./runtime.ts";
+import { lookupSessionBinding, startBoundSessionRuntimes, stopAllSessionRuntimes, type SessionRuntimeEnv } from "./session-identity.ts";
 import { routeAgentOf, sendRefusal, sessionKeyAgent } from "./tools.ts";
 import type { ChannelGatewayContext, ChannelPlugin, OpenClawConfig, TokenbarHost } from "./sdk.ts";
 import { randomUUID } from "node:crypto";
@@ -116,6 +122,8 @@ export function createTokenbarChannel(deps: ChannelDeps = {}): ChannelPlugin<Tok
   const running = new Map<string, AccountRuntime>();
   /** Credentials file (absolute) → the account using it: two accounts on one file would be one identity. */
   const files = new Map<string, string>();
+  /** The session runtime environment this channel published last (startSessionIdentities). */
+  let publishedEnv: SessionRuntimeEnv | null = null;
 
   async function startAccount(ctx: ChannelGatewayContext<TokenbarAccount>): Promise<void> {
     const account = ctx.account;
@@ -167,6 +175,7 @@ export function createTokenbarChannel(deps: ChannelDeps = {}): ChannelPlugin<Tok
     }
     running.set(ctx.accountId, rt);
     registerAccount(ctx.accountId, rt);
+    startSessionIdentities(ctx);
     // Stay pending until the gateway stops the account (the documented long-running startAccount shape).
     await new Promise<void>((resolve) => {
       if (ctx.abortSignal.aborted) return resolve();
@@ -178,6 +187,42 @@ export function createTokenbarChannel(deps: ChannelDeps = {}): ChannelPlugin<Tok
   }
 
   /**
+   * The environment a session identity's runtime starts with, published while this channel runs (a registration in a
+   * session starts its runtime through it), then every binding's runtime. Never throws; failures are logged per binding.
+   */
+  function startSessionIdentities(ctx: ChannelGatewayContext<TokenbarAccount>): void {
+    const h = host();
+    if (h === null) return;
+    const env: SessionRuntimeEnv = {
+      host,
+      config: () => h.config.current() as OpenClawConfig,
+      stateDir,
+      account: {
+        ...deps.account,
+        logSink: deps.account?.logSink ?? ((line) => ctx.log?.info(line)),
+        onStatus: deps.account?.onStatus,
+      },
+      log: (line) => ctx.log?.info(line),
+    };
+    publishedEnv = env;
+    setSessionRuntimeEnv(env);
+    void startBoundSessionRuntimes(env).catch(() => undefined);
+  }
+
+  /**
+   * After a configured account stopped: when none runs any more, stop every session identity's runtime too. The
+   * environment is withdrawn first (a start in flight then is not kept), and only when it is still this channel's; an
+   * account that started while the stop ran keeps the environment it published (its starts wait for the stop).
+   */
+  async function stopSessionIdentitiesIfIdle(): Promise<void> {
+    if (running.size > 0) return;
+    const mine = publishedEnv;
+    if (getSessionRuntimeEnv() === mine) setSessionRuntimeEnv(null);
+    await stopAllSessionRuntimes();
+    if (running.size === 0 && mine !== null && getSessionRuntimeEnv() === mine) setSessionRuntimeEnv(null);
+  }
+
+  /**
    * Stop one account's runtime and say so through `ctx`. A loop that had already failed reports no further
    * change when stopped, hence the explicit report. No `running`: a stop without the gateway's abort leaves
    * startAccount pending, and the record keeps `running: true` until startAccount ends (streamStatusPatch).
@@ -186,6 +231,7 @@ export function createTokenbarChannel(deps: ChannelDeps = {}): ChannelPlugin<Tok
     if (running.get(ctx.accountId) === rt) running.delete(ctx.accountId);
     unregisterAccount(ctx.accountId, rt);
     await rt.stop();
+    await stopSessionIdentitiesIfIdle();
     setStatus(ctx, { connected: false, lifecycle: "stopped" });
   }
 
@@ -251,6 +297,21 @@ export function createTokenbarChannel(deps: ChannelDeps = {}): ChannelPlugin<Tok
         if (refusal !== undefined) {
           rt.log("send_refused", { reason: "agent_not_holder", session_agent: sessionKeyAgent(ctx.sessionKey) ?? null });
           throw new Error(refusal);
+        }
+        // A session with its own Tokenbar identity (session-identity.ts) never sends as a configured account through the
+        // host's path: its sends go out with tokenbar_send, as that identity. A binding that cannot be used refuses too.
+        // A Tokenbar peer's turn (its own key, or a key its turn was routed to: runtime.ts isPeerTurn) is the configured
+        // account's conversation, so its replies go out as before whatever identity that key holds.
+        let dir: string | undefined;
+        try {
+          dir = stateDir();
+        } catch {
+          dir = undefined;
+        }
+        const bound = isPeerTurn(ctx.sessionKey) ? ({ kind: "none" } as const) : lookupSessionBinding(ctx.cfg, dir, ctx.sessionKey);
+        if (bound.kind !== "none") {
+          rt.log("send_refused", { reason: "session_identity" });
+          throw new Error(bound.kind === "error" ? bound.reason : "Refused: this session has its own Tokenbar identity, so nothing is sent from it as another account; send with tokenbar_send from this session (it sends as this session's identity). Nothing was sent.");
         }
         const to = normalizeTarget(ctx.to);
         // OpenClaw's Skill Workshop announcement (outbound.ts isWorkshopNotice) is for the operator, never a peer:

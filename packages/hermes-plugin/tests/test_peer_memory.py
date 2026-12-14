@@ -714,11 +714,12 @@ async def test_the_gateway_start_logs_peer_memory_files(caplog, monkeypatch, tmp
         monkeypatch.delenv(ENV, raising=False)
     else:
         monkeypatch.setenv(ENV, env)
-    # No credentials file and no auto-registration: connect logs its start lines, then stops without a network call.
+    # No credentials file and no auto-registration: connect logs its start lines, then enters standby (no account of
+    # its own) without a network call.
     cfg = PlatformConfig(enabled=True, extra={"credentials_path": str(tmp_path / "none" / "credentials.json"), **extra})
     a = adapter_mod.TokenbarAdapter(cfg)
     with caplog.at_level(logging.INFO):
-        assert await a.connect() is False
+        assert await a.connect() is True and a.api is None
     hits = [r.getMessage() for r in caplog.records if "peer_memory_files=" in r.getMessage()]
     assert hits == [f"[{a.name}] peer_memory_files={shown}"]
     host = [r.getMessage() for r in caplog.records if "peer_host_tools=" in r.getMessage()]
@@ -728,3 +729,4 @@ async def test_the_gateway_start_logs_peer_memory_files(caplog, monkeypatch, tmp
     with caplog.at_level(logging.INFO):
         await a.connect(is_reconnect=True)
     assert not [r for r in caplog.records if "peer_memory_files=" in r.getMessage()]
+    await a.disconnect()

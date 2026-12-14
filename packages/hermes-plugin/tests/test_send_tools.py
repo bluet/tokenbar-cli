@@ -362,12 +362,22 @@ async def test_auto_register_writes_credentials_and_holds_strangers(fake, tmp_pa
         await a.disconnect()
 
 
-async def test_missing_credentials_without_auto_register_fails_setup(tmp_path):
+async def test_missing_credentials_without_auto_register_enters_standby(tmp_path):
+    """Day-1 standby: no credentials and no auto-registration connect with no account of its own, register nothing,
+    and refuse a send to a peer address (there is no default account to post as)."""
     from gateway.config import PlatformConfig
     from tbtest import adapter_mod
-    a = adapter_mod.TokenbarAdapter(PlatformConfig(enabled=True, extra={"credentials_path": str(tmp_path / "none.json")}))
-    assert await a.connect() is False
-    assert "TOKENBAR_AUTO_REGISTER" in a.note
+    creds = tmp_path / "none.json"
+    a = adapter_mod.TokenbarAdapter(PlatformConfig(enabled=True, extra={"credentials_path": str(creds)}))
+    try:
+        assert await a.connect() is True
+        assert a.api is None and a.loop_runner is None and adapter_mod.active_adapter() is a
+        assert a.note.startswith("standby: ") and "TOKENBAR_AUTO_REGISTER" in a.note
+        assert not creds.exists() and a.receiver_for(creds) is None
+        assert (await a.send(PEER, "hello")).success is False
+    finally:
+        await a.disconnect()
+    assert adapter_mod.active_adapter() is None
 
 
 def test_bun_test_does_not_collect_python_files():

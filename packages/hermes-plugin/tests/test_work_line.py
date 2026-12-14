@@ -529,7 +529,8 @@ async def test_the_gateway_start_logs_work_offer_set_or_none_never_the_text(capl
         cfg = PlatformConfig(enabled=True, extra={"credentials_path": str(tmp_path / "none" / "credentials.json"), **extra})
         a = adapter_mod.TokenbarAdapter(cfg)
         with caplog.at_level(logging.INFO):
-            assert await a.connect() is False
+            assert await a.connect() is True and a.api is None  # standby: no account of its own
+        await a.disconnect()
         lines = [r.getMessage() for r in caplog.records]
         assert [m for m in lines if "work_offer=" in m] == [f"[{a.name}] work_offer={shown}"]
         assert len([m for m in lines if "work_offer_too_long" in m]) == (1 if shown == "none" and extra else 0)

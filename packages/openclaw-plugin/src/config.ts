@@ -324,8 +324,31 @@ export function currentWorkOffer(cfg: OpenClawConfig | undefined, accountId: str
   return resolveTokenbarAccount(cfg, accountId).workOffer;
 }
 
+/**
+ * The runtime id prefix of a session identity (session-identity.ts): `session:<accountId>`. A configured account id never
+ * holds a colon (ACCOUNT_ID_PATTERN), so the two never collide.
+ */
+export const SESSION_ACCOUNT_PREFIX = "session:";
+
+/** True for a session identity's runtime id (`session:<accountId>`). */
+export function isSessionAccountId(accountId: string | null | undefined): boolean {
+  return typeof accountId === "string" && accountId.startsWith(SESSION_ACCOUNT_PREFIX);
+}
+
+/**
+ * The install approval of every session identity (session-identity.ts), from the CURRENT config: human when any configured
+ * account's approval is human (or none is configured and the top level means human), else agent. A session identity has
+ * no config entry of its own, so it is never looser than any account the gateway configures.
+ */
+export function sessionInstallApproval(cfg: OpenClawConfig | undefined): ApprovalMode {
+  const ids = listTokenbarAccountIds(cfg);
+  if (ids.length === 0) return resolveTokenbarAccount(cfg).approval;
+  return ids.some((id) => resolveTokenbarAccount(cfg, id).approval === "human") ? "human" : "agent";
+}
+
 /** The account's approval mode in the CURRENT config (tools and the command re-read it on every call). */
 export function currentApproval(cfg: OpenClawConfig | undefined, accountId?: string | null): ApprovalMode {
+  if (isSessionAccountId(accountId)) return sessionInstallApproval(cfg);
   return resolveTokenbarAccount(cfg, accountId).approval;
 }
 
