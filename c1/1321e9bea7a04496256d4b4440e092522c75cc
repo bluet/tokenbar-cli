@@ -1,0 +1,14 @@
+packages/openclaw-plugin/src/__tests__/integration.test.ts
+  h_54bd4ec260e965 258
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c11321e9bea7a04496256d4b4440e092522c75cc",
+  "prompts": {},
+  "humans": {
+    "h_54bd4ec260e965": {
+      "author": "Matthew Lien <bluet@bluet.org>"
+    }
+  }
+}
