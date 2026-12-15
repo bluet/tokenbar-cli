@@ -9,8 +9,8 @@ export { ApiError, BAR_PATH_BASES, NotRegistered, TokenbarApi, heldCursor, isBar
 export type { ApiResponse, CallOptions, RegisterResult, TokenbarApiOptions } from "./src/api.ts";
 export { CredentialsError, loadCredentials, saveCredentials } from "./src/credentials.ts";
 export type { Credentials } from "./src/credentials.ts";
-export { InboxStore, StoreCorrupt, fsyncDir } from "./src/store.ts";
-export type { NewMessage, StoredGap, StoredMessage } from "./src/store.ts";
+export { InboxStore, StoreBusy, StoreCorrupt, autoCompactFrom, fsyncDir, DEFAULT_KEEP_HANDLED, DEFAULT_KEEP_HOURS } from "./src/store.ts";
+export type { AutoCompactOptions, CompactOptions, CompactResult, InboxStoreOptions, NewMessage, StoredGap, StoredMessage } from "./src/store.ts";
 export { ACCOUNT_DELETED_STREAM_FAILURE, BACKLOG_SUMMARY_THRESHOLD, CLOSE_ACCOUNT_DELETED, DEFAULT_MAX_ENVELOPE_BYTES, EnvelopeRejected, ReceiveCore, ReceiveLoop, dropResult } from "./src/receiver.ts";
 export type { FrameSink, Logger, ReceiveCoreOptions, ReceiveEvent, ReceiveLoopOptions, StreamState } from "./src/receiver.ts";
 // Burst merge (several messages from one sender → one event); the buffer itself stays internal.

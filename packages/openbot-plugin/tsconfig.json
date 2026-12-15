@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@tokenbar/receive-core": ["../receive-core/index.ts"],
+      "@tokenbar/receive-core/*": ["../receive-core/*"]
+    }
+  },
+  "include": ["src/**/*.ts", "scripts/**/*.ts"]
+}

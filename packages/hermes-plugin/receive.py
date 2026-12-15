@@ -39,6 +39,7 @@ import logging
 import os
 import random
 import re
+import threading
 import time
 import unicodedata
 import uuid
@@ -1366,116 +1367,735 @@ def _fsync_dir(path: Path) -> None:
         pass
 
 
-class InboxStore:
-    """Append-only JSONL, fsync'd per record. Records: msg, notified, read, declined, gap, gap_acked.
+DEFAULT_KEEP_HANDLED = 200
+DEFAULT_KEEP_HOURS = 24
+DEFAULT_KEEP_HANDLED_FOR_S = DEFAULT_KEEP_HOURS * 60 * 60
+DEFAULT_AUTO_COMPACT_BYTES = 256 * 1024
+DEFAULT_AUTO_COMPACT_REDUNDANT = 500
+COMPACT_LOCK_GRACE_S = 60.0  # an unreadable lock younger than this may still be mid-write by its holder
+WRITE_LOCK_WAIT_S = 5.0  # how long an append or the load repair waits for the write lock (then fails before any ACK)
+_TAIL_BYTES = 64  # the tail digest refresh() compares: up to this many bytes immediately before the applied offset
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+def _read_at(fd: int, n: int, pos: int) -> bytes:
+    """Up to ``n`` bytes at ``pos``; fewer when the file shrank meanwhile."""
+    out = bytearray()
+    while len(out) < n:
+        chunk = os.pread(fd, n - len(out), pos + len(out))
+        if not chunk:
+            break
+        out += chunk
+    return bytes(out)
 
-    The same record shapes as receive-core's store.ts (a subset: no sender/screened records here).
-    Two instances may share one file (the adapter and the tools): refresh() applies lines others appended.
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _parse_iso(v: Any) -> Optional[float]:
+    if not isinstance(v, str):
+        return None
+    try:
+        d = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return d.timestamp()
+
+
+def _line(rec: dict) -> bytes:
+    """One JSONL record. ASCII escapes only, so a lone surrogate written by store.ts (JSON.stringify keeps it as \\ud800)
+    round-trips instead of raising UnicodeEncodeError."""
+    return json.dumps(rec, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+
+
+# ── the write lock (store.ts acquireWriteLock: the same lock file, the same takeover) ─────────────────────────────
+
+_reap_hook: Optional[Callable[[], None]] = None  # test seam: runs in a takeover before acquiring .reap
+_WRITE_LOCK_WAIT_OVERRIDE: Optional[float] = None  # test seam: the append / load-repair lock wait
+LOCK_MAX_AGE_S = 600.0  # absolute upper bound for any lock whose token is not active here (heals OS PID reuse)
+
+
+def _write_lock_wait_s() -> float:
+    return WRITE_LOCK_WAIT_S if _WRITE_LOCK_WAIT_OVERRIDE is None else _WRITE_LOCK_WAIT_OVERRIDE
+_held_guard = threading.Lock()
+_held_locks: dict[str, threading.Lock] = {}
+_held_by: dict[str, int] = {}  # path key -> the thread holding its write lock (a re-entrant attempt is refused at once)
+_active_tokens: set[str] = set()
+
+
+def _path_lock(key: str) -> threading.Lock:
+    with _held_guard:
+        lk = _held_locks.get(key)
+        if lk is None:
+            lk = _held_locks[key] = threading.Lock()
+        return lk
+
+
+def _take_path_lock(key: str, wait_s: float) -> Optional[threading.Lock]:
+    """This process's per-path lock (store.ts heldHere): None when another thread keeps it past ``wait_s``, or at once
+    when this thread holds it already (never a self-deadlock)."""
+    me = threading.get_ident()
+    with _held_guard:
+        if _held_by.get(key) == me:
+            return None
+    tl = _path_lock(key)
+    if not (tl.acquire(timeout=wait_s) if wait_s > 0 else tl.acquire(blocking=False)):
+        return None
+    with _held_guard:
+        _held_by[key] = me
+    return tl
+
+
+def _release_path_lock(tl: threading.Lock) -> None:
+    with _held_guard:
+        for k, lk in _held_locks.items():
+            if lk is tl:
+                _held_by.pop(k, None)
+                break
+    tl.release()
+
+
+class StoreBusy(OSError):
+    """An append could not take the write lock in time: the record is not stored (and so not ACKed)."""
+
+
+def _read_lock(path: Path) -> Optional[dict]:
+    try:
+        fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    try:
+        st = os.fstat(fd)
+        raw = _read_at(fd, min(4096, st.st_size), 0)
+    finally:
+        os.close(fd)
+    pid: Optional[int] = None
+    token: Optional[str] = None
+    try:
+        v = json.loads(raw)
+        if isinstance(v, dict):
+            if isinstance(v.get("pid"), int) and not isinstance(v.get("pid"), bool) and v["pid"] > 0:
+                pid = v["pid"]
+            if isinstance(v.get("token"), str) and v["token"]:
+                token = v["token"]
+    except ValueError:
+        pass
+    return {"ino": st.st_ino, "dev": st.st_dev, "mtime": st.st_mtime, "pid": pid, "token": token}
+
+
+def _lock_is_stale(info: dict) -> bool:
+    """Another pid that is not alive, an unreadable lock older than the grace time, a lock naming this pid whose token
+    is not held by this process and is older than the grace time (heals PID-1 container restarts), or any lock whose
+    token is not held here and is older than LOCK_MAX_AGE_S (heals OS PID reuse after a crash)."""
+    age = time.time() - info["mtime"]
+    if info["pid"] is not None and info["token"] is not None:
+        with _held_guard:
+            if info["token"] in _active_tokens:
+                return False
+        if info["pid"] != os.getpid():
+            return not _pid_alive(info["pid"]) or age >= LOCK_MAX_AGE_S
+        return age >= COMPACT_LOCK_GRACE_S
+    return age >= COMPACT_LOCK_GRACE_S
+
+
+def _write_lock_payload(fd: int, token: str) -> None:
+    _write_all(fd, json.dumps({"pid": os.getpid(), "token": token,
+                               "at": datetime.now(timezone.utc).isoformat()}).encode())
+
+
+def _still_holds(held: "_WriteLock") -> bool:
+    try:
+        cur = _read_lock(held.path)
+        return cur is not None and cur["token"] == held.token
+    except OSError:
+        return False
+
+
+def _takeover_stale(lock: Path, token: str) -> str:
+    """Serialize stale-lock takeover under ``<log>.lock.reap``: re-read ``<log>.lock`` under the reaper lock, and only
+    if still stale atomically rename a fresh live lock onto ``<log>.lock``. A live lock is never moved aside and
+    ``<log>.lock`` is never absent. Returns "acquired", "retry", or "busy"."""
+    seen = _read_lock(lock)
+    if seen is None:
+        return "retry"
+    if not _lock_is_stale(seen):
+        return "busy"
+    if _reap_hook is not None:
+        _reap_hook()
+    reap = lock.with_name(f"{lock.name}.reap")
+    reap_token = os.urandom(16).hex()
+    try:
+        rfd = os.open(reap, os.O_CREAT | os.O_EXCL | os.O_WRONLY | _O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        try:
+            r = _read_lock(reap)
+            if r is not None and _lock_is_stale(r):
+                os.unlink(reap)
+                return "retry"
+        except OSError:
+            pass
+        return "busy"
+    except OSError:
+        return "busy"
+    try:
+        try:
+            _write_lock_payload(rfd, reap_token)
+        except BaseException:
+            os.close(rfd)
+            _unlink_quiet(reap)
+            raise
+        os.close(rfd)
+        again = _read_lock(lock)
+        if again is None:
+            return "retry"
+        if not _lock_is_stale(again):
+            return "busy"
+        nxt = lock.with_name(f"{lock.name}.new.{os.getpid()}.{os.urandom(8).hex()}")
+        nfd = os.open(nxt, os.O_CREAT | os.O_EXCL | os.O_WRONLY | _O_NOFOLLOW, 0o600)
+        try:
+            _write_lock_payload(nfd, token)
+        except BaseException:
+            os.close(nfd)
+            _unlink_quiet(nxt)
+            raise
+        os.close(nfd)
+        reap_now = _read_lock(reap)
+        if reap_now is None or reap_now["token"] != reap_token:
+            _unlink_quiet(nxt)
+            return "busy"
+        with _held_guard:
+            _active_tokens.add(token)
+        try:
+            os.replace(nxt, lock)
+        except BaseException:
+            with _held_guard:
+                _active_tokens.discard(token)
+            _unlink_quiet(nxt)
+            raise
+        return "acquired"
+    finally:
+        try:
+            cur = _read_lock(reap)
+            if cur is not None and cur["token"] == reap_token:
+                os.unlink(reap)
+        except OSError:
+            pass
+
+
+class _WriteLock:
+    __slots__ = ("thread_lock", "path", "token")
+
+    def __init__(self, thread_lock: threading.Lock, path: Path, token: str) -> None:
+        self.thread_lock, self.path, self.token = thread_lock, path, token
+
+    def release(self) -> None:
+        try:
+            info = _read_lock(self.path)
+            if info is not None and info["token"] == self.token:
+                os.unlink(self.path)
+        except OSError:
+            pass
+        finally:
+            with _held_guard:
+                _active_tokens.discard(self.token)
+            _release_path_lock(self.thread_lock)
+
+
+def _acquire_write_lock(key: str, log: Path, wait_s: float) -> Optional[_WriteLock]:
+    """The log's write lock: this process's per-path lock, then ``<log>.lock`` (O_CREAT|O_EXCL|O_NOFOLLOW, 0600,
+    {pid, token, at}). None when another holder keeps it past ``wait_s``."""
+    deadline = time.monotonic() + wait_s
+    tl = _take_path_lock(key, wait_s)
+    if tl is None:
+        return None
+    lock = log.with_name(f"{log.name}.lock")
+    token = os.urandom(16).hex()
+    immediate_retries = 0
+    try:
+        while True:
+            try:
+                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY | _O_NOFOLLOW, 0o600)
+            except FileExistsError:
+                outcome = _takeover_stale(lock, token)
+                if outcome == "acquired":
+                    return _WriteLock(tl, lock, token)
+                if outcome == "retry" and immediate_retries < 3:
+                    immediate_retries += 1
+                    continue
+                if time.monotonic() >= deadline:
+                    _release_path_lock(tl)
+                    return None
+                time.sleep(random.uniform(0.005, 0.025))
+                continue
+            try:
+                _write_lock_payload(fd, token)
+            except BaseException:
+                os.close(fd)
+                try:
+                    os.unlink(lock)
+                except FileNotFoundError:
+                    pass
+                raise
+            os.close(fd)
+            with _held_guard:
+                _active_tokens.add(token)
+            return _WriteLock(tl, lock, token)
+    except BaseException:
+        _release_path_lock(tl)
+        raise
+
+
+class _InboxState:
+    __slots__ = ("messages", "order", "senders", "notified", "read", "declined", "screens", "gaps", "pending_acks")
+
+    def __init__(self) -> None:
+        self.messages: dict[str, dict] = {}
+        self.order: list[str] = []
+        self.senders: dict[str, Any] = {}  # store.ts sender records, kept verbatim through a compaction
+        self.notified: set[str] = set()
+        self.read: set[str] = set()
+        self.declined: dict[str, str] = {}
+        self.screens: dict[str, dict] = {}  # store.ts screened records, kept verbatim through a compaction
+        self.gaps: list[dict] = []
+        self.pending_acks: dict[str, Any] = {}  # gap_acked times whose gap line has not been applied yet
+
+
+class InboxStore:
+    """Append-only JSONL, fsync'd per record: receive-core store.ts, on the same file and with the same write lock.
+
+    Records: msg, notified, read, declined, gap, gap_acked, and the store.ts ``sender`` and ``screened`` lines (kept
+    through a compaction; a ``screened`` quarantine decision keeps the message out of unread(), unnotified(),
+    declined_unread() and from_sender(), as in store.ts). Every mutation (an append, the torn-line repair on load, a
+    compaction) holds the log's write lock (store.ts header): a per-path lock in this process, then ``<log>.lock``.
+    refresh() applies lines others appended, and reloads from byte 0 when the log was replaced (another dev:ino),
+    shrank, or the up-to-64 bytes before the applied offset changed. compact() rewrites the log under the lock from
+    what is on disk (same-directory temp file, O_EXCL|O_NOFOLLOW 0600, fsync, rename, directory fsync); a contended
+    compaction answers "busy". ``auto_compact`` (a dict, possibly empty; None or False is off) tries it after a clean
+    refresh().
     """
 
-    def __init__(self, state_dir: Path) -> None:
+    def __init__(self, state_dir: Path, auto_compact: Optional[dict] = None) -> None:
         self.dir = state_dir
         self.path = state_dir / "inbox.jsonl"
         state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(state_dir, 0o700)
-        self._messages: dict[str, dict] = {}
-        self._order: list[str] = []
-        self._notified: set[str] = set()
-        self._read: set[str] = set()
-        self._declined: dict[str, str] = {}
-        self._gaps: list[dict] = []
+        try:
+            self._lock_key = str(Path(os.path.realpath(self.dir)) / self.path.name)
+        except OSError:
+            self._lock_key = str(self.path.absolute())
+        self._s = _InboxState()
         self._applied = 0
+        self._lines = 0
+        self._file_id: Optional[tuple[int, int]] = None
+        self._tail = b""
+        self._auto: Optional[dict] = None
+        if auto_compact is not None and auto_compact is not False:
+            a = dict(auto_compact)
+            self._auto = {"max_bytes": a.get("max_bytes", DEFAULT_AUTO_COMPACT_BYTES),
+                          "max_redundant": a.get("max_redundant", DEFAULT_AUTO_COMPACT_REDUNDANT),
+                          "keep_handled": a.get("keep_handled", DEFAULT_KEEP_HANDLED),
+                          "keep_handled_for_s": a.get("keep_handled_for_s", DEFAULT_KEEP_HANDLED_FOR_S)}
+        self._auto_next_bytes = 0
+        self._auto_next_lines = 0
         self._load()
 
+    @property
+    def auto_compacting(self) -> bool:
+        return self._auto is not None
+
+    # The state lives in one object so a reload can swap it whole; these keep the earlier attribute names.
+    @property
+    def _messages(self) -> dict[str, dict]:
+        return self._s.messages
+
+    @property
+    def _order(self) -> list[str]:
+        return self._s.order
+
+    @property
+    def _notified(self) -> set[str]:
+        return self._s.notified
+
+    @property
+    def _read(self) -> set[str]:
+        return self._s.read
+
+    @property
+    def _declined(self) -> dict[str, str]:
+        return self._s.declined
+
+    @property
+    def _gaps(self) -> list[dict]:
+        return self._s.gaps
+
     def _load(self) -> None:
-        if not self.path.exists():
+        try:
+            fd = os.open(self.path, os.O_RDONLY | _O_NOFOLLOW)
+        except FileNotFoundError:
             return
-        data = self.path.read_bytes()
-        lines = data.split(b"\n")
-        valid = 0
-        for i, line in enumerate(lines):
-            if i == len(lines) - 1:
-                if not line:
-                    break
-                try:  # no trailing newline: a torn append; keep it only if it parses whole
-                    self._apply(json.loads(line))
-                    valid += len(line)
-                    self._write(b"")
-                    valid += 1
-                except ValueError:
-                    os.truncate(self.path, valid)
-                break
+        try:
+            size = os.fstat(fd).st_size
+            torn = size > 0 and _read_at(fd, 1, size - 1) != b"\n"
+            if not torn:
+                self._sync(fd)
+        finally:
+            os.close(fd)
+        if not torn:
+            return
+        # A torn last line (a crash mid-append): repaired under the write lock, on the locked file itself.
+        held = _acquire_write_lock(self._lock_key, self.path, _write_lock_wait_s())
+        if held is None:  # another writer holds the log: apply its whole lines, never truncate unlocked
             try:
-                rec = json.loads(line)
-            except ValueError as e:
-                raise StoreCorrupt(f"inbox store {self.path} is corrupt at line {i + 1}; preserved for recovery") from e
-            self._apply(rec)
-            valid += len(line) + 1
-        self._applied = valid
+                fd = os.open(self.path, os.O_RDONLY | _O_NOFOLLOW)
+            except FileNotFoundError:
+                return
+            try:
+                self._sync(fd)
+            finally:
+                os.close(fd)
+            return
+        try:
+            try:
+                fd = os.open(self.path, os.O_RDWR | os.O_APPEND | _O_NOFOLLOW)
+            except FileNotFoundError:
+                return
+            try:
+                self._repair_tail(fd)
+                self._sync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            held.release()
+
+    def _repair_tail(self, fd: int) -> None:
+        """On the locked fd: a last line without a newline is kept (terminated) when it parses whole, else cut off
+        (ftruncate on this fd); then fsync."""
+        size = os.fstat(fd).st_size
+        if size == 0 or _read_at(fd, 1, size - 1) == b"\n":
+            return
+        clean, hi = 0, size
+        while hi > 0:
+            lo = max(0, hi - 64 * 1024)
+            i = _read_at(fd, hi - lo, lo).rfind(b"\n")
+            if i >= 0:
+                clean = lo + i + 1
+                break
+            hi = lo
+        try:
+            json.loads(_read_at(fd, size - clean, clean))
+            whole = True
+        except ValueError:
+            whole = False
+        if whole:
+            _write_all(fd, b"\n")
+        else:
+            os.ftruncate(fd, clean)
+        os.fsync(fd)
 
     def refresh(self) -> None:
         try:
-            size = self.path.stat().st_size
+            fd = os.open(self.path, os.O_RDONLY | _O_NOFOLLOW)
         except FileNotFoundError:
             return
-        if size <= self._applied:
-            return
-        with open(self.path, "rb") as f:
-            f.seek(self._applied)
-            chunk = f.read(size - self._applied)
-        end = chunk.rfind(b"\n")
-        if end < 0:
-            return
-        for line in chunk[:end].split(b"\n"):
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except ValueError as e:
-                raise StoreCorrupt(f"inbox store {self.path} is corrupt after byte {self._applied}") from e
-            self._apply(rec)
-        self._applied += end + 1
+        try:
+            self._sync(fd)
+        finally:
+            os.close(fd)
+        self._maybe_auto_compact()
 
-    def _apply(self, rec: Any) -> None:
+    def _sync(self, fd: int, from_zero: bool = False) -> None:
+        """Bring this instance up to the whole lines of the open file ``fd``."""
+        st = os.fstat(fd)
+        fid = (st.st_dev, st.st_ino)
+        replaced = from_zero or (self._file_id is not None and fid != self._file_id) or st.st_size < self._applied
+        if not replaced and self._applied > 0:
+            n = min(_TAIL_BYTES, self._applied)
+            replaced = _read_at(fd, n, self._applied - n) != self._tail
+        if replaced:
+            state, lines, end = self._parse(_read_at(fd, st.st_size, 0), "after it was replaced")
+            self._s, self._lines, self._applied = state, lines, end
+            self._auto_next_bytes = self._auto_next_lines = 0
+        elif st.st_size > self._applied:
+            chunk = _read_at(fd, st.st_size - self._applied, self._applied)
+            end = chunk.rfind(b"\n")
+            if end >= 0:
+                recs = []
+                for line in chunk[:end].split(b"\n"):
+                    if not line:
+                        continue
+                    try:
+                        recs.append(json.loads(line))
+                    except ValueError as e:
+                        raise StoreCorrupt(f"inbox store {self.path} is corrupt after byte {self._applied}") from e
+                for rec in recs:
+                    self._apply(rec)
+                self._lines += len(recs)
+                self._applied += end + 1
+        self._file_id = fid
+        n = min(_TAIL_BYTES, self._applied)
+        self._tail = _read_at(fd, n, self._applied - n) if n > 0 else b""
+
+    def _parse(self, data: bytes, where: str) -> tuple[_InboxState, int, int]:
+        """The state the whole lines of ``data`` load to; a corrupt line raises StoreCorrupt and changes nothing."""
+        state = _InboxState()
+        end = data.rfind(b"\n")
+        lines = 0
+        if end >= 0:
+            for i, line in enumerate(data[:end].split(b"\n")):
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError as e:
+                    raise StoreCorrupt(f"inbox store {self.path} is corrupt at line {i + 1} ({where}); "
+                                       "preserved for recovery") from e
+                self._apply(rec, state)
+                lines += 1
+        return state, lines, end + 1
+
+    def _apply(self, rec: Any, state: Optional[_InboxState] = None) -> None:
+        s = self._s if state is None else state
         t = rec.get("t") if isinstance(rec, dict) else None
         if t == "msg":
             m = {k: v for k, v in rec.items() if k not in ("t", "beer_transfer")}
             if (mark := check_beer_transfer(rec.get("beer_transfer"))) is not None:
                 m["beer_transfer"] = mark  # a line from the earlier build has none and loads as before
-            if m["id"] not in self._messages:
-                self._messages[m["id"]] = m
-                self._order.append(m["id"])
+            if m["id"] not in s.messages:
+                s.messages[m["id"]] = m
+                s.order.append(m["id"])
+        elif t == "sender":
+            s.senders[rec["from_id"]] = rec.get("address")
+        elif t == "screened":
+            s.screens[rec["id"]] = {k: v for k, v in rec.items() if k != "t"}
         elif t == "notified":
-            self._notified.add(rec["id"])
+            s.notified.add(rec["id"])
         elif t == "read":
-            self._read.add(rec["id"])
+            s.read.add(rec["id"])
         elif t == "declined":
-            self._declined.setdefault(rec["id"], str(rec.get("reason")))
+            s.declined.setdefault(rec["id"], str(rec.get("reason")))
         elif t == "gap":
-            if not any(g["gap_id"] == rec["gap_id"] for g in self._gaps):
-                self._gaps.append({k: rec[k] for k in ("gap_id", "expired_count", "expired_before", "recorded_at")})
+            if not any(g["gap_id"] == rec["gap_id"] for g in s.gaps):
+                g = {k: rec[k] for k in ("gap_id", "expired_count", "expired_before", "recorded_at")}
+                if rec["gap_id"] in s.pending_acks:
+                    g["acked_at"] = s.pending_acks.pop(rec["gap_id"])
+                s.gaps.append(g)
         elif t == "gap_acked":
-            for g in self._gaps:
+            for g in s.gaps:
                 if g["gap_id"] == rec["gap_id"]:
                     g["acked_at"] = rec.get("at")
+                    break
+            else:
+                s.pending_acks[rec["gap_id"]] = rec.get("at")
         else:
             raise StoreCorrupt(f"inbox store {self.path} holds an unknown record")
 
-    def _write(self, data: bytes) -> None:
-        created = not self.path.exists()
-        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(fd, data + b"\n")
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        if created:
-            _fsync_dir(self.dir)
-
-    def _append(self, rec: dict) -> None:
+    def _append(self, rec: dict, guard: Optional[Callable[[], bool]] = None) -> bool:
+        """Durably append one record under the write lock: catch up on the file first (so memory keeps the file's order
+        and ``guard`` sees every other writer's records), write the whole line, fsync, apply it. False, writing
+        nothing, when ``guard`` says it is no longer needed. StoreBusy when the lock stays held."""
         self.refresh()
-        self._write(json.dumps(rec, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
-        self._apply(rec)  # the next refresh() re-reads this line; every record applies idempotently
+        data = _line(rec) + b"\n"
+        held = _acquire_write_lock(self._lock_key, self.path, _write_lock_wait_s())
+        if held is None:
+            raise StoreBusy(f"inbox store {self.path} stayed locked by another writer; the record was not stored")
+        try:
+            created = False
+            try:
+                fd = os.open(self.path, os.O_RDWR | os.O_APPEND | _O_NOFOLLOW)
+            except FileNotFoundError:
+                fd = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600)
+                created = True
+            try:
+                self._repair_tail(fd)
+                self._sync(fd)
+                if guard is not None and not guard():
+                    return False
+                before = os.fstat(fd).st_size
+                _write_all(fd, data)
+                os.fsync(fd)
+                if not _still_holds(held):
+                    raise StoreBusy(f"inbox store {self.path} lost its write lock during append; the record was not confirmed")
+                if before == self._applied:
+                    self._apply(json.loads(data))
+                    self._lines += 1
+                    self._applied += len(data)
+                    self._tail = (self._tail + data)[-_TAIL_BYTES:]
+                else:
+                    self._sync(fd)
+                return True
+            finally:
+                os.close(fd)
+                if created:
+                    _fsync_dir(self.dir)
+        finally:
+            held.release()
+
+    # ── compaction (store.ts compact) ──────────────────────────────────────────────────────────────
+
+    def _noop(self, reason: str) -> dict:
+        return {"compacted": False, "reason": reason, "bytes_before": self._applied, "bytes_after": self._applied,
+                "lines_before": self._lines, "lines_after": self._lines, "dropped_messages": 0}
+
+    def compact(self, keep_handled: int = DEFAULT_KEEP_HANDLED, keep_handled_for_s: float = DEFAULT_KEEP_HANDLED_FOR_S,
+                force: bool = False, now: Optional[float] = None,
+                _before_rename: Optional[Callable[[], None]] = None,
+                _after_rename: Optional[Callable[[], None]] = None) -> dict:
+        """Rewrite the log as the records that still matter and swap it in atomically, under the write lock, from what
+        is on disk. A corrupt log raises StoreCorrupt and is left untouched. No rewrite when there is no log, nothing to
+        drop (unless ``force``), or another writer holds the lock ("busy")."""
+        held = _acquire_write_lock(self._lock_key, self.path, 0)
+        if held is None:
+            return self._noop("busy")
+        try:
+            try:
+                fd = os.open(self.path, os.O_RDONLY | _O_NOFOLLOW)
+            except FileNotFoundError:
+                return self._noop("no_file")
+            try:
+                size = os.fstat(fd).st_size
+                state, lines_before, _ = self._parse(_read_at(fd, size, 0), "before a compaction")
+            finally:
+                os.close(fd)
+            lines, dropped = self._plan(keep_handled, keep_handled_for_s, now, state)
+            self._sweep_orphans()
+            if not force and len(lines) >= lines_before:
+                return {"compacted": False, "reason": "clean", "bytes_before": size, "bytes_after": size,
+                        "lines_before": lines_before, "lines_after": lines_before, "dropped_messages": 0}
+            data = b"".join(line + b"\n" for line in lines)
+            if not self._replace(data, held, _before_rename):
+                return self._noop("busy")
+            if _after_rename is not None:
+                _after_rename()
+            fd = os.open(self.path, os.O_RDONLY | _O_NOFOLLOW)
+            try:
+                self._sync(fd, from_zero=True)
+            finally:
+                os.close(fd)
+            return {"compacted": True, "bytes_before": size, "bytes_after": len(data),
+                    "lines_before": lines_before, "lines_after": len(lines), "dropped_messages": dropped}
+        finally:
+            held.release()
+
+    def _sweep_orphans(self) -> None:
+        """Best-effort GC of orphan ``.compact.<pid>.*.tmp`` / ``.lock.new.<pid>.*`` left by dead processes."""
+        base = self.path.name
+        prefixes = (f"{base}.compact.", f"{base}.lock.new.")
+        try:
+            for name in os.listdir(self.dir):
+                for prefix in prefixes:
+                    if name.startswith(prefix):
+                        pid_str = name[len(prefix):].split(".", 1)[0]
+                        if pid_str.isascii() and pid_str.isdigit() and len(pid_str) <= 10:
+                            pid = int(pid_str)
+                            if pid > 0 and pid != os.getpid() and not _pid_alive(pid):
+                                _unlink_quiet(self.dir / name)
+                        break
+        except OSError:
+            pass
+
+    def _plan(self, keep_handled: int, keep_handled_for_s: float, now: Optional[float],
+              s: _InboxState) -> tuple[list[bytes], int]:
+        """store.ts #plan: messages in admission order, then senders, screens, markers (only for kept messages, in
+        message order), declines in order, gaps in order."""
+        keep_n = max(0, int(keep_handled))
+        keep_s = max(0.0, float(keep_handled_for_s))
+        clock = time.time() if now is None else now
+        handled = [i for i in s.order if i in s.notified and i in s.read]
+        drop: set[str] = set()
+        for i in handled[:max(0, len(handled) - keep_n)]:
+            at = _parse_iso(s.messages[i].get("admitted_at"))
+            if at is not None and clock - at >= keep_s:  # an unparseable time is kept
+                drop.add(i)
+        kept = [i for i in s.order if i not in drop]
+        kept_set = set(kept)
+        out: list[bytes] = []
+        for i in kept:
+            out.append(_line({"t": "msg", **s.messages[i]}))
+        for from_id, address in s.senders.items():
+            out.append(_line({"t": "sender", "from_id": from_id, "address": address}))
+        for i, r in s.screens.items():
+            if i in kept_set:
+                out.append(_line({"t": "screened", **r}))
+        for i in kept:
+            if i in s.notified:
+                out.append(_line({"t": "notified", "id": i}))
+        for i in kept:
+            if i in s.read:
+                out.append(_line({"t": "read", "id": i}))
+        for i, reason in s.declined.items():
+            if i in kept_set:
+                out.append(_line({"t": "declined", "id": i, "reason": reason}))
+        acked = [g for g in s.gaps if g.get("acked_at") is not None]
+        kept_acked = {id(g) for g in acked[max(0, len(acked) - keep_n):]}
+        last = s.gaps[-1] if s.gaps else None
+        for g in s.gaps:
+            if g.get("acked_at") is not None and id(g) not in kept_acked and g is not last:
+                continue
+            out.append(_line({"t": "gap", **{k: g[k] for k in ("gap_id", "expired_count", "expired_before", "recorded_at")}}))
+            if g.get("acked_at") is not None:
+                out.append(_line({"t": "gap_acked", "gap_id": g["gap_id"], "at": g["acked_at"]}))
+        return out, len(drop)
+
+    def _replace(self, data: bytes, held: _WriteLock, before_rename: Optional[Callable[[], None]] = None) -> bool:
+        """temp (same directory, O_EXCL|O_NOFOLLOW, 0600) -> write all -> fchmod -> fsync -> close -> fence -> rename ->
+        fsync the directory. No pathname chmod after the rename."""
+        tmp = self.path.with_name(f"{self.path.name}.compact.{os.getpid()}.{os.urandom(8).hex()}.tmp")
+        try:
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | _O_NOFOLLOW, 0o600)
+            try:
+                _write_all(fd, data)
+                os.fchmod(fd, 0o600)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            if before_rename is not None:
+                before_rename()
+            if not _still_holds(held):
+                _unlink_quiet(tmp)
+                return False
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+            raise
+        _fsync_dir(self.dir)
+        return True
+
+    def _maybe_auto_compact(self) -> None:
+        a = self._auto
+        if a is None:
+            return
+        if self._applied < a["max_bytes"] and self._lines < a["max_redundant"]:
+            return
+        if self._applied < self._auto_next_bytes and self._lines < self._auto_next_lines:
+            return
+        self._auto_next_bytes = self._applied + max(1, a["max_bytes"] // 4)
+        self._auto_next_lines = self._lines + max(1, a["max_redundant"] // 4)
+        try:
+            droppable = self._lines - len(self._plan(a["keep_handled"], a["keep_handled_for_s"], None, self._s)[0])
+            if droppable >= a["max_redundant"] or (self._applied >= a["max_bytes"] and droppable > 0):
+                self.compact(a["keep_handled"], a["keep_handled_for_s"])
+        except Exception:  # never fails the caller; a corrupt log fails the next refresh() itself
+            pass
+
+    def is_quarantined(self, id: str) -> bool:
+        """A store.ts receiver hook's quarantine decision: such a message is never shown here (store.ts parity)."""
+        return (self._s.screens.get(id) or {}).get("decision") == "quarantine"
 
     def has(self, id: str) -> bool:
         return id in self._messages
@@ -1493,8 +2113,7 @@ class InboxStore:
                **thread_fields_of(m), "admitted_at": datetime.now(timezone.utc).isoformat()}
         if (mark := check_beer_transfer(m.get("beer_transfer"))) is not None:
             rec["beer_transfer"] = mark
-        self._append(rec)
-        return True
+        return self._append(rec, lambda: m["id"] not in self._messages)  # checked again under the lock
 
     def is_notified(self, id: str) -> bool:
         return id in self._notified
@@ -1502,32 +2121,34 @@ class InboxStore:
     def mark_notified(self, ids: Iterable[str]) -> None:
         for id in ids:
             if id not in self._notified:
-                self._append({"t": "notified", "id": id})
+                self._append({"t": "notified", "id": id}, lambda: id not in self._notified)
 
     def unnotified(self) -> list[dict]:
-        return [self._messages[i] for i in self._order if i not in self._notified]
+        return [self._messages[i] for i in self._order if i not in self._notified and not self.is_quarantined(i)]
 
     def mark_read(self, ids: Iterable[str]) -> None:
         for id in ids:
             if id not in self._read:
-                self._append({"t": "read", "id": id})
+                self._append({"t": "read", "id": id}, lambda: id not in self._read)
 
     def unread(self, limit: Optional[int] = None) -> list[dict]:
-        out = [self._messages[i] for i in self._order if i not in self._read]
+        out = [self._messages[i] for i in self._order if i not in self._read and not self.is_quarantined(i)]
         return out if limit is None else out[:limit]
 
     def mark_declined(self, id: str, reason: str) -> None:
         if id not in self._declined:
-            self._append({"t": "declined", "id": id, "reason": reason})
+            self._append({"t": "declined", "id": id, "reason": reason}, lambda: id not in self._declined)
 
     def declined_unread(self) -> list[tuple[str, str]]:
-        return [(i, r) for i, r in self._declined.items() if i not in self._read and i in self._messages]
+        return [(i, r) for i, r in self._declined.items()
+                if i not in self._read and i in self._messages and not self.is_quarantined(i)]
 
     def from_sender(self, peer: str, limit: int) -> tuple[list[dict], int]:
         """Every kept message from ``peer`` (case-insensitive), read or not: the newest ``limit``, oldest first, and how
         many there are (tokenbar_conversation; nothing is marked; store.ts fromSender)."""
         key = peer.strip().lower()
-        every = [self._messages[i] for i in self._order if str(self._messages[i].get("from") or "").lower() == key]
+        every = [self._messages[i] for i in self._order
+                 if not self.is_quarantined(i) and str(self._messages[i].get("from") or "").lower() == key]
         return every[max(0, len(every) - limit):], len(every)
 
     def has_gap(self, gap_id: str) -> bool:

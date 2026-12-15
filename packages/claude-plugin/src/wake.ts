@@ -47,7 +47,7 @@ import {
   type dialStream,
 } from "@tokenbar/receive-core";
 import { nodeHookRunner } from "@tokenbar/receive-core/src/hook-runner.ts";
-import { explicitApproval, resolveWakerApproval, resolveBurstWindow, resolveCredentialsPath, resolveHook, stateDirFor, streamUrlFor, validateOrigin, type Env } from "./config.ts";
+import { explicitApproval, resolveWakerApproval, resolveBurstWindow, resolveCredentialsPath, resolveHook, resolveInboxCompact, stateDirFor, streamUrlFor, validateOrigin, type Env } from "./config.ts";
 import { formatMonitorLine, toMonitorEvent, type MonitorEvent } from "./events.ts";
 import { pullSenderResolver } from "./sender.ts";
 
@@ -474,7 +474,8 @@ export async function startWaker(args: readonly string[], o: WakerProcessOptions
   }
   let store: InboxStore;
   try {
-    store = new InboxStore(stateDir);
+    // The waker is the account's stream consumer: it keeps the log compacted (TOKENBAR_INBOX_COMPACT, on by default).
+    store = new InboxStore(stateDir, { autoCompact: resolveInboxCompact(env) });
   } catch (err) {
     lock.release();
     return fail(1, (err as Error).message);

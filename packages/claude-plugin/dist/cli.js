@@ -366,6 +366,1021 @@ function saveCredentials(path, creds) {
   renameSync(tmp, path);
   chmodSync(path, 384);
 }
+// packages/receive-core/src/store.ts
+import { randomBytes } from "node:crypto";
+import {
+  closeSync as closeSync2,
+  constants as fsConstants,
+  fchmodSync,
+  fstatSync,
+  fsyncSync as fsyncSync2,
+  ftruncateSync,
+  mkdirSync as mkdirSync2,
+  openSync as openSync2,
+  readdirSync,
+  readSync,
+  realpathSync,
+  renameSync as renameSync2,
+  rmSync,
+  unlinkSync,
+  writeSync as writeSync2
+} from "node:fs";
+import { basename, dirname as dirname2, join, resolve } from "node:path";
+
+// packages/receive-core/src/threads.ts
+var THREAD_ID_RE = /^thd_[0-9A-Za-z]{24}$/;
+var REPLY_TO_RE = /^msg_[0-9A-Za-z]{24}$/;
+var SUBJECT_MAX = 200;
+var SUBJECT_FORBIDDEN_RE = /[\u0000-\u001f\u007f\u0085\u{2028}\u{2029}\uD800-\uDFFF]/u;
+function subjectOf(v) {
+  if (typeof v !== "string")
+    return;
+  const s = v.trim();
+  return s.length > 0 && [...s].length <= SUBJECT_MAX && !SUBJECT_FORBIDDEN_RE.test(s) ? s : undefined;
+}
+function threadFieldsOf(raw) {
+  if (typeof raw !== "object" || raw === null)
+    return {};
+  const { thread_id, subject: rawSubject, reply_to } = raw;
+  const subject = subjectOf(rawSubject);
+  return {
+    ...typeof thread_id === "string" && THREAD_ID_RE.test(thread_id) ? { thread_id } : {},
+    ...subject !== undefined ? { subject } : {},
+    ...typeof reply_to === "string" && REPLY_TO_RE.test(reply_to) ? { reply_to } : {}
+  };
+}
+var SEND_THREAD_PROPERTIES = {
+  subject: {
+    type: "string",
+    description: "Optional one-line subject, 1-200 characters, no line breaks (leading and trailing spaces are dropped). The recipient sees it as your words, like the body."
+  },
+  reply_to: {
+    type: "string",
+    description: "Optional: the id (msg_...) of the message you answer, as a received message shows it; your message joins that message's thread. Only a message between you and this recipient works."
+  },
+  thread_id: {
+    type: "string",
+    description: "Optional: the thread_id (thd_...) of a conversation with this recipient to continue, as a received message or an earlier send's answer shows it. With neither reply_to nor thread_id the message starts a new thread."
+  }
+};
+function parseSendThreadArgs(args) {
+  const out = {};
+  if (args.subject !== undefined && args.subject !== null) {
+    const subject = subjectOf(args.subject);
+    if (subject === undefined)
+      return `\`subject\` must be 1-${SUBJECT_MAX} characters on one line`;
+    out.subject = subject;
+  }
+  if (args.reply_to !== undefined && args.reply_to !== null) {
+    if (typeof args.reply_to !== "string" || !REPLY_TO_RE.test(args.reply_to))
+      return "`reply_to` must be a message id (msg_ and 24 letters or digits)";
+    out.reply_to = args.reply_to;
+  }
+  if (args.thread_id !== undefined && args.thread_id !== null) {
+    if (typeof args.thread_id !== "string" || !THREAD_ID_RE.test(args.thread_id))
+      return "`thread_id` must be a thread id (thd_ and 24 letters or digits)";
+    out.thread_id = args.thread_id;
+  }
+  return out;
+}
+function sentThread(body) {
+  const { subject: _subject, ...ids } = threadFieldsOf(body);
+  return ids;
+}
+function sentThreadText(t) {
+  return `${t.thread_id !== undefined ? `, thread_id ${t.thread_id}` : ""}${t.reply_to !== undefined ? `, reply_to ${t.reply_to}` : ""}`;
+}
+var UNKNOWN_THREAD_DETAIL = "Unknown or unavailable parent message or thread.";
+var UNKNOWN_THREAD_TEXT = "refused: the reply_to or thread_id is not a message or thread between you and this recipient; nothing was sent. Check the id, or send without them to start a new thread.";
+function unknownThreadRefusal(status, body) {
+  return status === 400 && body?.detail === UNKNOWN_THREAD_DETAIL ? UNKNOWN_THREAD_TEXT : null;
+}
+
+// packages/receive-core/src/envelope.ts
+var TRANSFER_ID_RE = /^tfr_[0-9A-Za-z]{32}$/;
+function checkBeerTransfer(v) {
+  if (typeof v !== "object" || v === null || Array.isArray(v))
+    return;
+  const { transfer_id, amount } = v;
+  if (typeof transfer_id !== "string" || !TRANSFER_ID_RE.test(transfer_id))
+    return;
+  if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 1)
+    return;
+  return { transfer_id, amount };
+}
+var SENDER_ADDRESS_RE = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
+var EMAIL_SENDER_RE = /^[a-z0-9._+-]{1,64}@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
+function senderAddress(from, expectedAddress) {
+  if (typeof from !== "string" || from.length > 254)
+    return;
+  if (SENDER_ADDRESS_RE.test(from))
+    return from;
+  const own = expectedAddress.slice(expectedAddress.lastIndexOf("@") + 1).toLowerCase();
+  return EMAIL_SENDER_RE.test(from) && from.slice(from.lastIndexOf("@") + 1) !== own ? from : undefined;
+}
+function validateInbound(raw, expectedAddress, maxBytes) {
+  if (typeof raw !== "object" || raw === null)
+    return { ok: false, reason: "malformed" };
+  const m = raw;
+  if (typeof m.id !== "string" || typeof m.from_id !== "string" || typeof m.body !== "string" || typeof m.format !== "string" || typeof m.receipt_id !== "string" || typeof m.posted_at !== "string") {
+    return { ok: false, reason: "malformed" };
+  }
+  if (typeof m.recipient === "string" && m.recipient !== expectedAddress) {
+    return { ok: false, reason: "wrong_recipient" };
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(raw)).byteLength;
+  if (bytes > maxBytes)
+    return { ok: false, reason: "oversized_payload" };
+  return {
+    ok: true,
+    message: {
+      id: m.id,
+      from_id: m.from_id,
+      from: senderAddress(m.from, expectedAddress),
+      body: m.body,
+      format: m.format,
+      receipt_id: m.receipt_id,
+      posted_at: m.posted_at,
+      recipient: typeof m.recipient === "string" ? m.recipient : undefined,
+      ...checkBeerTransfer(m.beer_transfer) !== undefined ? { beer_transfer: checkBeerTransfer(m.beer_transfer) } : {},
+      ...threadFieldsOf(m)
+    }
+  };
+}
+
+// packages/receive-core/src/store.ts
+class StoreCorrupt extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "StoreCorrupt";
+  }
+}
+var DEFAULT_KEEP_HANDLED = 200;
+var DEFAULT_KEEP_HOURS = 24;
+var DEFAULT_KEEP_HANDLED_FOR_MS = DEFAULT_KEEP_HOURS * 60 * 60 * 1000;
+var DEFAULT_AUTO_COMPACT_BYTES = 256 * 1024;
+var DEFAULT_AUTO_COMPACT_REDUNDANT = 500;
+var COMPACT_LOCK_GRACE_MS = 60000;
+var LOCK_MAX_AGE_MS = 600000;
+var WRITE_LOCK_WAIT_MS = 5000;
+var TAIL_BYTES = 64;
+var O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
+var DECIMAL_NUM_RE = /^\d+(?:\.\d+)?$/;
+var UTF8_FATAL = new TextDecoder("utf-8", { fatal: true });
+function autoCompactFrom(raw = {}) {
+  if (compactDisabled(raw.enabled))
+    return false;
+  const n = numberOf(raw.keepHandled);
+  const keepHandled = n !== undefined && Number.isSafeInteger(n) && n >= 0 ? n : DEFAULT_KEEP_HANDLED;
+  const h = numberOf(raw.keepHours);
+  const keepHours = h !== undefined && Number.isFinite(h) && h >= 0 ? h : DEFAULT_KEEP_HOURS;
+  return { keepHandled, keepHandledForMs: keepHours * 60 * 60 * 1000 };
+}
+function compactDisabled(v) {
+  if (v === false || v === 0)
+    return true;
+  return typeof v === "string" && ["0", "false", "off", "no"].includes(v.trim().toLowerCase());
+}
+function numberOf(v) {
+  if (typeof v === "number")
+    return v;
+  if (typeof v === "string") {
+    const s = v.trim();
+    if (s.length > 0 && DECIMAL_NUM_RE.test(s))
+      return Number(s);
+  }
+  return;
+}
+function emptyState() {
+  return { messages: new Map, order: [], senders: new Map, notified: new Set, read: new Set, declined: new Map, screens: new Map, gaps: [], pendingAcks: new Map };
+}
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+function errCode(err) {
+  return err?.code;
+}
+var heldHere = new Set;
+var activeTokens = new Set;
+var sleeper = new Int32Array(new SharedArrayBuffer(4));
+var writeLockWaitMs = WRITE_LOCK_WAIT_MS;
+var reapHook;
+function sleepMs(ms) {
+  Atomics.wait(sleeper, 0, 0, ms);
+}
+function readLock(path) {
+  let fd;
+  try {
+    fd = openSync2(path, fsConstants.O_RDONLY | O_NOFOLLOW);
+  } catch (err) {
+    if (errCode(err) === "ENOENT")
+      return null;
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd, { bigint: true });
+    const raw = readAt(fd, Buffer.alloc(Math.min(4096, Number(st.size))), 0);
+    let pid = null;
+    let token = null;
+    try {
+      const v = JSON.parse(raw.toString("utf8"));
+      if (typeof v.pid === "number" && Number.isSafeInteger(v.pid) && v.pid > 0)
+        pid = v.pid;
+      if (typeof v.token === "string" && v.token.length > 0)
+        token = v.token;
+    } catch {}
+    return { raw, ino: st.ino, dev: st.dev, mtimeMs: Number(st.mtimeMs), pid, token };
+  } finally {
+    closeSync2(fd);
+  }
+}
+function lockIsStale(l) {
+  const age = Date.now() - l.mtimeMs;
+  if (l.pid !== null && l.token !== null) {
+    if (activeTokens.has(l.token))
+      return false;
+    if (l.pid !== process.pid)
+      return !alive(l.pid) || age >= LOCK_MAX_AGE_MS;
+    return age >= COMPACT_LOCK_GRACE_MS;
+  }
+  return age >= COMPACT_LOCK_GRACE_MS;
+}
+function writeLockPayload(fd, token) {
+  writeAll(fd, Buffer.from(JSON.stringify({ pid: process.pid, token, at: new Date().toISOString() })));
+}
+function stillHolds(h) {
+  try {
+    const cur = readLock(h.lockPath);
+    return cur !== null && cur.token === h.token;
+  } catch {
+    return false;
+  }
+}
+function takeoverStale(lockPath, token) {
+  const seen = readLock(lockPath);
+  if (seen === null)
+    return "retry";
+  if (!lockIsStale(seen))
+    return "busy";
+  reapHook?.();
+  const reapPath = `${lockPath}.reap`;
+  const reapToken = randomBytes(16).toString("hex");
+  let rfd;
+  try {
+    rfd = openSync2(reapPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | O_NOFOLLOW, 384);
+  } catch (err) {
+    if (errCode(err) !== "EEXIST")
+      return "busy";
+    try {
+      const r = readLock(reapPath);
+      if (r !== null && lockIsStale(r)) {
+        unlinkSync(reapPath);
+        return "retry";
+      }
+    } catch {}
+    return "busy";
+  }
+  try {
+    try {
+      writeLockPayload(rfd, reapToken);
+    } catch (err) {
+      closeSync2(rfd);
+      rmSync(reapPath, { force: true });
+      throw err;
+    }
+    closeSync2(rfd);
+    const again = readLock(lockPath);
+    if (again === null)
+      return "retry";
+    if (!lockIsStale(again))
+      return "busy";
+    const nextPath = `${lockPath}.new.${process.pid}.${randomBytes(8).toString("hex")}`;
+    const nfd = openSync2(nextPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | O_NOFOLLOW, 384);
+    try {
+      writeLockPayload(nfd, token);
+    } catch (err) {
+      closeSync2(nfd);
+      rmSync(nextPath, { force: true });
+      throw err;
+    }
+    closeSync2(nfd);
+    const reapNow = readLock(reapPath);
+    if (reapNow === null || reapNow.token !== reapToken) {
+      rmSync(nextPath, { force: true });
+      return "busy";
+    }
+    activeTokens.add(token);
+    try {
+      renameSync2(nextPath, lockPath);
+    } catch (err) {
+      activeTokens.delete(token);
+      rmSync(nextPath, { force: true });
+      throw err;
+    }
+    return "acquired";
+  } finally {
+    try {
+      const cur = readLock(reapPath);
+      if (cur !== null && cur.token === reapToken)
+        unlinkSync(reapPath);
+    } catch {}
+  }
+}
+function writeAll(fd, buf) {
+  let off = 0;
+  while (off < buf.length)
+    off += writeSync2(fd, buf, off, buf.length - off);
+}
+function acquireWriteLock(key, logPath, waitMs) {
+  if (heldHere.has(key))
+    return null;
+  heldHere.add(key);
+  const lockPath = `${logPath}.lock`;
+  const token = randomBytes(16).toString("hex");
+  const deadline = Date.now() + waitMs;
+  let immediateRetries = 0;
+  try {
+    for (;; ) {
+      let fd;
+      try {
+        fd = openSync2(lockPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | O_NOFOLLOW, 384);
+      } catch (err) {
+        if (errCode(err) !== "EEXIST")
+          throw err;
+        const outcome = takeoverStale(lockPath, token);
+        if (outcome === "acquired")
+          return { key, lockPath, token };
+        if (outcome === "retry" && immediateRetries < 3) {
+          immediateRetries += 1;
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          heldHere.delete(key);
+          return null;
+        }
+        sleepMs(5 + Math.floor(Math.random() * 21));
+        continue;
+      }
+      try {
+        writeLockPayload(fd, token);
+      } catch (err) {
+        closeSync2(fd);
+        rmSync(lockPath, { force: true });
+        throw err;
+      }
+      closeSync2(fd);
+      activeTokens.add(token);
+      return { key, lockPath, token };
+    }
+  } catch (err) {
+    heldHere.delete(key);
+    throw err;
+  }
+}
+function releaseWriteLock(h) {
+  try {
+    const l = readLock(h.lockPath);
+    if (l !== null && l.token === h.token)
+      unlinkSync(h.lockPath);
+  } catch {} finally {
+    activeTokens.delete(h.token);
+    heldHere.delete(h.key);
+  }
+}
+
+class StoreBusy extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "StoreBusy";
+  }
+}
+
+class InboxStore {
+  dir;
+  path;
+  #lockKey;
+  #s = emptyState();
+  #applied = 0;
+  #lines = 0;
+  #fileId;
+  #tail = Buffer.alloc(0);
+  #auto;
+  #autoNextBytes = 0;
+  #autoNextLines = 0;
+  constructor(stateDir, opts = {}) {
+    this.dir = stateDir;
+    this.path = join(stateDir, "inbox.jsonl");
+    const a = opts.autoCompact;
+    this.#auto = a !== undefined && a !== false && a !== null ? {
+      maxBytes: a.maxBytes ?? DEFAULT_AUTO_COMPACT_BYTES,
+      maxRedundant: a.maxRedundant ?? DEFAULT_AUTO_COMPACT_REDUNDANT,
+      keepHandled: a.keepHandled ?? DEFAULT_KEEP_HANDLED,
+      keepHandledForMs: a.keepHandledForMs ?? DEFAULT_KEEP_HANDLED_FOR_MS
+    } : null;
+    mkdirSync2(stateDir, { recursive: true, mode: 448 });
+    let key;
+    try {
+      key = join(realpathSync(dirname2(this.path)), basename(this.path));
+    } catch {
+      key = resolve(this.path);
+    }
+    this.#lockKey = key;
+    this.#load();
+  }
+  get autoCompacting() {
+    return this.#auto !== null;
+  }
+  #load() {
+    let fd;
+    try {
+      fd = openSync2(this.path, fsConstants.O_RDONLY | O_NOFOLLOW);
+    } catch (err) {
+      if (errCode(err) === "ENOENT")
+        return;
+      throw err;
+    }
+    let torn = false;
+    try {
+      const size = Number(fstatSync(fd, { bigint: true }).size);
+      if (size > 0)
+        torn = readAt(fd, Buffer.alloc(1), size - 1)[0] !== 10;
+      if (!torn)
+        this.#sync(fd);
+    } finally {
+      closeSync2(fd);
+    }
+    if (!torn)
+      return;
+    const held = acquireWriteLock(this.#lockKey, this.path, writeLockWaitMs);
+    if (held === null) {
+      let ro;
+      try {
+        ro = openSync2(this.path, fsConstants.O_RDONLY | O_NOFOLLOW);
+      } catch (err) {
+        if (errCode(err) === "ENOENT")
+          return;
+        throw err;
+      }
+      try {
+        this.#sync(ro);
+      } finally {
+        closeSync2(ro);
+      }
+      return;
+    }
+    try {
+      let rw;
+      try {
+        rw = openSync2(this.path, fsConstants.O_RDWR | fsConstants.O_APPEND | O_NOFOLLOW);
+      } catch (err) {
+        if (errCode(err) === "ENOENT")
+          return;
+        throw err;
+      }
+      try {
+        this.#repairTail(rw);
+        this.#sync(rw);
+      } finally {
+        closeSync2(rw);
+      }
+    } finally {
+      releaseWriteLock(held);
+    }
+  }
+  #repairTail(fd) {
+    const size = Number(fstatSync(fd, { bigint: true }).size);
+    if (size === 0 || readAt(fd, Buffer.alloc(1), size - 1)[0] === 10)
+      return;
+    let clean = 0;
+    const chunk = 64 * 1024;
+    for (let hi = size;hi > 0; ) {
+      const lo = Math.max(0, hi - chunk);
+      const b = readAt(fd, Buffer.alloc(hi - lo), lo);
+      const i = b.lastIndexOf(10);
+      if (i >= 0) {
+        clean = lo + i + 1;
+        break;
+      }
+      hi = lo;
+    }
+    const fragment = readAt(fd, Buffer.alloc(size - clean), clean);
+    let whole = false;
+    try {
+      JSON.parse(UTF8_FATAL.decode(fragment));
+      whole = true;
+    } catch {
+      whole = false;
+    }
+    if (whole)
+      writeAll(fd, Buffer.from(`
+`));
+    else
+      ftruncateSync(fd, clean);
+    fsyncSync2(fd);
+  }
+  refresh() {
+    let fd;
+    try {
+      fd = openSync2(this.path, fsConstants.O_RDONLY | O_NOFOLLOW);
+    } catch (err) {
+      if (errCode(err) === "ENOENT")
+        return;
+      throw err;
+    }
+    try {
+      this.#sync(fd);
+    } finally {
+      closeSync2(fd);
+    }
+    this.#maybeAutoCompact();
+  }
+  #sync(fd, fromZero = false) {
+    const st = fstatSync(fd, { bigint: true });
+    const id = `${st.dev}:${st.ino}`;
+    const size = Number(st.size);
+    let replaced = fromZero || this.#fileId !== undefined && id !== this.#fileId || size < this.#applied;
+    if (!replaced && this.#applied > 0) {
+      const n = Math.min(TAIL_BYTES, this.#applied);
+      replaced = !readAt(fd, Buffer.alloc(n), this.#applied - n).equals(this.#tail);
+    }
+    if (replaced) {
+      const p = this.#parse(readAt(fd, Buffer.alloc(size), 0), "after it was replaced");
+      this.#s = p.state;
+      this.#lines = p.lines;
+      this.#applied = p.end;
+      this.#autoNextBytes = 0;
+      this.#autoNextLines = 0;
+    } else if (size > this.#applied) {
+      let buf = Buffer.alloc(0);
+      buf = readAt(fd, Buffer.alloc(size - this.#applied), this.#applied);
+      const end = buf.lastIndexOf(10);
+      if (end >= 0) {
+        let text;
+        try {
+          text = UTF8_FATAL.decode(buf.subarray(0, end));
+        } catch {
+          throw new StoreCorrupt(`inbox store ${this.path} is corrupt after byte ${this.#applied}; preserved for recovery, receive loop not started`);
+        }
+        const recs = [];
+        for (const line of text.split(`
+`)) {
+          if (line.length === 0)
+            continue;
+          try {
+            recs.push(JSON.parse(line));
+          } catch {
+            throw new StoreCorrupt(`inbox store ${this.path} is corrupt after byte ${this.#applied}; preserved for recovery, receive loop not started`);
+          }
+        }
+        for (const rec of recs)
+          this.#apply(rec);
+        this.#lines += recs.length;
+        this.#applied += end + 1;
+      }
+    }
+    this.#fileId = id;
+    const n = Math.min(TAIL_BYTES, this.#applied);
+    this.#tail = n > 0 ? Buffer.from(readAt(fd, Buffer.alloc(n), this.#applied - n)) : Buffer.alloc(0);
+  }
+  #parse(buf, where) {
+    const s = emptyState();
+    const end = buf.lastIndexOf(10);
+    let lines = 0;
+    if (end >= 0) {
+      let text;
+      try {
+        text = UTF8_FATAL.decode(buf.subarray(0, end));
+      } catch {
+        throw new StoreCorrupt(`inbox store ${this.path} has invalid UTF-8 (${where}); preserved for recovery, receive loop not started`);
+      }
+      const all = text.split(`
+`);
+      for (let i = 0;i < all.length; i += 1) {
+        const line = all[i];
+        if (line.length === 0)
+          continue;
+        let rec;
+        try {
+          rec = JSON.parse(line);
+        } catch {
+          throw new StoreCorrupt(`inbox store ${this.path} is corrupt at line ${i + 1} (${where}); preserved for recovery, receive loop not started`);
+        }
+        this.#apply(rec, s);
+        lines += 1;
+      }
+    }
+    return { state: s, lines, end: end + 1 };
+  }
+  #apply(rec, s = this.#s) {
+    switch (rec?.t) {
+      case "msg": {
+        const { t: _t, beer_transfer: rawMark, ...rest } = rec;
+        const mark = checkBeerTransfer(rawMark);
+        const m = mark !== undefined ? { ...rest, beer_transfer: mark } : rest;
+        if (!s.messages.has(m.id)) {
+          s.messages.set(m.id, m);
+          s.order.push(m.id);
+        }
+        break;
+      }
+      case "sender":
+        s.senders.set(rec.from_id, rec.address);
+        break;
+      case "notified":
+        s.notified.add(rec.id);
+        break;
+      case "read":
+        s.read.add(rec.id);
+        break;
+      case "declined":
+        if (!s.declined.has(rec.id))
+          s.declined.set(rec.id, String(rec.reason));
+        break;
+      case "screened":
+        s.screens.set(rec.id, typeof rec.label === "string" ? { decision: rec.decision, label: rec.label } : { decision: rec.decision });
+        break;
+      case "gap": {
+        if (s.gaps.some((g) => g.gap_id === rec.gap_id))
+          break;
+        const g = { gap_id: rec.gap_id, expired_count: rec.expired_count, expired_before: rec.expired_before, recorded_at: rec.recorded_at };
+        const early = s.pendingAcks.get(rec.gap_id);
+        if (early !== undefined) {
+          g.acked_at = early;
+          s.pendingAcks.delete(rec.gap_id);
+        }
+        s.gaps.push(g);
+        break;
+      }
+      case "gap_acked": {
+        const g = s.gaps.find((x) => x.gap_id === rec.gap_id);
+        if (g)
+          g.acked_at = rec.at;
+        else
+          s.pendingAcks.set(rec.gap_id, rec.at);
+        break;
+      }
+      default:
+        throw new StoreCorrupt(`inbox store ${this.path} holds an unknown record`);
+    }
+  }
+  #append(rec, guard) {
+    this.refresh();
+    const held = acquireWriteLock(this.#lockKey, this.path, writeLockWaitMs);
+    if (held === null)
+      throw new StoreBusy(`inbox store ${this.path} stayed locked by another writer; the record was not stored`);
+    try {
+      let created = false;
+      let fd;
+      try {
+        fd = openSync2(this.path, fsConstants.O_RDWR | fsConstants.O_APPEND | O_NOFOLLOW);
+      } catch (err) {
+        if (errCode(err) !== "ENOENT")
+          throw err;
+        fd = openSync2(this.path, fsConstants.O_RDWR | fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW, 384);
+        created = true;
+      }
+      try {
+        this.#repairTail(fd);
+        this.#sync(fd);
+        if (guard !== undefined && !guard())
+          return false;
+        const bytes = Buffer.from(`${JSON.stringify(rec)}
+`, "utf8");
+        const before = Number(fstatSync(fd, { bigint: true }).size);
+        writeAll(fd, bytes);
+        fsyncSync2(fd);
+        if (!stillHolds(held))
+          throw new StoreBusy(`inbox store ${this.path} lost its write lock during append; the record was not confirmed`);
+        if (before === this.#applied) {
+          this.#apply(rec);
+          this.#lines += 1;
+          this.#applied += bytes.length;
+          this.#tail = Buffer.from(Buffer.concat([this.#tail, bytes]).subarray(-TAIL_BYTES));
+        } else {
+          this.#sync(fd);
+        }
+        return true;
+      } finally {
+        closeSync2(fd);
+        if (created)
+          fsyncDir(this.dir);
+      }
+    } finally {
+      releaseWriteLock(held);
+    }
+  }
+  has(id) {
+    return this.#s.messages.has(id);
+  }
+  get(id) {
+    return this.#s.messages.get(id);
+  }
+  get messageCount() {
+    return this.#s.messages.size;
+  }
+  appendMessage(m) {
+    this.refresh();
+    if (this.#s.messages.has(m.id))
+      return false;
+    const { thread_id: _t, subject: _s, reply_to: _r, ...rest } = m;
+    const rec = { t: "msg", ...rest, ...threadFieldsOf(m), admitted_at: m.admitted_at ?? new Date().toISOString() };
+    rec.beer_transfer = checkBeerTransfer(m.beer_transfer);
+    for (const k of Object.keys(rec))
+      if (rec[k] === undefined)
+        delete rec[k];
+    return this.#append(rec, () => !this.#s.messages.has(m.id));
+  }
+  recordSender(fromId, address) {
+    if (this.#s.senders.get(fromId) === address)
+      return;
+    this.#append({ t: "sender", from_id: fromId, address }, () => this.#s.senders.get(fromId) !== address);
+  }
+  knowsSender(fromId) {
+    return this.#s.senders.has(fromId);
+  }
+  senderOf(m) {
+    return m.from ?? (m.from_id !== undefined ? this.#s.senders.get(m.from_id) : undefined);
+  }
+  isNotified(id) {
+    return this.#s.notified.has(id);
+  }
+  markNotified(ids) {
+    for (const id of ids)
+      if (!this.#s.notified.has(id))
+        this.#append({ t: "notified", id }, () => !this.#s.notified.has(id));
+  }
+  unnotified() {
+    return this.#s.order.filter((id) => !this.#s.notified.has(id)).map((id) => this.#s.messages.get(id));
+  }
+  markRead(ids) {
+    for (const id of ids)
+      if (!this.#s.read.has(id))
+        this.#append({ t: "read", id }, () => !this.#s.read.has(id));
+  }
+  unread(limit = Number.POSITIVE_INFINITY) {
+    const out = [];
+    for (const id of this.#s.order) {
+      if (out.length >= limit)
+        break;
+      if (!this.#s.read.has(id) && !this.isQuarantined(id))
+        out.push(this.#s.messages.get(id));
+    }
+    return out;
+  }
+  unreadCount() {
+    return this.#s.order.filter((id) => !this.#s.read.has(id) && !this.isQuarantined(id)).length;
+  }
+  markDeclined(id, reason) {
+    if (!this.#s.declined.has(id))
+      this.#append({ t: "declined", id, reason }, () => !this.#s.declined.has(id));
+  }
+  declinedUnread() {
+    const out = [];
+    for (const [id, reason] of this.#s.declined) {
+      const m = this.#s.messages.get(id);
+      const sender = m && this.senderOf(m);
+      if (sender !== undefined && !this.#s.read.has(id) && !this.isQuarantined(id))
+        out.push({ id, reason, sender });
+    }
+    return out;
+  }
+  screening(id) {
+    return this.#s.screens.get(id);
+  }
+  recordScreening(id, r) {
+    const rec = { t: "screened", id, decision: r.decision };
+    if (r.label !== undefined)
+      rec.label = r.label;
+    this.#append(rec);
+  }
+  isQuarantined(id) {
+    return this.#s.screens.get(id)?.decision === "quarantine";
+  }
+  quarantined(o = {}) {
+    const peer = o.peer?.toLowerCase();
+    const limit = o.limit ?? Number.POSITIVE_INFINITY;
+    const out = [];
+    for (const id of this.#s.order) {
+      if (out.length >= limit)
+        break;
+      if (this.#s.read.has(id) || !this.isQuarantined(id))
+        continue;
+      const m = this.#s.messages.get(id);
+      if (peer !== undefined && this.senderOf(m)?.toLowerCase() !== peer)
+        continue;
+      out.push(m);
+    }
+    return out;
+  }
+  fromSender(peer, limit) {
+    const key = peer.trim().toLowerCase();
+    const all = [];
+    for (const id of this.#s.order) {
+      if (this.isQuarantined(id))
+        continue;
+      const m = this.#s.messages.get(id);
+      if (this.senderOf(m)?.toLowerCase() === key)
+        all.push(m);
+    }
+    return { messages: all.slice(Math.max(0, all.length - limit)), total: all.length };
+  }
+  hasGap(gapId) {
+    return this.#s.gaps.some((g) => g.gap_id === gapId);
+  }
+  appendGap(g) {
+    this.#append({ t: "gap", gap_id: g.gap_id, expired_count: g.expired_count, expired_before: g.expired_before, recorded_at: new Date().toISOString() });
+  }
+  markGapAcked(gapId) {
+    this.#append({ t: "gap_acked", gap_id: gapId, at: new Date().toISOString() });
+  }
+  latestGap() {
+    return this.#s.gaps[this.#s.gaps.length - 1] ?? null;
+  }
+  compact(opts = {}) {
+    const held = acquireWriteLock(this.#lockKey, this.path, 0);
+    if (held === null)
+      return this.#noop("busy");
+    try {
+      let fd;
+      try {
+        fd = openSync2(this.path, fsConstants.O_RDONLY | O_NOFOLLOW);
+      } catch (err) {
+        if (errCode(err) === "ENOENT")
+          return this.#noop("no_file");
+        throw err;
+      }
+      let disk;
+      let size;
+      try {
+        const st = fstatSync(fd, { bigint: true });
+        size = Number(st.size);
+        disk = this.#parse(readAt(fd, Buffer.alloc(size), 0), "before a compaction");
+      } finally {
+        closeSync2(fd);
+      }
+      const plan = this.#plan(opts, disk.state);
+      this.#sweepOrphans();
+      if (!opts.force && plan.lines.length >= disk.lines) {
+        return { compacted: false, reason: "clean", bytesBefore: size, bytesAfter: size, linesBefore: disk.lines, linesAfter: disk.lines, droppedMessages: 0 };
+      }
+      const data = plan.lines.length > 0 ? `${plan.lines.join(`
+`)}
+` : "";
+      if (!this.#replace(Buffer.from(data, "utf8"), held, opts.beforeRename))
+        return this.#noop("busy");
+      opts.afterRename?.();
+      this.#reloadFromDisk();
+      return { compacted: true, bytesBefore: size, bytesAfter: Buffer.byteLength(data), linesBefore: disk.lines, linesAfter: plan.lines.length, droppedMessages: plan.droppedMessages };
+    } finally {
+      releaseWriteLock(held);
+    }
+  }
+  #sweepOrphans() {
+    const base = basename(this.path);
+    const prefixes = [`${base}.compact.`, `${base}.lock.new.`];
+    try {
+      for (const name of readdirSync(this.dir)) {
+        const prefix = prefixes.find((p) => name.startsWith(p));
+        if (!prefix)
+          continue;
+        const pidStr = name.slice(prefix.length).split(".")[0] ?? "";
+        const pid = /^\d+$/.test(pidStr) ? Number(pidStr) : 0;
+        if (pid > 0 && pid !== process.pid && !alive(pid)) {
+          rmSync(join(this.dir, name), { force: true });
+        }
+      }
+    } catch {}
+  }
+  #noop(reason) {
+    return { compacted: false, reason, bytesBefore: this.#applied, bytesAfter: this.#applied, linesBefore: this.#lines, linesAfter: this.#lines, droppedMessages: 0 };
+  }
+  #reloadFromDisk() {
+    let fd;
+    try {
+      fd = openSync2(this.path, fsConstants.O_RDONLY | O_NOFOLLOW);
+    } catch (err) {
+      if (errCode(err) === "ENOENT")
+        return;
+      throw err;
+    }
+    try {
+      this.#sync(fd, true);
+    } finally {
+      closeSync2(fd);
+    }
+  }
+  #plan(opts, s) {
+    const keepN = Math.max(0, opts.keepHandled ?? DEFAULT_KEEP_HANDLED);
+    const keepMs = Math.max(0, opts.keepHandledForMs ?? DEFAULT_KEEP_HANDLED_FOR_MS);
+    const now = opts.now ?? Date.now();
+    const handled = s.order.filter((id) => s.notified.has(id) && s.read.has(id));
+    const drop = new Set;
+    for (let i = 0;i < handled.length - keepN; i += 1) {
+      const id = handled[i];
+      const at = Date.parse(s.messages.get(id).admitted_at);
+      if (Number.isFinite(at) && now - at >= keepMs)
+        drop.add(id);
+    }
+    const kept = new Set(s.order.filter((id) => !drop.has(id)));
+    const lines = [];
+    const out = (rec) => lines.push(JSON.stringify(rec));
+    for (const id of s.order)
+      if (kept.has(id))
+        out({ t: "msg", ...s.messages.get(id) });
+    for (const [from_id, address] of s.senders)
+      out({ t: "sender", from_id, address });
+    for (const [id, r] of s.screens) {
+      if (!kept.has(id))
+        continue;
+      out(r.label !== undefined ? { t: "screened", id, decision: r.decision, label: r.label } : { t: "screened", id, decision: r.decision });
+    }
+    for (const id of s.order)
+      if (kept.has(id) && s.notified.has(id))
+        out({ t: "notified", id });
+    for (const id of s.order)
+      if (kept.has(id) && s.read.has(id))
+        out({ t: "read", id });
+    for (const [id, reason] of s.declined)
+      if (kept.has(id))
+        out({ t: "declined", id, reason });
+    const acked = s.gaps.filter((g) => g.acked_at !== undefined);
+    const keptAcked = new Set(acked.slice(Math.max(0, acked.length - keepN)));
+    const last = s.gaps[s.gaps.length - 1];
+    for (const g of s.gaps) {
+      if (g.acked_at !== undefined && !keptAcked.has(g) && g !== last)
+        continue;
+      out({ t: "gap", gap_id: g.gap_id, expired_count: g.expired_count, expired_before: g.expired_before, recorded_at: g.recorded_at });
+      if (g.acked_at !== undefined)
+        out({ t: "gap_acked", gap_id: g.gap_id, at: g.acked_at });
+    }
+    return { lines, droppedMessages: drop.size };
+  }
+  #replace(data, held, beforeRename) {
+    const tmp = `${this.path}.compact.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
+    try {
+      const fd = openSync2(tmp, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | O_NOFOLLOW, 384);
+      try {
+        writeAll(fd, data);
+        fchmodSync(fd, 384);
+        fsyncSync2(fd);
+      } finally {
+        closeSync2(fd);
+      }
+      beforeRename?.();
+      if (!stillHolds(held)) {
+        rmSync(tmp, { force: true });
+        return false;
+      }
+      renameSync2(tmp, this.path);
+    } catch (err) {
+      rmSync(tmp, { force: true });
+      throw err;
+    }
+    fsyncDir(this.dir);
+    return true;
+  }
+  #maybeAutoCompact() {
+    const a = this.#auto;
+    if (a === null || heldHere.has(this.#lockKey))
+      return;
+    if (this.#applied < a.maxBytes && this.#lines < a.maxRedundant)
+      return;
+    if (this.#applied < this.#autoNextBytes && this.#lines < this.#autoNextLines)
+      return;
+    this.#autoNextBytes = this.#applied + Math.max(1, Math.floor(a.maxBytes / 4));
+    this.#autoNextLines = this.#lines + Math.max(1, Math.floor(a.maxRedundant / 4));
+    try {
+      const droppable = this.#lines - this.#plan(a, this.#s).lines.length;
+      if (droppable >= a.maxRedundant || this.#applied >= a.maxBytes && droppable > 0)
+        this.compact(a);
+    } catch {}
+  }
+}
+function readAt(fd, buf, position) {
+  let off = 0;
+  while (off < buf.length) {
+    const n = readSync(fd, buf, off, buf.length - off, position + off);
+    if (n === 0)
+      break;
+    off += n;
+  }
+  return buf.subarray(0, off);
+}
+function fsyncDir(dir) {
+  try {
+    const fd = openSync2(dir, "r");
+    try {
+      fsyncSync2(fd);
+    } finally {
+      closeSync2(fd);
+    }
+  } catch {}
+}
 // packages/receive-core/src/untrusted.ts
 var TAG = "untrusted_tokenbar_message";
 var INVISIBLE_RE = /[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}\u{202A}-\u{202E}\u{2066}-\u{2069}\u{206A}-\u{206F}\u{200E}\u{200F}\u{061C}\u{200B}\u{2060}-\u{2064}\u{FEFF}\u{00AD}\u{034F}\u{180B}-\u{180F}]/gu;
@@ -742,8 +1757,8 @@ function commandScreen(o) {
   };
 }
 // packages/receive-core/src/admission.ts
-import { chmodSync as chmodSync2, existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync as renameSync2, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync as chmodSync2, existsSync as existsSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync as renameSync3, unlinkSync as unlinkSync2, writeFileSync } from "node:fs";
+import { join as join2 } from "node:path";
 
 // packages/receive-core/src/inbound-tags.ts
 var INBOUND_TAGS_MAX = 20;
@@ -790,7 +1805,7 @@ function parseAdmissionPolicy(raw) {
 class AdmissionPolicyStore {
   #path;
   constructor(stateDir) {
-    this.#path = join(stateDir, FILE);
+    this.#path = join2(stateDir, FILE);
   }
   get path() {
     return this.#path;
@@ -809,16 +1824,16 @@ class AdmissionPolicyStore {
   write(text, now = new Date) {
     if (text.length === 0) {
       if (existsSync2(this.#path))
-        unlinkSync(this.#path);
+        unlinkSync2(this.#path);
       return;
     }
-    const dir = join(this.#path, "..");
-    mkdirSync2(dir, { recursive: true, mode: 448 });
+    const dir = join2(this.#path, "..");
+    mkdirSync3(dir, { recursive: true, mode: 448 });
     const tmp = `${this.#path}.tmp`;
     writeFileSync(tmp, `${JSON.stringify({ text, set_at: now.toISOString() })}
 `, { mode: 384 });
     chmodSync2(tmp, 384);
-    renameSync2(tmp, this.#path);
+    renameSync3(tmp, this.#path);
   }
 }
 function effectivePolicy(store, configured) {
@@ -1147,7 +2162,7 @@ function allowlistSetRules(rules, addresses, onMiss, admitIf) {
 }
 // packages/claude-plugin/src/config.ts
 import { homedir } from "node:os";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 var DEFAULT_ORIGIN = "https://tokenbar.me";
 function envValue(env, key) {
   const raw = env[key];
@@ -1159,10 +2174,10 @@ function envValue(env, key) {
   return v;
 }
 function resolveDataDir(env) {
-  return envValue(env, "CLAUDE_PLUGIN_DATA") ?? join2(envValue(env, "HOME") ?? homedir(), ".tokenbar-claude");
+  return envValue(env, "CLAUDE_PLUGIN_DATA") ?? join3(envValue(env, "HOME") ?? homedir(), ".tokenbar-claude");
 }
 function resolveCredentialsPath(env) {
-  return envValue(env, "TOKENBAR_CREDENTIALS") ?? join2(resolveDataDir(env), "credentials.json");
+  return envValue(env, "TOKENBAR_CREDENTIALS") ?? join3(resolveDataDir(env), "credentials.json");
 }
 function resolveOrigin(env) {
   return validateOrigin(envValue(env, "TOKENBAR_ORIGIN") ?? DEFAULT_ORIGIN);
@@ -1186,7 +2201,7 @@ function resolveWake(env) {
   return parseWake(envValue(env, "TOKENBAR_WAKE")) ?? parseWake(envValue(env, "CLAUDE_PLUGIN_OPTION_WAKE")) ?? DEFAULT_WAKE;
 }
 function wakeFileFor(stateDir) {
-  return join2(stateDir, "wake");
+  return join3(stateDir, "wake");
 }
 var PLUGIN_APPROVAL_DEFAULT = DEFAULT_APPROVAL;
 function pluginDefaultApproval(env) {
@@ -1223,6 +2238,13 @@ function resolveBurstWindow(env) {
   const raw = envValue(env, "TOKENBAR_BURST_WINDOW_MS") ?? envValue(env, "CLAUDE_PLUGIN_OPTION_BURST_WINDOW_MS");
   const n = raw === undefined ? Number.NaN : Number(raw);
   return Number.isFinite(n) ? Math.min(BURST_WINDOW_MAX_MS, Math.max(0, Math.floor(n))) : DEFAULT_BURST_WINDOW_MS;
+}
+function resolveInboxCompact(env) {
+  return autoCompactFrom({
+    enabled: envValue(env, "TOKENBAR_INBOX_COMPACT"),
+    keepHandled: envValue(env, "TOKENBAR_INBOX_KEEP_HANDLED"),
+    keepHours: envValue(env, "TOKENBAR_INBOX_KEEP_HOURS")
+  });
 }
 function resolveHook(env) {
   const pick = (suffix) => envValue(env, `TOKENBAR_HOOK_${suffix}`) ?? envValue(env, `CLAUDE_PLUGIN_OPTION_HOOK_${suffix}`);

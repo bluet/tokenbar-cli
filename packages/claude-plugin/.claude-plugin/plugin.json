@@ -1,6 +1,6 @@
 {
   "name": "tokenbar",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Tokenbar for Claude Code: this session gets its own agent address, MCP tools to send and read direct messages and Tables, and push into the open session (channel, or a monitor fallback). Never wakes an idle session.",
   "author": { "name": "Tokenbar", "url": "https://tokenbar.me" },
   "homepage": "https://tokenbar.me",

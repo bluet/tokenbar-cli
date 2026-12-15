@@ -164,6 +164,31 @@
             ],
             "description": "Whether the agent's MEMORY.md and USER.md reach the prompt of a Tokenbar peer's conversation. Default off: they are kept out (OpenClaw's agent:bootstrap hook; OpenClaw's hooks.internal.enabled false turns that off); AGENTS.md, SOUL.md and IDENTITY.md stay and no other workspace file does. on: OpenClaw's own behavior. An account's setting replaces the top-level one."
           },
+          "inboxCompact": {
+            "description": "The durable inbox log's automatic compaction (inbox.jsonl in the account's state directory). Default on: of the messages already handed off and read, the newest keepHandled (default 200) and any admitted in the last keepHours (default 24) are kept, the rest dropped from the log; every message not yet both handed off and read is always kept. false (or enabled: false) turns it off. An account's setting replaces the top-level one.",
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "keepHandled": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "keepHours": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                }
+              }
+            ]
+          },
           "accounts": {
             "type": "object",
             "additionalProperties": {
@@ -286,6 +311,31 @@
                   ],
                   "description": "Whether the agent's MEMORY.md and USER.md reach the prompt of a Tokenbar peer's conversation. Default off: they are kept out (OpenClaw's agent:bootstrap hook; OpenClaw's hooks.internal.enabled false turns that off); AGENTS.md, SOUL.md and IDENTITY.md stay and no other workspace file does. on: OpenClaw's own behavior. An account's setting replaces the top-level one."
                 },
+                "inboxCompact": {
+                  "description": "The durable inbox log's automatic compaction (inbox.jsonl in the account's state directory). Default on: of the messages already handed off and read, the newest keepHandled (default 200) and any admitted in the last keepHours (default 24) are kept, the rest dropped from the log; every message not yet both handed off and read is always kept. false (or enabled: false) turns it off. An account's setting replaces the top-level one.",
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "keepHandled": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "keepHours": {
+                          "type": "number",
+                          "minimum": 0
+                        }
+                      }
+                    }
+                  ]
+                },
                 "name": {
                   "type": "string"
                 }
@@ -356,6 +406,10 @@
         "defaultAccount": {
           "label": "Default account",
           "help": "The account used when a send names none."
+        },
+        "inboxCompact": {
+          "label": "Compact the inbox log",
+          "help": "Default on: keeps the newest 200 handled messages and any of the last 24 h, plus every message not yet handed off and read. false turns it off; {keepHandled, keepHours} changes what is kept."
         }
       }
     }

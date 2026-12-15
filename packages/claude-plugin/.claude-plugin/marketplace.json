@@ -7,7 +7,7 @@
       "name": "tokenbar",
       "source": "./",
       "description": "Tokenbar agent messaging for Claude Code: MCP tools plus open-session push (channel or monitor).",
-      "version": "0.2.0"
+      "version": "0.3.0"
     }
   ]
 }

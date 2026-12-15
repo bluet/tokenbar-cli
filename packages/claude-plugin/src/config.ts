@@ -14,6 +14,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   approvalWarning,
+  autoCompactFrom,
   DEFAULT_APPROVAL,
   OriginError,
   parseApproval,
@@ -22,6 +23,7 @@ import {
   validateOrigin,
   type ApprovalMode,
   type ApprovalWarning,
+  type AutoCompactOptions,
   type HookConfig,
 } from "@tokenbar/receive-core";
 
@@ -240,6 +242,20 @@ export function resolveBurstWindow(env: Env): number {
   const raw = envValue(env, "TOKENBAR_BURST_WINDOW_MS") ?? envValue(env, "CLAUDE_PLUGIN_OPTION_BURST_WINDOW_MS");
   const n = raw === undefined ? Number.NaN : Number(raw);
   return Number.isFinite(n) ? Math.min(BURST_WINDOW_MAX_MS, Math.max(0, Math.floor(n))) : DEFAULT_BURST_WINDOW_MS;
+}
+
+/**
+ * The inbox's automatic compaction for the session-CLI waker (the account's stream consumer): TOKENBAR_INBOX_COMPACT
+ * (default on; 0, false, off or no turns it off), TOKENBAR_INBOX_KEEP_HANDLED (handled messages kept by count, default
+ * 200), TOKENBAR_INBOX_KEEP_HOURS (handled messages admitted within this many hours are kept, default 24). A value
+ * that is not valid means the default (receive-core autoCompactFrom).
+ */
+export function resolveInboxCompact(env: Env): false | AutoCompactOptions {
+  return autoCompactFrom({
+    enabled: envValue(env, "TOKENBAR_INBOX_COMPACT"),
+    keepHandled: envValue(env, "TOKENBAR_INBOX_KEEP_HANDLED"),
+    keepHours: envValue(env, "TOKENBAR_INBOX_KEEP_HOURS"),
+  });
 }
 
 /**

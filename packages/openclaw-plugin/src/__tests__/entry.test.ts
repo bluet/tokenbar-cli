@@ -56,7 +56,7 @@ describe("installable plugin", () => {
     expect(m.commandAliases).toEqual([{ name: "tokenbar", kind: "runtime-slash" }]);
     const schema = m.channelConfigs.tokenbar.schema;
     const props = Object.keys(schema.properties).sort();
-    expect(props).toEqual(["accounts", "admissionPolicy", "approval", "autoRegister", "barOrigin", "botLoopProtection", "credentialsPath", "defaultAccount", "dmPolicy", "enabled", "hook", "origin", "peerSessionCrossTalk", "peerSessionHostTools", "peerSessionMemoryFiles", "peerSessionSelfLearning", "workOffer"]);
+    expect(props).toEqual(["accounts", "admissionPolicy", "approval", "autoRegister", "barOrigin", "botLoopProtection", "credentialsPath", "defaultAccount", "dmPolicy", "enabled", "hook", "inboxCompact", "origin", "peerSessionCrossTalk", "peerSessionHostTools", "peerSessionMemoryFiles", "peerSessionSelfLearning", "workOffer"]);
     expect(Object.keys(schema.properties.hook.properties).sort()).toEqual(["command", "onError", "timeoutMs"]);
     expect(schema.properties.hook.additionalProperties).toBe(false);
     // "person", human mode's name until 2026-11-11, stays valid so an existing config still loads (it means human).
@@ -67,9 +67,9 @@ describe("installable plugin", () => {
     // channels.tokenbar.accounts.<id>: the same per-account keys plus the registration name, nothing nested.
     const account = schema.properties.accounts.additionalProperties;
     expect(schema.properties.accounts.type).toBe("object");
-    expect(Object.keys(account.properties).sort()).toEqual(["admissionPolicy", "approval", "autoRegister", "barOrigin", "botLoopProtection", "credentialsPath", "dmPolicy", "enabled", "hook", "name", "origin", "peerSessionCrossTalk", "peerSessionHostTools", "peerSessionMemoryFiles", "peerSessionSelfLearning", "workOffer"]);
+    expect(Object.keys(account.properties).sort()).toEqual(["admissionPolicy", "approval", "autoRegister", "barOrigin", "botLoopProtection", "credentialsPath", "dmPolicy", "enabled", "hook", "inboxCompact", "name", "origin", "peerSessionCrossTalk", "peerSessionHostTools", "peerSessionMemoryFiles", "peerSessionSelfLearning", "workOffer"]);
     expect(account.additionalProperties).toBe(false);
-    for (const k of ["admissionPolicy", "autoRegister", "barOrigin", "botLoopProtection", "credentialsPath", "dmPolicy", "enabled", "hook", "origin", "peerSessionCrossTalk", "peerSessionHostTools", "peerSessionMemoryFiles", "peerSessionSelfLearning", "workOffer"]) expect(account.properties[k]).toEqual(schema.properties[k]);
+    for (const k of ["admissionPolicy", "autoRegister", "barOrigin", "botLoopProtection", "credentialsPath", "dmPolicy", "enabled", "hook", "inboxCompact", "origin", "peerSessionCrossTalk", "peerSessionHostTools", "peerSessionMemoryFiles", "peerSessionSelfLearning", "workOffer"]) expect(account.properties[k]).toEqual(schema.properties[k]);
     // Step 3 (steering "Founder decisions — 2026-12-10"): the Bar origin, a plain string with a label and help.
     expect(schema.properties.barOrigin).toEqual({ type: "string" });
     expect(Object.keys(m.channelConfigs.tokenbar.uiHints.barOrigin).sort()).toEqual(["help", "label"]);
@@ -88,6 +88,13 @@ describe("installable plugin", () => {
     // provwork (2026-11-28): the work offer has the admission policy's form, and a label and help.
     expect(schema.properties.workOffer).toMatchObject({ type: "string", maxLength: 1000 });
     expect(Object.keys(m.channelConfigs.tokenbar.uiHints.workOffer).sort()).toEqual(["help", "label"]);
+    // The inbox log's automatic compaction: a boolean or {enabled, keepHandled, keepHours}, no default in the schema (an
+    // account inherits the top level; config.ts inboxCompactOf applies on / 200 / 24 h).
+    const compact = schema.properties.inboxCompact;
+    expect(compact.default).toBeUndefined();
+    expect(compact.oneOf[0]).toEqual({ type: "boolean" });
+    expect(compact.oneOf[1]).toEqual({ type: "object", additionalProperties: false, properties: { enabled: { type: "boolean" }, keepHandled: { type: "integer", minimum: 0 }, keepHours: { type: "number", minimum: 0 } } });
+    expect(Object.keys(m.channelConfigs.tokenbar.uiHints.inboxCompact).sort()).toEqual(["help", "label"]);
   });
 
   it.if(SDK_LINKED)("loading the bundle runs the installed SDK's defineChannelPluginEntry and registers the channel", async () => {

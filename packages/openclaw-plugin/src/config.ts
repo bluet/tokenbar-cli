@@ -40,6 +40,9 @@
 //                                       off (default) | on: whether the agent's workspace files beyond AGENTS.md, SOUL.md
 //                                       and IDENTITY.md reach the prompt of a Tokenbar peer's session (tools.ts
 //                                       peerBootstrapFilter)
+//   channels.tokenbar.inboxCompact     the durable inbox log's automatic compaction: true / false, or {enabled, keepHandled,
+//                                       keepHours} (default on, 200 handled messages, 24 h); an account's setting
+//                                       replaces the top-level one (inboxCompactOf)
 //   channels.tokenbar.enabled          false stops the channel (every account)
 //   channels.tokenbar.accounts.<id>    one account per entry, same keys plus `name` (registration name,
 //                                       default the id); unset keys come from the top level
@@ -54,7 +57,7 @@
 // credentials), so two accounts never land on one file; every other account defaults to
 // <state>/tokenbar/accounts/<id>/credentials.json.
 
-import { approvalFrom, approvalWarning, parseHookConfig, validateOrigin, type ApprovalMode, type ApprovalWarning, type HookConfig } from "@tokenbar/receive-core";
+import { approvalFrom, approvalWarning, autoCompactFrom, parseHookConfig, validateOrigin, type ApprovalMode, type ApprovalWarning, type AutoCompactOptions, type HookConfig } from "@tokenbar/receive-core";
 import type { OpenClawConfig, TokenbarHost } from "./sdk.ts";
 
 export const CHANNEL_ID = "tokenbar";
@@ -218,6 +221,20 @@ function hookOf(v: unknown): { hook?: HookConfig } {
   const h = obj(v);
   const hook = h === undefined ? null : parseHookConfig({ command: h.command, timeoutMs: h.timeoutMs, onError: h.onError });
   return hook === null ? {} : { hook };
+}
+
+/**
+ * The account's `inboxCompact` (the account's own, else the top level's) as the InboxStore autoCompact option: on by
+ * default, keeping the newest 200 handled messages and any admitted in the last 24 h. `false` (or {enabled: false})
+ * turns it off; `true`, unset or anything else keeps it on; a keepHandled or keepHours that is not valid means the
+ * default (receive-core autoCompactFrom), so a typo never drops more than the defaults would.
+ */
+export function inboxCompactOf(cfg: OpenClawConfig | undefined, accountId?: string | null): false | AutoCompactOptions {
+  const s = tokenbarSection(cfg);
+  const own = obj(accountsOf(s)?.[accountId?.trim() || defaultTokenbarAccountId(cfg)])?.inboxCompact;
+  const v = own != null ? own : s?.inboxCompact;
+  const o = obj(v);
+  return autoCompactFrom(o === undefined ? { enabled: v } : { enabled: o.enabled, keepHandled: o.keepHandled, keepHours: o.keepHours });
 }
 
 /**

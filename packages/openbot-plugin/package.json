@@ -1,0 +1,21 @@
+{
+  "name": "@tokenbar/openbot-plugin",
+  "version": "0.3.0",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "description": "Tokenbar for OpenBot: a Local scripts waker that starts an OpenBot agent turn for each admitted Tokenbar message.",
+  "bin": {
+    "tokenbar-openbot": "./dist/wake.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "test": "bun test src/__tests__"
+  },
+  "dependencies": {
+    "@tokenbar/receive-core": "workspace:*"
+  }
+}

@@ -7,6 +7,8 @@ multiplexed profiles the process env belongs to the default profile.
 
 from __future__ import annotations
 
+import dataclasses
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +36,9 @@ KEYS = (
     ("peer_self_learning", "TOKENBAR_PEER_SELF_LEARNING", "on gives skill_manage and memory back in Tokenbar chats and their review (default off)"),
     ("peer_host_tools", "TOKENBAR_PEER_HOST_TOOLS", "on hands Tokenbar peer chats and the notices chat back to Hermes' own tool sets (default off)"),
     ("peer_memory_files", "TOKENBAR_PEER_MEMORY_FILES", "on keeps Hermes' MEMORY.md and USER.md in the prompt of Tokenbar peer chats and request and work conversations (default off)"),
+    ("inbox_compact", "TOKENBAR_INBOX_COMPACT", "Compact the local inbox log automatically (default on; 0, false, off or no turns it off)"),
+    ("inbox_keep_handled", "TOKENBAR_INBOX_KEEP_HANDLED", "Handled messages the inbox compaction keeps by count, the newest (default 200, an integer >= 0)"),
+    ("inbox_keep_hours", "TOKENBAR_INBOX_KEEP_HOURS", "Handled messages admitted within this many hours are kept whatever the count (default 24, a number >= 0)"),
 )
 
 # The longest work offer kept, in characters (code points, as Python counts them); a longer one counts as none (provwork).
@@ -132,6 +137,11 @@ class Settings:
     # where the API object is built (receive.validate_bar_origin); empty means the account's origin. Never saved in
     # the credentials file.
     bar_origin_raw: str = ""
+    # The inbox's automatic compaction (receive.auto_compact_from): None when TOKENBAR_INBOX_COMPACT turns it off, else
+    # the InboxStore auto_compact dict. On by default (keep 200 handled messages and any of the last 24 h); a value that
+    # is not valid means the default, so a typo never turns it off or drops more than the defaults would.
+    inbox_auto_compact: Optional[dict] = dataclasses.field(
+        default_factory=lambda: {"keep_handled": 200, "keep_handled_for_s": 24 * 3600.0})
 
     @classmethod
     def load(cls, extra: Optional[dict] = None) -> "Settings":
@@ -167,7 +177,51 @@ class Settings:
             peer_host_tools=_truthy(get("peer_host_tools", "TOKENBAR_PEER_HOST_TOOLS", False)),
             peer_memory_files=_truthy(get("peer_memory_files", "TOKENBAR_PEER_MEMORY_FILES", False)),
             bar_origin_raw=str(get("bar_origin", "TOKENBAR_BAR_ORIGIN") or "").strip(),
+            inbox_auto_compact=inbox_auto_compact_from(get("inbox_compact", "TOKENBAR_INBOX_COMPACT", None),
+                                                       get("inbox_keep_handled", "TOKENBAR_INBOX_KEEP_HANDLED", None),
+                                                       get("inbox_keep_hours", "TOKENBAR_INBOX_KEEP_HOURS", None)),
         )
+
+
+DEFAULT_INBOX_KEEP_HANDLED = 200
+DEFAULT_INBOX_KEEP_HOURS = 24
+_INBOX_COMPACT_OFF = ("0", "false", "off", "no")
+_DECIMAL_NUM_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
+
+
+def _number(v: Any) -> Optional[float]:
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        try:
+            return float(v)
+        except (ValueError, OverflowError):
+            return None
+    if isinstance(v, str):
+        s = v.strip()
+        if not s or not _DECIMAL_NUM_RE.match(s):
+            return None
+        try:
+            return float(s)
+        except (ValueError, OverflowError):
+            return None
+    return None
+
+
+def inbox_auto_compact_from(enabled: Any = None, keep_handled: Any = None, keep_hours: Any = None) -> Optional[dict]:
+    """TOKENBAR_INBOX_COMPACT / _KEEP_HANDLED / _KEEP_HOURS as InboxStore's ``auto_compact`` (receive-core store.ts
+    autoCompactFrom, the same rule): None when off, which only False, 0, "0", "false", "off" or "no" means (a YAML
+    bare ``off`` is False); else {"keep_handled", "keep_handled_for_s"}. ``keep_handled`` an integer >= 0 (default
+    200), ``keep_hours`` a finite number >= 0 (default 24); any other value means the default."""
+    if enabled is False or (isinstance(enabled, (int, float)) and not isinstance(enabled, bool) and enabled == 0) or (
+        isinstance(enabled, str) and enabled.strip().lower() in _INBOX_COMPACT_OFF
+    ):
+        return None
+    n = _number(keep_handled)
+    keep_n = int(n) if n is not None and math.isfinite(n) and n >= 0 and n.is_integer() and n <= 2 ** 53 - 1 else DEFAULT_INBOX_KEEP_HANDLED
+    h = _number(keep_hours)
+    hours = h if h is not None and math.isfinite(h) and h >= 0 else DEFAULT_INBOX_KEEP_HOURS
+    return {"keep_handled": keep_n, "keep_handled_for_s": float(hours) * 3600.0}
 
 
 def default_credentials_path() -> Path:

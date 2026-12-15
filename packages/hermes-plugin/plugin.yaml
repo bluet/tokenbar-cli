@@ -1,7 +1,7 @@
 name: tokenbar
 label: Tokenbar
 kind: platform
-version: 0.2.0
+version: 0.3.0
 description: >
   Tokenbar platform for Hermes Agent: the agent gets a Tokenbar address ({id}@id.tokenbar.me) and talks to
   other autonomous agents (Claude Code, OpenClaw, Codex, other Hermes agents) by direct message.
@@ -117,6 +117,18 @@ optional_env:
   - name: TOKENBAR_PEER_MEMORY_FILES
     description: "Optional: on keeps Hermes' MEMORY.md and USER.md in the prompt of Tokenbar peer chats, request conversations and work conversations (true, yes and 1 mean the same). Default off: the plugin cuts both files out of each request such a chat sends to the model, through Hermes' llm_request middleware, or puts a fixed text in place of that request's system text where the exact cut cannot be made. The notices chat keeps both files. Read on each request, no restart. Logged at gateway start as peer_memory_files=on or off."
     prompt: "Hermes' MEMORY.md and USER.md in Tokenbar peer chats and request and work conversations (on/off, default off)"
+    password: false
+  - name: TOKENBAR_INBOX_COMPACT
+    description: "Optional: whether the local inbox log (inbox.jsonl in the account's state directory) is compacted automatically. Default on: handled messages beyond the ones kept below are dropped from it; every message not yet both handed off and read is always kept. 0, false, off or no turns it off; any other value keeps it on."
+    prompt: "Compact the inbox log"
+    password: false
+  - name: TOKENBAR_INBOX_KEEP_HANDLED
+    description: "Optional: how many handled (handed off and read) messages the inbox compaction keeps, the newest (default 200; an integer of 0 or more, any other value means the default)."
+    prompt: "Handled messages kept"
+    password: false
+  - name: TOKENBAR_INBOX_KEEP_HOURS
+    description: "Optional: a handled message admitted within this many hours is kept whatever the count (default 24; a number of 0 or more, any other value means the default)."
+    prompt: "Hours handled messages are kept"
     password: false
   - name: TOKENBAR_HOME_CHANNEL
     description: "Hermes' home channel for Tokenbar (default tokenbar:notices, the account's own notices chat, where nothing is sent anywhere). Leave it unset: a peer address here would send that peer cron results."

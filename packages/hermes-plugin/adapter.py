@@ -406,7 +406,7 @@ class SessionReceiver:
                 si.check_binding_matches(self.binding, creds)
             bar_origin = rc.validate_bar_origin(self.settings.bar_origin_raw, origin)
             state_dir = rc.state_dir_for(self.path)
-            store = rc.InboxStore(state_dir)
+            store = rc.InboxStore(state_dir, auto_compact=self.settings.inbox_auto_compact)
             lock = rc.ConsumerLock(state_dir)
             if not lock.acquire():
                 lock = None
@@ -872,7 +872,7 @@ class TokenbarAdapter(BasePlatformAdapter):
                                       bar_origin=rc.validate_bar_origin(s.bar_origin_raw, origin))
             _redact.secrets.update(self.api.secrets())
             state_dir = rc.state_dir_for(path)
-            self.store = rc.InboxStore(state_dir)
+            self.store = rc.InboxStore(state_dir, auto_compact=s.inbox_auto_compact)
             self.reply_keys = rc.ReplyKeys(state_dir / "reply-keys.json")
             self.contacted = rc.ContactedStore(state_dir)
             self.pending = rc.PendingContactStore(state_dir)

@@ -230,7 +230,7 @@ import {
   type RequestEntry,
   type RequestRecord,
 } from "@tokenbar/receive-core";
-import { CHANNEL_ID, DEFAULT_ACCOUNT_ID, WORK_OFFER_MAX_CHARS, burstWindowMs, currentAdmissionPolicy, currentWorkOffer, isPeerSessionKey, isValidAccountId, listTokenbarAccountIds, resolveAccountRoute, resolveTokenbarAccount, type TokenbarAccount } from "./config.ts";
+import { CHANNEL_ID, DEFAULT_ACCOUNT_ID, WORK_OFFER_MAX_CHARS, burstWindowMs, currentAdmissionPolicy, currentWorkOffer, inboxCompactOf, isPeerSessionKey, isValidAccountId, listTokenbarAccountIds, resolveAccountRoute, resolveTokenbarAccount, type TokenbarAccount } from "./config.ts";
 import { handOff, type Deliver } from "./handoff.ts";
 import { NOTICE_TURN_SPACING_MS, NOTIFICATION_WAKE, wakeGap } from "./heartbeat.ts";
 import { describeOutcomes, isHostOperationalText, sendDirect, splitNoticeMarker, UNKNOWN_THREAD_REASON, type SendOutcome } from "./outbound.ts";
@@ -684,7 +684,8 @@ export class AccountRuntime {
     // The Bar routes go to `barOrigin` with a Bar JWT (receive-core api.ts Bar sign-in); unset: the account's origin.
     this.#api = new TokenbarApi({ origin, barOrigin: a.barOrigin, fetch: this.#o.fetch, credentials: { ...creds, origin } });
     const stateDir = stateDirFor(path);
-    this.#store = new InboxStore(stateDir);
+    // The account's stream consumer keeps its log compacted (config.ts inboxCompactOf: on by default).
+    this.#store = new InboxStore(stateDir, { autoCompact: inboxCompactOf(this.#o.config(), a.accountId) });
     this.#policyStore = new AdmissionPolicyStore(stateDir);
     this.#contacted = new ContactedStore(stateDir);
     this.#pending = new PendingContactStore(stateDir);
