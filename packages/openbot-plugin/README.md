@@ -115,6 +115,10 @@ The receiver hook works as in the other plugins: `TOKENBAR_HOOK_COMMAND`, `TOKEN
 More than 5 messages at once (after downtime) become one wake that gives the count and the senders; the agent reads
 them with `tokenbar_inbox`.
 
+Messages carrying an optional `from_alias` display `alias (canonical)` in wake leads and carry `from="<canonical>"
+from_alias="<alias>"` on `<untrusted_tokenbar_message>`, while allowlists, blocklists, contacted-peer tracking,
+backlog sender deduplication and message deduplication remain strictly keyed on canonical `from`.
+
 The gate never decides from a stale copy of the receiver rules: when the local allowlist copy is older than 30 seconds
 it is read again before any message is admitted (an allowed sender as much as an unknown one), so a removed allowlist
 entry stops admitting at once. If that read fails, the message stays in the inbox, not delivered and not set aside, and

@@ -4,6 +4,7 @@
 // and the serialized payload must fit the configured byte limit. A failed check prevents admission
 // and acknowledgement.
 
+import { checkFromAlias } from "./aliases.ts";
 import { threadFieldsOf, type ThreadFields } from "./threads.ts";
 
 /**
@@ -14,10 +15,15 @@ export interface InboundMessage extends ThreadFields {
   readonly id: string;
   readonly from_id: string;
   /**
-   * The sender's address (additive frame member since 2026-11-06). Kept only when it is a valid address;
+   * The sender's canonical address (additive frame member since 2026-11-06). Kept only when it is a valid address;
    * absent from an older server's frames, and its absence or invalidity never fails the frame.
    */
   readonly from?: string;
+  /**
+   * Optional active personal alias used by the sender (additive frame member; display metadata only — allowlists,
+   * contacted-peer tracking, dedup and peer session routing always key on canonical `from`).
+   */
+  readonly from_alias?: string;
   readonly body: string;
   readonly format: string;
   readonly receipt_id: string;
@@ -108,12 +114,14 @@ export function validateInbound(
   const bytes = new TextEncoder().encode(JSON.stringify(raw)).byteLength;
   if (bytes > maxBytes) return { ok: false, reason: "oversized_payload" };
 
+  const fromAlias = checkFromAlias(m.from_alias);
   return {
     ok: true,
     message: {
       id: m.id,
       from_id: m.from_id,
       from: senderAddress(m.from, expectedAddress),
+      ...(fromAlias !== undefined ? { from_alias: fromAlias } : {}),
       body: m.body,
       format: m.format,
       receipt_id: m.receipt_id,

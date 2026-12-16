@@ -322,9 +322,24 @@ export class Waker {
     const at = new Date().toISOString();
     const from = store.senderOf(ms[0]!);
     let ev: MonitorEvent;
-    if (ms.length === 1) ev = { at, kind: "message", id: ms[0]!.id, ...(from ? { from } : {}), ...(ms[0]!.released_from_hold ? { released_from_hold: true as const } : {}) };
-    else if (ms.length <= DEFAULT_BURST_MAX_MESSAGES && ms.every((m) => store.senderOf(m)?.toLowerCase() === from?.toLowerCase())) {
-      ev = { at, kind: "messages", ids: ms.map((m) => m.id), ...(from ? { from } : {}) };
+    if (ms.length === 1) {
+      ev = {
+        at,
+        kind: "message",
+        id: ms[0]!.id,
+        ...(from ? { from } : {}),
+        ...(ms[0]!.from_alias ? { from_alias: ms[0]!.from_alias } : {}),
+        ...(ms[0]!.released_from_hold ? { released_from_hold: true as const } : {}),
+      };
+    } else if (ms.length <= DEFAULT_BURST_MAX_MESSAGES && ms.every((m) => store.senderOf(m)?.toLowerCase() === from?.toLowerCase())) {
+      const latestAlias = [...ms].reverse().find((m) => m.from_alias !== undefined)?.from_alias;
+      ev = {
+        at,
+        kind: "messages",
+        ids: ms.map((m) => m.id),
+        ...(from ? { from } : {}),
+        ...(latestAlias ? { from_alias: latestAlias } : {}),
+      };
     } else ev = { at, kind: "backlog", count: ms.length };
     return formatMonitorLine(ev, this.#approval());
   }

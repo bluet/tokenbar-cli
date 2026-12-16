@@ -45,6 +45,15 @@ export function isAddress(value: unknown): value is string {
   return typeof value === "string" && ADDRESS_RE.test(value);
 }
 
+/**
+ * Validate an optional `from_alias` / `display_handle`: a valid Tokenbar address of at most 254 characters, else
+ * undefined. A malformed value is dropped and never fails the frame.
+ */
+export function checkFromAlias(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || raw.length > 254) return undefined;
+  return isAddress(raw) ? raw : undefined;
+}
+
 /** The per-account state directory: `<credentials path without .json>.state`. */
 export function stateDirFor(credentialsPath: string): string {
   return `${credentialsPath.replace(/\.json$/i, "")}.state`;

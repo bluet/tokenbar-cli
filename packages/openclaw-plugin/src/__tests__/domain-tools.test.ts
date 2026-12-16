@@ -94,7 +94,7 @@ describe("the fifteen-tool contract", () => {
     const manifest = JSON.parse(await Bun.file(join(import.meta.dir, "..", "..", "openclaw.plugin.json")).text());
     expect(manifest.contracts.tools).toEqual(MANIFEST);
     // Every granular name of before is one action of one domain tool, or one of the eight standalone tools.
-    expect(Object.keys(LEGACY_TOOL_ACTIONS)).toHaveLength(40);
+    expect(Object.keys(LEGACY_TOOL_ACTIONS)).toHaveLength(43);
     for (const [legacy, [tool, action]] of Object.entries(LEGACY_TOOL_ACTIONS)) {
       expect((ACTION_TOOL_NAMES as readonly string[]).includes(tool)).toBe(true);
       expect(Object.hasOwn(DOMAIN_SPECS[tool].actions, action)).toBe(true);
@@ -151,7 +151,7 @@ describe("action dispatch refuses cleanly and touches nothing", () => {
     expect(textOf(await policy.execute("c4", { action: "allowlist_get", addresses: [NEW] }))).toBe('Refused: tokenbar_policy {action: "allowlist_get"} takes no other argument (addresses given); nothing was done.');
     // tokenbar_account create exists only where the agent has no account: the holder is told it is not available here.
     expect(textOf(await s.tool("tokenbar_account").execute("c5", { action: "create" }))).toBe(
-      'Refused: the action "create" of tokenbar_account is not available here; valid actions here: whoami, skills_set; nothing was done.',
+      'Refused: the action "create" of tokenbar_account is not available here; valid actions here: whoami, skills_set, aliases, primary_alias_set, alias_claim; nothing was done.',
     );
     expect(s.server.rulePatches).toEqual([]);
     expect(s.server.routeCalls).toEqual([]);

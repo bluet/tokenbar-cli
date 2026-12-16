@@ -18,6 +18,7 @@
 // sent as the new one, and a 401 on the replaced account's call is returned, never retried under the new account.
 
 import type { Credentials } from "./credentials.ts";
+import { checkFromAlias } from "./origin.ts";
 
 // GET /me/held emits an unpadded base64url cursor (messaging/receive/held.ts).
 const HELD_CURSOR_RE = /^[A-Za-z0-9_-]{1,1024}$/;
@@ -135,8 +136,9 @@ export class TokenbarApi {
   /** Bumped by setCredentials and clearCredentials: an operation started under one generation never ends under another. */
   #credGen = 0;
   #jwt: string | null = null;
-  /** The Bar JWT (Bar routes only) and when it expires (epoch ms). */
+  /** The Bar JWT (Bar routes only), optional Bar session alias, and when it expires (epoch ms). */
   #barJwt: string | null = null;
+  #barAlias: string | null = null;
   #barJwtExpiresAt = 0;
   /** The one login and the one Bar sign-in in flight, each shared by the concurrent callers of its generation. */
   readonly #flights: { login: InFlight | null; barSignIn: InFlight | null } = { login: null, barSignIn: null };
@@ -155,6 +157,11 @@ export class TokenbarApi {
     return this.#creds?.address ?? null;
   }
 
+  /** Optional active alias returned by Bar `POST /session` (display metadata; `address` is always canonical). */
+  get barAlias(): string | null {
+    return this.#barAlias;
+  }
+
   get registered(): boolean {
     return this.#creds !== null;
   }
@@ -169,6 +176,7 @@ export class TokenbarApi {
     this.#creds = creds;
     this.#jwt = jwt ?? null;
     this.#barJwt = null;
+    this.#barAlias = null;
     this.#clearedNote = null;
   }
 
@@ -178,6 +186,7 @@ export class TokenbarApi {
     this.#creds = null;
     this.#jwt = null;
     this.#barJwt = null;
+    this.#barAlias = null;
     this.#clearedNote = note;
   }
 
@@ -275,6 +284,7 @@ export class TokenbarApi {
   /** Forget the cached Bar JWT so the next Bar call signs in to the Bar again. */
   invalidateBarJwt(): void {
     this.#barJwt = null;
+    this.#barAlias = null;
   }
 
   barJwtExpiresSoon(now = Date.now()): boolean {
@@ -319,6 +329,7 @@ export class TokenbarApi {
     // Kept only while the account is the one that signed in (it may have been deleted or replaced meanwhile).
     if (this.#credGen === gen) {
       this.#barJwt = b.bar_jwt;
+      this.#barAlias = checkFromAlias(b.alias) ?? null;
       this.#barJwtExpiresAt = barExpiryMs(b.expires_at, b.bar_jwt);
     }
     return b.bar_jwt;

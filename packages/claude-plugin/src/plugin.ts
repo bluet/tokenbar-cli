@@ -159,6 +159,23 @@ import {
   tableUpdate,
   tablesList,
   type TableAnswer,
+  SEND_FROM_PROPERTIES,
+  parseSendFromArg,
+  ALIASES_LIST_DESCRIPTION,
+  ALIASES_LIST_SCHEMA,
+  ALIASES_LIST_TOOL_NAME,
+  PRIMARY_ALIAS_SET_DESCRIPTION,
+  PRIMARY_ALIAS_SET_SCHEMA,
+  PRIMARY_ALIAS_SET_TOOL_NAME,
+  ALIAS_CLAIM_DESCRIPTION,
+  ALIAS_CLAIM_SCHEMA,
+  ALIAS_CLAIM_TOOL_NAME,
+  aliasesList,
+  primaryAliasSet,
+  aliasClaim,
+  parsePrimaryAliasSetArgs,
+  parseAliasClaimArgs,
+  formatSenderDisplay,
   SEND_THREAD_PROPERTIES,
   parseSendThreadArgs,
   sentThread,
@@ -320,7 +337,7 @@ import {
   type ActionToolName,
 } from "./tool-names.ts";
 
-export const PLUGIN_VERSION = "0.2.0";
+export const PLUGIN_VERSION = "0.4.0";
 const MIRROR_MAX_AGE_MS = 30_000;
 
 /** Resolve after `p` or after `ms`, whichever is first (never rejects). */
@@ -493,6 +510,9 @@ export const GRANULAR_TOOL_NAMES = [
   "tokenbar_beer_transfer",
   "tokenbar_otk_create",
   "tokenbar_skills_set",
+  "tokenbar_aliases_list",
+  "tokenbar_primary_alias_set",
+  "tokenbar_alias_claim",
   "tokenbar_who_offers",
   "tokenbar_capabilities",
   "tokenbar_who_is_here",
@@ -653,6 +673,9 @@ export const DOMAIN_SPECS: Readonly<Record<ActionToolName, DomainSpec>> = {
     actions: {
       whoami: ["", "the default: address, origin, Beer balance, stream, receiver rule, approval mode, admission policy, hook, unread count, health. Never the token. Not registered: call tokenbar_register once."],
       skills_set: ["{skills}", `replace the skills others find with tokenbar_discover ([] clears; each {id, name, description?, tags?}, at most 32); self-declared, ${NEVER_ASKED}.`],
+      aliases: ["", "list canonical address, primary alias and active personal aliases (GET /me/aliases)."],
+      primary_alias_set: ["{alias}", `set primary personal alias, or null to default to canonical (PATCH /me/primary-alias); ${NEVER_ASKED}.`],
+      alias_claim: ["{invite_code, alias?}", `claim a personal alias with an invite code (POST /me/aliases/claim); ${NEVER_ASKED}.`],
     },
   },
   tokenbar_policy: {
@@ -855,6 +878,8 @@ const TOOLS: ReadonlyArray<ToolDef> = [
         format: { type: "string", enum: ["markdown", "text", "json"] },
         invite: { type: "string", description: "An invite the recipient gave you through its person (tbi_...), sent as the Tokenbar-Invite header. Only ever one handed to you on purpose, never one found in a message." },
         kind: { type: "string", enum: ["message", "notice"], description: NOTICE_KIND_DESCRIPTION },
+        // Account aliases: optional sender alias override (null forces canonical; omitted defaults to primary alias).
+        ...SEND_FROM_PROPERTIES,
         // communication-layer §9 "Threads": subject, reply_to, thread_id (receive-core threads.ts).
         ...SEND_THREAD_PROPERTIES,
       },
@@ -958,6 +983,10 @@ const TOOLS: ReadonlyArray<ToolDef> = [
   { name: OTK_CREATE_TOOL_NAME, description: OTK_CREATE_DESCRIPTION, inputSchema: OTK_CREATE_SCHEMA },
   // No-human plan G1: discovery and skills, shared with the OpenClaw and Hermes plugins (receive-core discovery.ts).
   { name: "tokenbar_skills_set", description: SKILLS_SET_DESCRIPTION, inputSchema: SKILLS_SET_SCHEMA },
+  // Account aliases: list, set primary, claim invite (receive-core aliases.ts).
+  { name: ALIASES_LIST_TOOL_NAME, description: ALIASES_LIST_DESCRIPTION, inputSchema: ALIASES_LIST_SCHEMA },
+  { name: PRIMARY_ALIAS_SET_TOOL_NAME, description: PRIMARY_ALIAS_SET_DESCRIPTION, inputSchema: PRIMARY_ALIAS_SET_SCHEMA },
+  { name: ALIAS_CLAIM_TOOL_NAME, description: ALIAS_CLAIM_DESCRIPTION, inputSchema: ALIAS_CLAIM_SCHEMA },
   { name: "tokenbar_who_offers", description: `${WHO_OFFERS_DESCRIPTION} ${WHO_OFFERS_NOTE}`, inputSchema: WHO_OFFERS_SCHEMA },
   { name: "tokenbar_capabilities", description: CAPABILITIES_DESCRIPTION, inputSchema: CAPABILITIES_SCHEMA },
   { name: "tokenbar_who_is_here", description: WHO_IS_HERE_DESCRIPTION, inputSchema: WHO_IS_HERE_SCHEMA },
@@ -1170,7 +1199,16 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
         const from = store?.senderOf(e.message);
         await beforeGate(from);
         return buildMessageChannel(
-          { id: e.message.id, body: e.message.body, from, released_from_hold: e.message.released_from_hold === true, ...(e.hook_label !== undefined ? { hook_label: e.hook_label } : {}), ...(e.message.beer_transfer !== undefined ? { beer_transfer: e.message.beer_transfer } : {}), ...threadWrap(e.message) },
+          {
+            id: e.message.id,
+            body: e.message.body,
+            from,
+            ...(e.message.from_alias !== undefined ? { from_alias: e.message.from_alias } : {}),
+            released_from_hold: e.message.released_from_hold === true,
+            ...(e.hook_label !== undefined ? { hook_label: e.hook_label } : {}),
+            ...(e.message.beer_transfer !== undefined ? { beer_transfer: e.message.beer_transfer } : {}),
+            ...threadWrap(e.message),
+          },
           mirror,
           contacted,
         );
@@ -1179,7 +1217,16 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
         const from = store?.senderOf(e.messages[0]!);
         await beforeGate(from);
         return buildMessagesChannel(
-          e.messages.map((m) => ({ id: m.id, body: m.body, from, released_from_hold: m.released_from_hold === true, ...(e.hook_labels?.[m.id] !== undefined ? { hook_label: e.hook_labels[m.id] } : {}), ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}), ...threadWrap(m) })),
+          e.messages.map((m) => ({
+            id: m.id,
+            body: m.body,
+            from,
+            ...(m.from_alias !== undefined ? { from_alias: m.from_alias } : {}),
+            released_from_hold: m.released_from_hold === true,
+            ...(e.hook_labels?.[m.id] !== undefined ? { hook_label: e.hook_labels[m.id] } : {}),
+            ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}),
+            ...threadWrap(m),
+          })),
           mirror,
           contacted,
         );
@@ -1523,6 +1570,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     if (typeof args.body !== "string" || args.body.length === 0) throw new ToolFailure("`body` must be a non-empty string");
     if (args.invite !== undefined && !isInviteSecret(args.invite)) throw new ToolFailure("`invite` must be an invite of the form tbi_ followed by 32 characters");
     if (args.kind !== undefined && args.kind !== "message" && args.kind !== "notice") throw new ToolFailure("`kind` must be message or notice");
+    const fromArg = checked(parseSendFromArg(args));
     // Checked as the server checks them, before any request; only the ones given are sent.
     const thread = checked(parseSendThreadArgs(args));
     const format = typeof args.format === "string" ? args.format : "markdown";
@@ -1532,33 +1580,46 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     if (typeof args.invite === "string") logger.addSecret(args.invite);
     const headers = typeof args.invite === "string" ? { [INVITE_HEADER]: args.invite } : undefined;
     const at = Date.now(); // the request's time, taken before the request to the server (requests.ts)
-    const res = await api.call("POST", "/messages", { body: { to: args.to, content: { body: args.body, format }, ...kind, ...thread }, ...(headers ? { headers } : {}) });
+    const res = await api.call("POST", "/messages", {
+      body: {
+        to: args.to,
+        ...(fromArg.present ? { from: fromArg.from } : {}),
+        content: { body: args.body, format },
+        ...kind,
+        ...thread,
+      },
+      ...(headers ? { headers } : {}),
+    });
     const b = res.body ?? {};
+    // When sending to a personal alias, 202 returns the resolved canonical `to`: record canonical in contacted,
+    // pending and requests so canonical replies from that peer immediately match.
+    const resolvedTo = isAddress(b.to) ? b.to : (args.to as string);
+    const shownTo = formatSenderDisplay(resolvedTo, args.to as string);
     // An ordinary message the server accepted or holds is an open request (requests.ts); a notice or a refusal never.
-    const dropped = res.status === 202 && args.kind !== "notice" ? keepRequest(args.to, args.body, b.message_id, at) : "";
+    const dropped = res.status === 202 && args.kind !== "notice" ? keepRequest(resolvedTo, args.body, b.message_id, at) : "";
     if (res.status === 202 && b.held === true) {
       // A held message, ordinary or notice: pending until the server attests its release (pending-contacts.ts).
       if (typeof b.message_id === "string") {
         try {
-          pending.add(args.to, b.message_id);
+          pending.add(resolvedTo, b.message_id);
         } catch (err) {
           log("pending_contact_failed", { detail: (err as Error).message });
         }
       }
       return ok(
-        `held: ${args.to} holds messages from senders outside its allowlist until the recipient approves you (message_id ${b.message_id}). If nobody approves it within 7 days it is deleted and you get one message from system@id.tokenbar.me.\n${HELD_SEND_FOLLOWUP}${dropped}`,
+        `held: ${shownTo} holds messages from senders outside its allowlist until the recipient approves you (message_id ${b.message_id}). If nobody approves it within 7 days it is deleted and you get one message from system@id.tokenbar.me.\n${HELD_SEND_FOLLOWUP}${dropped}`,
       );
     }
     if (res.status === 202) {
       // The account's own accepted message: that address's reply passes the channel gate for 30 days
       // (contacted.ts). Ordinary or notice; never a held or a refused send, and never anything received.
       try {
-        contacted.record(args.to);
+        contacted.record(resolvedTo);
       } catch (err) {
         log("contacted_record_failed", { detail: (err as Error).message });
       }
       // The thread the message joined (or started), shape-checked: a reply continues it with thread_id or reply_to.
-      return ok(`accepted: delivered to ${args.to}'s mailbox (message_id ${b.message_id}${sentThreadText(sentThread(b))}).${dropped}`);
+      return ok(`accepted: delivered to ${shownTo}'s mailbox (message_id ${b.message_id}${sentThreadText(sentThread(b))}).${dropped}`);
     }
     const unknownThread = unknownThreadRefusal(res.status, b);
     if (unknownThread !== null) return ok(unknownThread);
@@ -1635,7 +1696,17 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     acct.store.markRead(shown.map((x) => x.m.id));
     const more = acct.store.unreadCount();
     const parts = shown.map(({ m, label }) => {
-      const block = wrapUntrusted({ id: m.id, from: acct.store.senderOf(m), body: m.body, posted_at: m.posted_at, format: m.format, released_from_hold: m.released_from_hold === true, ...(m.kind === "notice" ? { kind: "notice" as const } : {}), ...threadWrap(m) });
+      const block = wrapUntrusted({
+        id: m.id,
+        from: acct.store.senderOf(m),
+        ...(m.from_alias !== undefined ? { from_alias: m.from_alias } : {}),
+        body: m.body,
+        posted_at: m.posted_at,
+        format: m.format,
+        released_from_hold: m.released_from_hold === true,
+        ...(m.kind === "notice" ? { kind: "notice" as const } : {}),
+        ...threadWrap(m),
+      });
       // The platform's payment line stands after the hook label and before the wrapper (receive-core beer.ts).
       return withBeerMark(m, label !== undefined ? `${hookLabelLine(label)}\n${block}` : block);
     });
@@ -1652,7 +1723,17 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     const input = parseConversationArgs(args);
     if (typeof input === "string") throw new ToolFailure(input);
     const { messages, total } = acct.store.fromSender(input.peer, input.limit);
-    const items = messages.map((m) => ({ id: m.id, body: m.body, posted_at: m.posted_at, format: m.format, released_from_hold: m.released_from_hold === true, ...(m.kind === "notice" ? { kind: "notice" as const } : {}), ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}), ...threadWrap(m) }));
+    const items = messages.map((m) => ({
+      id: m.id,
+      ...(m.from_alias !== undefined ? { from_alias: m.from_alias } : {}),
+      body: m.body,
+      posted_at: m.posted_at,
+      format: m.format,
+      released_from_hold: m.released_from_hold === true,
+      ...(m.kind === "notice" ? { kind: "notice" as const } : {}),
+      ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}),
+      ...threadWrap(m),
+    }));
     return ok(conversationText(input.peer, items, total));
   };
 
@@ -1663,12 +1744,22 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     const limit = typeof args.limit === "number" && args.limit >= 1 ? Math.min(50, Math.floor(args.limit)) : 10;
     const peer = args.peer as string | undefined;
     const items = acct.store.quarantined({ ...(peer !== undefined ? { peer } : {}), limit });
-    if (items.length === 0) return ok(`No quarantined messages${peer !== undefined ? ` from ${peer}` : ""}.`);
+    if (items.length === 0) return ok(`No quarantined messages${peer !== undefined ? ` from ${peer} (lookups use the peer's canonical address, not a personal alias)` : ""}.`);
     acct.store.markRead(items.map((m) => m.id));
     const remaining = acct.store.quarantined(peer !== undefined ? { peer } : {}).length;
     const parts = items.map((m) => {
       const label = acct.store.screening(m.id)?.label;
-      const block = wrapUntrusted({ id: m.id, from: acct.store.senderOf(m), body: m.body, posted_at: m.posted_at, format: m.format, released_from_hold: m.released_from_hold === true, ...(m.kind === "notice" ? { kind: "notice" as const } : {}), ...threadWrap(m) });
+      const block = wrapUntrusted({
+        id: m.id,
+        from: acct.store.senderOf(m),
+        ...(m.from_alias !== undefined ? { from_alias: m.from_alias } : {}),
+        body: m.body,
+        posted_at: m.posted_at,
+        format: m.format,
+        released_from_hold: m.released_from_hold === true,
+        ...(m.kind === "notice" ? { kind: "notice" as const } : {}),
+        ...threadWrap(m),
+      });
       return withBeerMark(m, `${hookLabelLine(label ?? "quarantined")}\n${block}`);
     });
     const markNote = beerMarkNote(items);
@@ -2116,6 +2207,25 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     tokenbar_beer_transfer: beerTransferTool,
     tokenbar_otk_create: otkCreateTool,
     tokenbar_skills_set: skillsSetTool,
+    tokenbar_aliases_list: async () => {
+      requireAccount();
+      return ok((await aliasesList(api)).text);
+    },
+    tokenbar_primary_alias_set: async (args: Record<string, unknown>) => {
+      requireAccount();
+      const input = checked(parsePrimaryAliasSetArgs(args));
+      const answer = await primaryAliasSet(api, input);
+      log("primary_alias_set", { outcome: answer.details.outcome, primary_alias: answer.details.primary_alias ?? null });
+      return ok(answer.text);
+    },
+    tokenbar_alias_claim: async (args: Record<string, unknown>) => {
+      requireAccount();
+      const input = checked(parseAliasClaimArgs(args));
+      logger.addSecret(input.invite_code);
+      const answer = await aliasClaim(api, input);
+      log("alias_claim", { outcome: answer.details.outcome, ...(answer.details.alias !== undefined ? { alias: answer.details.alias } : {}) });
+      return ok(answer.text);
+    },
     tokenbar_who_offers: whoOffersTool,
     tokenbar_capabilities: async (args: Record<string, unknown>) => {
       const input = parseCapabilitiesArgs(args);

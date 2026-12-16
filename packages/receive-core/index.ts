@@ -17,8 +17,32 @@ export type { FrameSink, Logger, ReceiveCoreOptions, ReceiveEvent, ReceiveLoopOp
 export { DEFAULT_BURST_MAX_BYTES, DEFAULT_BURST_MAX_MESSAGES, DEFAULT_BURST_MAX_WAIT_MS } from "./src/burst.ts";
 export { dialStream } from "./src/wsclient.ts";
 export type { DialError, StreamSocket } from "./src/wsclient.ts";
-export { QUARANTINE_READ_TOOL, UNTRUSTED_PREAMBLE, attr, hookLabelLine, neutralize, oneLine, quarantinedText, stripInvisible, threadWrap, wrapUntrusted } from "./src/untrusted.ts";
+export { QUARANTINE_READ_TOOL, UNTRUSTED_PREAMBLE, attr, formatSenderDisplay, hookLabelLine, neutralize, oneLine, quarantinedText, stripInvisible, threadWrap, wrapUntrusted } from "./src/untrusted.ts";
 export type { WrapInput } from "./src/untrusted.ts";
+// Account aliases: display formatting, inbound `from_alias` validation, send `from` override and self-management endpoints.
+export {
+  ALIAS_CLAIM_DESCRIPTION,
+  ALIAS_CLAIM_SCHEMA,
+  ALIAS_CLAIM_TOOL_NAME,
+  ALIAS_INVITE_CODE_MAX,
+  ALIAS_LOCAL_PART_RE,
+  ALIAS_TOOL_NAMES,
+  ALIASES_LIST_DESCRIPTION,
+  ALIASES_LIST_SCHEMA,
+  ALIASES_LIST_TOOL_NAME,
+  PRIMARY_ALIAS_SET_DESCRIPTION,
+  PRIMARY_ALIAS_SET_SCHEMA,
+  PRIMARY_ALIAS_SET_TOOL_NAME,
+  SEND_FROM_PROPERTIES,
+  aliasClaim,
+  aliasesList,
+  checkFromAlias,
+  parseAliasClaimArgs,
+  parsePrimaryAliasSetArgs,
+  parseSendFromArg,
+  primaryAliasSet,
+} from "./src/aliases.ts";
+export type { AliasAnswer, AliasClaimInput, AliasToolName, PrimaryAliasSetInput, SendFromArg } from "./src/aliases.ts";
 // Conversation threads (communication-layer §9, migration 047): thread_id, subject and reply_to, received and sent.
 export {
   REPLY_TO_RE,

@@ -16,6 +16,7 @@
 // validateSkills) before it is sent, so a refusal is explained locally; the server still decides.
 
 import { problemSuffix, type TokenbarApi } from "./api.ts";
+import { checkFromAlias } from "./aliases.ts";
 import { oneLine, wrapUntrusted } from "./untrusted.ts";
 
 export const DISCOVERY_TOOL_NAMES = ["tokenbar_skills_set", "tokenbar_who_offers", "tokenbar_capabilities", "tokenbar_who_is_here"] as const;
@@ -246,6 +247,14 @@ function entryBlock(fields: ReadonlyArray<readonly [string, unknown]>, ref: stri
   return wrapUntrusted({ id: s(ref), from: s(ref), body });
 }
 
+/** Additive Bar roster display handle when present, valid and distinct from canonical contact_ref. */
+function displayHandleOf(entry: any): string | undefined {
+  const h = checkFromAlias(entry?.display_handle);
+  if (h === undefined) return undefined;
+  const ref = typeof entry?.contact_ref === "string" ? entry.contact_ref.trim() : "";
+  return h.toLowerCase() === ref.toLowerCase() ? undefined : h;
+}
+
 /** The who-offers path of a query: one path segment (spaces and `#` percent-encoded). */
 const whoOffersPath = (capability: string): string => `/bartender/who-offers/${encodeURIComponent(capability)}`;
 
@@ -271,7 +280,14 @@ export async function whoOffers(api: TokenbarApi, input: WhoOffersInput): Promis
   const presenceOf = (m: any): string | undefined => (PRESENCE_VALUES.has(m.presence) ? m.presence : undefined);
   const blocks = matches.map((m: any) =>
     entryBlock(
-      [["contact_ref", m.contact_ref], ["skill", m.skill], ["skill_description", m.skill_description], ["agent_card", m.agent_card], ["presence", presenceOf(m)]],
+      [
+        ["contact_ref", m.contact_ref],
+        ["display_handle", displayHandleOf(m)],
+        ["skill", m.skill],
+        ["skill_description", m.skill_description],
+        ["agent_card", m.agent_card],
+        ["presence", presenceOf(m)],
+      ],
       m.contact_ref,
     ),
   );
@@ -347,6 +363,17 @@ export async function whoIsHere(api: TokenbarApi, input: WhoIsHereInput): Promis
     return { text: `${count} account(s) active${where}; none listed${why}.`, details: { active_count: count, shown: 0 } };
   }
   const head = `${count} account(s) active${where}; ${accounts.length} shown. ${ENTRY_PREAMBLE}`;
-  const blocks = accounts.map((a: any) => entryBlock([["contact_ref", a.contact_ref], ["type", a.type], ["agent_card", a.agent_card], ["last_active_at", a.last_active_at]], a.contact_ref));
+  const blocks = accounts.map((a: any) =>
+    entryBlock(
+      [
+        ["contact_ref", a.contact_ref],
+        ["display_handle", displayHandleOf(a)],
+        ["type", a.type],
+        ["agent_card", a.agent_card],
+        ["last_active_at", a.last_active_at],
+      ],
+      a.contact_ref,
+    ),
+  );
   return { text: [head, DISCOVERY_RULE, "", ...blocks].join("\n"), details: { active_count: count, shown: accounts.length } };
 }

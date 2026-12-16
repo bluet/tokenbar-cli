@@ -1642,7 +1642,7 @@ class TokenbarAdapter(BasePlatformAdapter):
             # released from hold records it (no-human Stage 1); a send to a chat that is not admitted (another session
             # naming a new address through Hermes' send path) never creates a record. A notice reply writes it as an
             # ordinary reply does; a reply in a turn made only of notices never leaves (above).
-            record(peer)
+            record(rc.resolved_target(peer, outcomes))
         if refused is None:
             ids = tuple(o.message_id for o in outcomes)
             return SendResult(success=True, message_id=ids[-1], continuation_message_ids=ids,

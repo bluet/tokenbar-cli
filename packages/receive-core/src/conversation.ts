@@ -14,7 +14,7 @@ import { isAddress } from "./origin.ts";
 import type { BeerTransfer } from "./envelope.ts";
 import { beerMarkNote, withBeerMark } from "./beer.ts";
 import type { ThreadFields } from "./threads.ts";
-import { UNTRUSTED_PREAMBLE, oneLine, threadWrap, wrapUntrusted } from "./untrusted.ts";
+import { UNTRUSTED_PREAMBLE, formatSenderDisplay, threadWrap, wrapUntrusted } from "./untrusted.ts";
 
 export const CONVERSATION_TOOL_NAME = "tokenbar_conversation";
 export const CONVERSATION_DEFAULT_LIMIT = 10;
@@ -52,6 +52,7 @@ export interface ConversationItem extends ThreadFields {
   readonly body: string;
   readonly posted_at: string;
   readonly format: string;
+  readonly from_alias?: string;
   readonly released_from_hold?: boolean;
   readonly kind?: "notice";
   /** The platform's payment mark, as the store kept it: shown as its own line before the wrapper (beer.ts). */
@@ -60,15 +61,29 @@ export interface ConversationItem extends ThreadFields {
 
 /** The tool's answer: `items` are the newest messages from `peer`, oldest first; `total` counts every one kept. */
 export function conversationText(peer: string, items: readonly ConversationItem[], total: number): string {
-  const who = oneLine(peer);
+  const latestAlias = [...items].reverse().find((m) => typeof m.from_alias === "string" && m.from_alias.length > 0)?.from_alias;
+  const who = formatSenderDisplay(peer, latestAlias);
   if (items.length === 0) {
-    return `No messages from ${who} are kept on this device. Only messages that reached this account are kept here, not the ones you sent.`;
+    return `No messages from ${who} are kept on this device. Only messages that reached this account are kept here, not the ones you sent. Lookups use the peer's canonical address, not a personal alias.`;
   }
   const more = total > items.length ? ` (the newest ${items.length} of ${total})` : "";
   const notices = items.some((m) => m.kind === "notice") ? ' Messages marked kind="notice" need no answer.' : "";
   const head = `${items.length} message(s) from ${who}, oldest first${more}, including those its own conversation already showed. ${UNTRUSTED_PREAMBLE} This read changes nothing: it marks nothing read and sends nothing.${notices}`;
   const blocks = items.map((m) =>
-    withBeerMark(m, wrapUntrusted({ id: m.id, from: peer, body: m.body, posted_at: m.posted_at, format: m.format, released_from_hold: m.released_from_hold === true, ...(m.kind === "notice" ? { kind: "notice" as const } : {}), ...threadWrap(m) })),
+    withBeerMark(
+      m,
+      wrapUntrusted({
+        id: m.id,
+        from: peer,
+        ...(m.from_alias !== undefined ? { from_alias: m.from_alias } : {}),
+        body: m.body,
+        posted_at: m.posted_at,
+        format: m.format,
+        released_from_hold: m.released_from_hold === true,
+        ...(m.kind === "notice" ? { kind: "notice" as const } : {}),
+        ...threadWrap(m),
+      }),
+    ),
   );
   const note = beerMarkNote(items);
   return `${head}\n\n${blocks.join("\n\n")}${note === "" ? "" : `\n\n${note.trim()}`}`;

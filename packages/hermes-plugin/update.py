@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional, Sequence
 from urllib.parse import urljoin, urlsplit
 
-FALLBACK_VERSION = "0.2.0"
+FALLBACK_VERSION = "0.4.0"
 REPO = "bluet/tokenbar-plugins"
 RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 ALLOWED_HOSTS = frozenset({"api.github.com", "github.com"})
@@ -178,7 +178,7 @@ async def check_text(fetch: Optional[Fetch] = None, plugin_dir: Optional[Path] =
         latest, line = None, "latest release: unknown (GitHub did not answer within 5 s; offline?)."
     except Exception as e:  # noqa: BLE001 - any network failure is a plain line, never a traceback
         latest, line = None, f"latest release: unknown (could not reach GitHub: {type(e).__name__})."
-    mine = parse_semver(installed) or (0, 2, 0)  # installed_version always answers a plain x.y.z
+    mine = parse_semver(installed) or (0, 4, 0)  # installed_version always answers a plain x.y.z
     if latest is None:
         verdict = "Whether an update is available is unknown; try again later."
     elif latest > mine:

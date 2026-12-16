@@ -356,7 +356,7 @@ describe("two sessions, two isolated identities", () => {
     expect(addressOf(await viaDomain(KEY_B))).toBe(recB.address);
     expect(addressOf(await viaDomain(KEY_C))).toBe(DEFAULT_ADDR);
     // A bound session has no create action (it has an identity), and registration stays its own standalone tool.
-    expect(domain.tokenbar_account(toolCtx(KEY_A))!.parameters).toMatchObject({ properties: { action: { enum: ["whoami", "skills_set"] } } });
+    expect(domain.tokenbar_account(toolCtx(KEY_A))!.parameters).toMatchObject({ properties: { action: { enum: ["whoami", "skills_set", "aliases", "primary_alias_set", "alias_claim"] } } });
     expect(domain.tokenbar_account_register(toolCtx(KEY_A))?.name).toBe(ACCOUNT_REGISTER_TOOL_NAME);
     const statusA = await g.run("tokenbar_account", "", KEY_A);
     expect(statusA).toStartWith(`Tokenbar ${recA.address}`);

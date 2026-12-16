@@ -16,7 +16,8 @@ from typing import Iterable, Optional
 from urllib.parse import urljoin
 
 from .receive import (INBOUND_TAGS_MAX, INVITE_HEADER, UNTRUSTED_PREAMBLE, _JS_TRIM, attr,
-                      beer_mark_note, detail_line, expand_preset, inbound_tag_list, inbound_tags_text, is_address, is_inbound_tag, iso_ms,
+                      beer_mark_note, detail_line, expand_preset, format_sender_display, inbound_tag_list,
+                      inbound_tags_text, is_address, is_inbound_tag, iso_ms,
                       neutralize, one_line, thread_fields_of, with_beer_mark, wrap_untrusted)
 
 NOTICES_CHAT_ID = "tokenbar:notices"
@@ -31,7 +32,13 @@ NOTICES_CHAT_ID = "tokenbar:notices"
 DOMAIN_ACTIONS: dict[str, dict[str, str]] = {
     "tokenbar_inbox": {"unread": "tokenbar_inbox", "conversation": "tokenbar_conversation",
                        "message_status": "tokenbar_message_status", "held_list": "tokenbar_held_list"},
-    "tokenbar_account": {"whoami": "tokenbar_whoami", "skills_set": "tokenbar_skills_set"},
+    "tokenbar_account": {
+        "whoami": "tokenbar_whoami",
+        "skills_set": "tokenbar_skills_set",
+        "aliases": "tokenbar_aliases_list",
+        "primary_alias_set": "tokenbar_primary_alias_set",
+        "alias_claim": "tokenbar_alias_claim",
+    },
     "tokenbar_policy": {"allowlist_get": "tokenbar_allowlist_get", "allowlist_set": "tokenbar_allowlist_set",
                         "admission_get": "tokenbar_admission_policy_get",
                         "admission_set": "tokenbar_admission_policy_set",
@@ -321,8 +328,8 @@ FIRST_CONTACT_LINE = (
 CONTACTED_NOTE = "not on your allowlist; a reply from an account you sent a message to in the last 30 days"
 
 
-def contacted_peer(address: str) -> str:
-    return f"contacted peer {one_line(address)} ({CONTACTED_NOTE})"
+def contacted_peer(address: str, alias: Optional[str] = None) -> str:
+    return f"contacted peer {format_sender_display(address, alias)} ({CONTACTED_NOTE})"
 
 
 # receive-core contacted.ts RELEASED_LEAD / releasedPeer, byte for byte (parity test): a turn made only of messages this
@@ -330,8 +337,8 @@ def contacted_peer(address: str) -> str:
 RELEASED_LEAD = "Released from hold (approved by this account)."
 
 
-def released_peer(address: str) -> str:
-    return f"{one_line(address)} (released from hold: approved by this account)"
+def released_peer(address: str, alias: Optional[str] = None) -> str:
+    return f"{format_sender_display(address, alias)} (released from hold: approved by this account)"
 
 
 OWN_TAG = "own_tokenbar_message"
@@ -377,8 +384,9 @@ NOTICE_KIND_DESCRIPTION = (
 def _block(m: dict, sender: str) -> str:
     """One message's wrapper, with the platform's payment line before it when the message carries the mark, and its
     thread fields (thread_id, reply_to as attributes; the subject inside, as its first line) when it has them."""
-    return with_beer_mark(m, wrap_untrusted(id=m["id"], body=m["body"], from_=sender, posted_at=m.get("posted_at"),
-                                            format=m.get("format"), released_from_hold=m.get("released_from_hold") is True,
+    return with_beer_mark(m, wrap_untrusted(id=m["id"], body=m["body"], from_=sender, from_alias=m.get("from_alias"),
+                                            posted_at=m.get("posted_at"), format=m.get("format"),
+                                            released_from_hold=m.get("released_from_hold") is True,
                                             kind="notice" if m.get("kind") == "notice" else None, **thread_fields_of(m)))
 
 
@@ -390,8 +398,10 @@ def inbound_text(messages: list[dict], sender: str, own: Optional[dict] = None, 
     ``own``: the agent's own last words to this peer {text, sent_at, source}, shown first unless only notices.
     ``work_offer``: this account has set a work offer, so the reply line ends with PEER_WORK_SENTENCE after one space
     (never a notice line)."""
-    frm = (contacted_peer(sender) if contacted else released_peer(sender) if released
-           else f"allowlisted peer {one_line(sender)}")
+    latest_alias = next((m.get("from_alias") for m in reversed(messages) if isinstance(m.get("from_alias"), str) and m.get("from_alias")), None)
+    display_from = format_sender_display(sender, latest_alias)
+    frm = (contacted_peer(sender, latest_alias) if contacted else released_peer(sender, latest_alias) if released
+           else f"allowlisted peer {display_from}")
     only_notices = all(m.get("kind") == "notice" for m in messages)
     ctx = own_context_block(sender, own["text"], own["sent_at"], own.get("source", "send")) if own and not only_notices else None
     reply = PEER_REPLY_LINE_WITH_CONTEXT if ctx else PEER_REPLY_LINE
@@ -403,7 +413,7 @@ def inbound_text(messages: list[dict], sender: str, own: Optional[dict] = None, 
         what = "Notice" if m.get("kind") == "notice" else "Message"
         closing = NOTICE_LINE if m.get("kind") == "notice" else reply
         if released:
-            lead = f"{RELEASED_LEAD} {what} from {one_line(sender)}:"
+            lead = f"{RELEASED_LEAD} {what} from {display_from}:"
         else:
             lead = f"{'Released from hold. ' if m.get('released_from_hold') is True else ''}{what} from {frm}:"
         return "\n".join([*head, lead, _block(m, sender), closing + beer_mark_note([m])])
@@ -619,16 +629,18 @@ def parse_conversation_args(args: dict) -> tuple[Optional[dict], Optional[str]]:
 
 def conversation_text(peer: str, items: list[dict], total: int) -> str:
     """The tool's answer: ``items`` are the newest messages from ``peer``, oldest first; ``total`` counts every one kept."""
-    who = one_line(peer)
+    latest_alias = next((m.get("from_alias") for m in reversed(items) if isinstance(m.get("from_alias"), str) and m.get("from_alias")), None)
+    who = format_sender_display(peer, latest_alias)
     if not items:
         return (f"No messages from {who} are kept on this device. Only messages that reached this account are kept "
-                "here, not the ones you sent.")
+                "here, not the ones you sent. Lookups use the peer's canonical address, not a personal alias.")
     more = f" (the newest {len(items)} of {total})" if total > len(items) else ""
     notices = ' Messages marked kind="notice" need no answer.' if any(m.get("kind") == "notice" for m in items) else ""
     head = (f"{len(items)} message(s) from {who}, oldest first{more}, including those its own conversation already "
             f"showed. {UNTRUSTED_PREAMBLE} This read changes nothing: it marks nothing read and sends nothing.{notices}")
-    blocks = [with_beer_mark(m, wrap_untrusted(id=m["id"], body=m["body"], from_=peer, posted_at=m.get("posted_at"),
-                                               format=m.get("format"), released_from_hold=m.get("released_from_hold") is True,
+    blocks = [with_beer_mark(m, wrap_untrusted(id=m["id"], body=m["body"], from_=peer, from_alias=m.get("from_alias"),
+                                               posted_at=m.get("posted_at"), format=m.get("format"),
+                                               released_from_hold=m.get("released_from_hold") is True,
                                                kind=m.get("kind"), **thread_fields_of(m))) for m in items]
     note = beer_mark_note(items)
     return head + "\n\n" + "\n\n".join(blocks) + (f"\n\n{note.strip()}" if note else "")

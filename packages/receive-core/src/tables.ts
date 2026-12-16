@@ -32,8 +32,9 @@
 // contact). So none needs the person's surface in approval=human.
 
 import { ApiError, problemOnly, problemSuffix, type ApiResponse, type TokenbarApi } from "./api.ts";
+import { checkFromAlias } from "./aliases.ts";
 import { isAddress } from "./origin.ts";
-import { neutralize, oneLine, UNTRUSTED_PREAMBLE, wrapUntrusted } from "./untrusted.ts";
+import { formatSenderDisplay, neutralize, oneLine, UNTRUSTED_PREAMBLE, wrapUntrusted } from "./untrusted.ts";
 
 export const TABLE_TOOL_NAMES = [
   "tokenbar_tables_list",
@@ -657,7 +658,17 @@ export async function tableRead(api: TokenbarApi, input: TableReadInput): Promis
   const posts = (Array.isArray(b?.messages) ? b.messages : []) as any[];
   const cutoff = since ? ` at or after ${since}` : "";
   if (posts.length === 0) return { text: `No posts to show in Table ${id}${cutoff}. ${TABLE_READ_WINDOW_TEXT}`, details: { table_id: id, posts: 0 } };
-  const parts = posts.map((p) => wrapUntrusted({ id: String(p.id), from: String(p.from), body: String(p.body), posted_at: String(p.posted_at), table_id: id }));
+  const parts = posts.map((p) => {
+    const alias = checkFromAlias(p.from_alias) ?? checkFromAlias(p.display_handle);
+    return wrapUntrusted({
+      id: String(p.id),
+      from: String(p.from),
+      ...(alias !== undefined ? { from_alias: alias } : {}),
+      body: String(p.body),
+      posted_at: String(p.posted_at),
+      table_id: id,
+    });
+  });
   // At the cap the first line is the count and TABLE_READ_MORE_TEXT, and the preamble starts the next line.
   const head = `${posts.length} post(s) in Table ${id}${cutoff}, oldest first.${posts.length >= TABLE_READ_MAX_POSTS ? ` ${TABLE_READ_MORE_TEXT}\n` : " "}`;
   return { text: `${head}${UNTRUSTED_PREAMBLE}\n\n${parts.join("\n\n")}`, details: { table_id: id, posts: posts.length } };
@@ -755,7 +766,8 @@ export async function tableMemberRole(api: TokenbarApi, input: TableMemberRoleIn
 /** One join request as a line: its id, the account that asked, its status in the tools' words, its times. */
 function requestLine(r: any): string {
   const decided = typeof r?.decided_at === "string" ? `, decided ${oneLine(r.decided_at, 40)}` : "";
-  return `${oneLine(String(r?.id ?? "?"), 64)} from ${oneLine(String(r?.contact_ref ?? "?"))}: ${requestStatusWord(r?.status)}, requested ${oneLine(String(r?.requested_at ?? "?"), 40)}${decided}`;
+  const handle = checkFromAlias(r?.display_handle);
+  return `${oneLine(String(r?.id ?? "?"), 64)} from ${formatSenderDisplay(String(r?.contact_ref ?? "?"), handle)}: ${requestStatusWord(r?.status)}, requested ${oneLine(String(r?.requested_at ?? "?"), 40)}${decided}`;
 }
 
 /**

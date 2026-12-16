@@ -141,6 +141,7 @@ export class FakeSocket implements StreamSocket {
 export interface FakeInboxItem {
   readonly id: string;
   readonly from: string;
+  readonly from_alias?: string;
   readonly from_id: string;
   readonly body: string;
   readonly format: string;
@@ -157,6 +158,9 @@ export interface FakeInboxItem {
 
 export interface FakePost {
   readonly to: string;
+  /** Present only when the client sent top-level `from` (`string | null`). */
+  readonly hasFrom?: boolean;
+  readonly from?: string | null;
   readonly body: string;
   readonly format: string;
   readonly idempotencyKey: string | null;
@@ -269,6 +273,7 @@ export function messageFrame(item: FakeInboxItem, opts: FrameOptions = {}): Reco
     receipt_id: item.receipt_id,
     posted_at: item.posted_at,
   };
+  if (item.from_alias !== undefined) message.from_alias = item.from_alias;
   if (item.released_from_hold) message.released_from_hold = true;
   if (item.kind !== undefined) message.kind = item.kind;
   for (const k of ["thread_id", "subject", "reply_to"] as const) if (item[k] !== undefined) message[k] = item[k];
@@ -511,6 +516,7 @@ export function startFakeTokenbar(opts: { readonly address: string; readonly mas
           authorization: req.headers.get("authorization"),
           invite: req.headers.get("tokenbar-invite"),
           kind: typeof b?.kind === "string" ? b.kind : null,
+          ...(Object.prototype.hasOwnProperty.call(b ?? {}, "from") ? { hasFrom: true, from: b.from ?? null } : {}),
           ...(typeof b?.subject === "string" ? { subject: b.subject } : {}),
           ...(typeof b?.reply_to === "string" ? { reply_to: b.reply_to } : {}),
           ...(typeof b?.thread_id === "string" ? { thread_id: b.thread_id } : {}),

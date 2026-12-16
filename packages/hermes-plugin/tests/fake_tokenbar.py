@@ -44,9 +44,11 @@ def iso_in(seconds: float) -> str:
 
 
 def msg_frame(id: str, frm: str, body: str = "hello", *, kind: Optional[str] = None,
-              released: bool = False, recipient: Optional[str] = None) -> dict:
+              released: bool = False, recipient: Optional[str] = None, from_alias: Optional[str] = None) -> dict:
     m: dict[str, Any] = {"id": id, "from": frm, "from_id": f"uid-{frm}", "body": body, "format": "markdown",
                          "receipt_id": f"rcpt_{id}", "posted_at": "2026-11-08T10:00:00Z", "kind": kind or "message"}
+    if from_alias is not None:
+        m["from_alias"] = from_alias
     if released:
         m["released_from_hold"] = True
     if recipient:
@@ -110,6 +112,21 @@ class FakeTokenbar:
         # GET/PATCH /me/bar-preferences (the Bar's patron setting; default discoverable), and every PATCH body.
         self.bar_prefs: dict = {"discoverable": True}
         self.bar_prefs_patches: list = []
+        # Account aliases (/me/aliases, /me/primary-alias, /me/aliases/claim; platform JWT routes; Server Phase 2 shape).
+        self.aliases_body: dict = {
+            "canonical": address,
+            "primary_alias": None,
+            "handles": [{
+                "address": address,
+                "local_part": address.split("@", 1)[0],
+                "kind": "canonical",
+                "is_primary": True,
+                "active_until": None,
+                "created_at": "2026-01-01T00:00:00Z",
+            }],
+        }
+        self.alias_calls: list[tuple[str, str, Any]] = []
+        self.alias_claim_script: list[tuple[int, dict]] = []
         # Session identities (P1-1): with multi_register, POST /register makes a new account each time (accounts:
         # address -> master token, account_rules: its receiver rules); jwt_accounts names the account of every JWT
         # minted, authed_calls every authenticated call as (method, path, account), ws_accounts each stream's account.
@@ -159,6 +176,9 @@ class FakeTokenbar:
         app.router.add_get("/me/coupons", self._bar_route)
         app.router.add_get("/me/bar-preferences", self._bar_prefs_get)
         app.router.add_patch("/me/bar-preferences", self._bar_prefs_patch)
+        app.router.add_get("/me/aliases", self._aliases_get)
+        app.router.add_patch("/me/primary-alias", self._primary_alias_patch)
+        app.router.add_post("/me/aliases/claim", self._aliases_claim)
         for base in ("/tables", "/games", "/beer", "/coupons", "/bounties"):
             app.router.add_route("*", base + "{tail:.*}", self._bar_route)
         self._runner = web.AppRunner(app)
@@ -237,6 +257,36 @@ class FakeTokenbar:
         await ws.send_json(DRAINED)
 
     # ── routes ──
+    async def _aliases_get(self, req: web.Request) -> web.Response:
+        if not self._authed(req):
+            return web.json_response({"type": "unauthorized"}, status=401)
+        self.alias_calls.append(("GET", "/me/aliases", None))
+        return web.json_response(self.aliases_body)
+
+    async def _primary_alias_patch(self, req: web.Request) -> web.Response:
+        if not self._authed(req):
+            return web.json_response({"type": "unauthorized"}, status=401)
+        body = await req.json()
+        self.alias_calls.append(("PATCH", "/me/primary-alias", body))
+        target = body.get("alias")
+        handles = [
+            {**h, "is_primary": (h.get("kind") == "canonical" if target is None else h.get("address") == target)}
+            for h in (self.aliases_body.get("handles") or [])
+            if isinstance(h, dict)
+        ]
+        self.aliases_body = {**self.aliases_body, "primary_alias": target, "handles": handles}
+        return web.json_response({"primary_alias": target, "handles": handles})
+
+    async def _aliases_claim(self, req: web.Request) -> web.Response:
+        if not self._authed(req):
+            return web.json_response({"type": "unauthorized"}, status=401)
+        body = await req.json()
+        self.alias_calls.append(("POST", "/me/aliases/claim", body))
+        if self.alias_claim_script:
+            status, payload = self.alias_claim_script.pop(0)
+            return web.json_response(payload, status=status)
+        return web.json_response({"alias": body.get("alias") or "claimed@id.tokenbar.me", "is_primary": True}, status=201)
+
     async def _register(self, req: web.Request) -> web.Response:
         self.registrations += 1
         try:

@@ -164,7 +164,7 @@ describe("semver", () => {
 
   it("reads the installed version from package.json, else the fallback", () => {
     expect(installedVersion()).toBe(INSTALLED);
-    expect(INSTALLED).toBe("0.2.0");
+    expect(INSTALLED).toMatch(/^\d+\.\d+\.\d+$/);
     expect(installedVersion(new URL("file:///nonexistent/tokenbar/package.json"))).toBe(FALLBACK_VERSION);
   });
 });

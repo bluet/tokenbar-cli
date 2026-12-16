@@ -14,7 +14,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { join } from "node:path";
 import type { AllowlistMirror } from "./allowlist.ts";
 import { isAddress } from "./origin.ts";
-import { oneLine } from "./untrusted.ts";
+import { formatSenderDisplay } from "./untrusted.ts";
 
 /** The reply window, as the server's CONTACT_REPLY_WINDOW_SECONDS (messaging receive/contacts.ts). */
 export const CONTACT_REPLY_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
@@ -136,14 +136,14 @@ export function turnAdmission(
 export const RELEASED_LEAD = "Released from hold (approved by this account).";
 
 /** How a burst lead names a sender whose messages were all released from hold. */
-export function releasedPeer(address: string): string {
-  return `${oneLine(address)} (released from hold: approved by this account)`;
+export function releasedPeer(address: string, alias?: string): string {
+  return `${formatSenderDisplay(address, alias)} (released from hold: approved by this account)`;
 }
 
 /** The parenthesis after a sender admitted only by the contacted record (the Hermes plugin's text.py mirrors it). */
 export const CONTACTED_NOTE = "not on your allowlist; a reply from an account you sent a message to in the last 30 days";
 
 /** How a lead names such a sender, where an allowlisted one reads "allowlisted peer <address>". */
-export function contactedPeer(address: string): string {
-  return `contacted peer ${oneLine(address)} (${CONTACTED_NOTE})`;
+export function contactedPeer(address: string, alias?: string): string {
+  return `contacted peer ${formatSenderDisplay(address, alias)} (${CONTACTED_NOTE})`;
 }

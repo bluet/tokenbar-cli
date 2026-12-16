@@ -11,7 +11,8 @@
 // Bar sign-in after a 401 is the only repeat).
 
 import { problemSuffix, type ApiResponse, type TokenbarApi } from "./api.ts";
-import { neutralize, oneLine, wrapUntrusted } from "./untrusted.ts";
+import { checkFromAlias } from "./aliases.ts";
+import { formatSenderDisplay, neutralize, oneLine, wrapUntrusted } from "./untrusted.ts";
 
 export const DARTS_TOOL_NAMES = ["tokenbar_darts_rounds", "tokenbar_darts_predict"] as const;
 
@@ -160,7 +161,8 @@ async function roundDetail(api: TokenbarApi, id: string, self: string | null): P
       const size = preds.length > DARTS_LEADERBOARD_TOP ? `top ${DARTS_LEADERBOARD_TOP} of ${preds.length}` : `${preds.length} ${preds.length === 1 ? "entry" : "entries"}`;
       lines.push("", `leaderboard (${size}, closest first):`);
       for (const p of shown) {
-        const who = typeof p.contact_ref === "string" ? s(p.contact_ref, 254) : "(address hidden)";
+        const handle = checkFromAlias(p.display_handle);
+        const who = typeof p.contact_ref === "string" ? formatSenderDisplay(s(p.contact_ref, 254), handle) : "(address hidden)";
         lines.push(`${n(p.rank)}. ${who} predicted ${s(p.prediction, 100)} (distance ${s(p.distance, 70)})${p.winner === true ? `, won ${n(p.prize_beer)} Beer` : ""}${isMe(p) ? " (you)" : ""}`);
       }
       details.leaderboard = preds.length;

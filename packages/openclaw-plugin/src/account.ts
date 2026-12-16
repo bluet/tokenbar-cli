@@ -138,6 +138,12 @@ import {
   commPrefsSet,
   barPrefsGet,
   barPrefsSet,
+  aliasesList,
+  primaryAliasSet,
+  aliasClaim,
+  type AliasAnswer,
+  type AliasClaimInput,
+  type PrimaryAliasSetInput,
   coupons,
   createInvite,
   dartsPredict,
@@ -233,7 +239,7 @@ import {
 import { CHANNEL_ID, DEFAULT_ACCOUNT_ID, WORK_OFFER_MAX_CHARS, burstWindowMs, currentAdmissionPolicy, currentWorkOffer, inboxCompactOf, isPeerSessionKey, isValidAccountId, listTokenbarAccountIds, resolveAccountRoute, resolveTokenbarAccount, type TokenbarAccount } from "./config.ts";
 import { handOff, type Deliver } from "./handoff.ts";
 import { NOTICE_TURN_SPACING_MS, NOTIFICATION_WAKE, wakeGap } from "./heartbeat.ts";
-import { describeOutcomes, isHostOperationalText, sendDirect, splitNoticeMarker, UNKNOWN_THREAD_REASON, type SendOutcome } from "./outbound.ts";
+import { describeOutcomes, isHostOperationalText, resolvedTarget, sendDirect, splitNoticeMarker, UNKNOWN_THREAD_REASON, type SendOutcome } from "./outbound.ts";
 import { InvitePurposes, OwnLastMessages, type InvitePurpose, type OwnLastMessage } from "./own-context.ts";
 import { domainToolText } from "./tool-names.ts";
 import type { OpenClawConfig, ReplyPayload, SessionEventDeliveryContext, SessionEventReceipt, SessionEventTarget, TokenbarHost } from "./sdk.ts";
@@ -920,6 +926,7 @@ export class AccountRuntime {
     const items = ms.map((m) => ({
       id: m.id,
       from: sender,
+      ...(m.from_alias !== undefined ? { from_alias: m.from_alias } : {}),
       body: m.body,
       posted_at: m.posted_at,
       format: m.format,
@@ -1175,6 +1182,7 @@ export class AccountRuntime {
       messages.push({
         id: m.id,
         from,
+        ...(m.from_alias !== undefined ? { from_alias: m.from_alias } : {}),
         body: m.body,
         posted_at: m.posted_at,
         format: m.format,
@@ -1203,7 +1211,17 @@ export class AccountRuntime {
     const { messages, total } = this.#store.fromSender(peer, limit);
     this.log("conversation_read", { peer: peer.toLowerCase(), returned: messages.length, total });
     return {
-      messages: messages.map((m) => ({ id: m.id, body: m.body, posted_at: m.posted_at, format: m.format, released_from_hold: m.released_from_hold === true, ...(m.kind === "notice" ? { kind: "notice" as const } : {}), ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}), ...threadWrap(m) })),
+      messages: messages.map((m) => ({
+        id: m.id,
+        ...(m.from_alias !== undefined ? { from_alias: m.from_alias } : {}),
+        body: m.body,
+        posted_at: m.posted_at,
+        format: m.format,
+        released_from_hold: m.released_from_hold === true,
+        ...(m.kind === "notice" ? { kind: "notice" as const } : {}),
+        ...(m.beer_transfer !== undefined ? { beer_transfer: m.beer_transfer } : {}),
+        ...threadWrap(m),
+      })),
       total,
     };
   }
@@ -1222,6 +1240,7 @@ export class AccountRuntime {
       return {
         id: m.id,
         from,
+        ...(m.from_alias !== undefined ? { from_alias: m.from_alias } : {}),
         body: m.body,
         posted_at: m.posted_at,
         format: m.format,
@@ -1262,20 +1281,21 @@ export class AccountRuntime {
    * a peer session key or none, or when an outcome was held or refused. Never logs the text.
    */
   recordContact(peer: string, outcomes: readonly SendOutcome[], sessionKey: string | undefined): boolean {
+    const target = resolvedTarget(peer, outcomes);
     const own = sessionKey !== undefined && sessionKey.trim().length > 0 && !isPeerSessionKey(sessionKey);
     if (!own) {
-      this.log("contacted_refused", { peer: peer.toLowerCase(), session: sessionKey === undefined ? "none" : "peer" });
+      this.log("contacted_refused", { peer: target.toLowerCase(), session: sessionKey === undefined ? "none" : "peer" });
       return false;
     }
     for (const o of outcomes) {
       if (o.kind !== "held" || this.#pending === null) continue;
       try {
-        if (this.#pending.add(peer, o.message_id)) this.log("pending_contact_kept", { peer: peer.toLowerCase(), message_id: o.message_id });
+        if (this.#pending.add(target, o.message_id)) this.log("pending_contact_kept", { peer: target.toLowerCase(), message_id: o.message_id });
       } catch (err) {
         this.log("pending_contact_failed", { detail: (err as Error).message });
       }
     }
-    return this.#recordAccepted(peer, outcomes);
+    return this.#recordAccepted(target, outcomes);
   }
 
   /**
@@ -1326,7 +1346,7 @@ export class AccountRuntime {
   #recordAccepted(peer: string, outcomes: readonly SendOutcome[]): boolean {
     if (this.#contacted === null || outcomes.length === 0 || !outcomes.every((o) => o.kind === "accepted")) return false;
     try {
-      return this.#contacted.record(peer);
+      return this.#contacted.record(resolvedTarget(peer, outcomes));
     } catch (err) {
       this.log("contacted_record_failed", { detail: (err as Error).message });
       return false;
@@ -1415,10 +1435,11 @@ export class AccountRuntime {
     to: string,
     text: string,
     key: string,
-    opts: { readonly invite?: string; readonly kind?: "message" | "notice"; readonly thread?: ThreadFields; readonly continueThread?: boolean } = {},
+    opts: { readonly invite?: string; readonly kind?: "message" | "notice"; readonly from?: string | null; readonly thread?: ThreadFields; readonly continueThread?: boolean } = {},
   ): Promise<SendOutcome[]> {
     if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
     const { invite, kind, thread, continueThread } = opts;
+    const hasFrom = Object.hasOwn(opts, "from") && opts.from !== undefined;
     if (invite !== undefined) this.#logger.addSecret(invite);
     const given = thread !== undefined ? Object.keys(thread) : [];
     const outcomes = await sendDirect(this.#api, to, text, {
@@ -1426,10 +1447,11 @@ export class AccountRuntime {
       sleep: this.#o.sleep,
       ...(invite !== undefined ? { invite } : {}),
       ...(kind === "notice" ? { kind } : {}),
+      ...(hasFrom ? { from: opts.from } : {}),
       ...(given.length > 0 ? { thread } : {}),
       ...(continueThread === false ? { continueThread } : {}),
     });
-    this.log("sent", { to, outcome: describeOutcomes(to, outcomes), ...(invite !== undefined ? { with_invite: true } : {}), ...(kind === "notice" ? { kind } : {}), ...(given.length > 0 ? { thread_members: given.join(",") } : {}) });
+    this.log("sent", { to, outcome: describeOutcomes(to, outcomes), ...(invite !== undefined ? { with_invite: true } : {}), ...(kind === "notice" ? { kind } : {}), ...(hasFrom ? { from_override: opts.from === null ? "canonical" : opts.from } : {}), ...(given.length > 0 ? { thread_members: given.join(",") } : {}) });
     return outcomes;
   }
 
@@ -1802,6 +1824,29 @@ export class AccountRuntime {
     const answer = patch.preset !== undefined ? await this.withRulesLock(run) : await run();
     const d = answer.details;
     this.log("comm_prefs_set", { outcome: d.outcome, changes: d.changes, ...(d.status !== undefined ? { status: d.status } : {}), ...(d.reason !== undefined ? { reason: d.reason } : {}), secret_shown: d.secret_shown });
+    return answer;
+  }
+
+  /** tokenbar_aliases_list: GET /me/aliases. */
+  async aliasesList(): Promise<AliasAnswer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    return aliasesList(this.#api);
+  }
+
+  /** tokenbar_primary_alias_set: PATCH /me/primary-alias { alias }. */
+  async primaryAliasSet(input: PrimaryAliasSetInput): Promise<AliasAnswer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    const answer = await primaryAliasSet(this.#api, input);
+    this.log("primary_alias_set", { outcome: answer.details.outcome, primary_alias: answer.details.primary_alias ?? null });
+    return answer;
+  }
+
+  /** tokenbar_alias_claim: POST /me/aliases/claim { invite_code, alias? }. Never logs invite_code. */
+  async aliasClaim(input: AliasClaimInput): Promise<AliasAnswer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    this.#logger.addSecret(input.invite_code);
+    const answer = await aliasClaim(this.#api, input);
+    this.log("alias_claim", { outcome: answer.details.outcome, ...(answer.details.alias !== undefined ? { alias: answer.details.alias } : {}) });
     return answer;
   }
 

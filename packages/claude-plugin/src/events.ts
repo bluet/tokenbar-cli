@@ -12,13 +12,13 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ApprovalMode } from "./config.ts";
-import { quarantinedText, tableJoinDecidedText, tableJoinRequestedText, type InboxStore, type ReceiveEvent } from "@tokenbar/receive-core";
+import { formatSenderDisplay, quarantinedText, tableJoinDecidedText, tableJoinRequestedText, type InboxStore, type ReceiveEvent } from "@tokenbar/receive-core";
 import { domainToolText } from "./tool-names.ts";
 
 export type MonitorEvent =
-  | { readonly at: string; readonly kind: "message"; readonly id: string; readonly from?: string; readonly released_from_hold?: true }
+  | { readonly at: string; readonly kind: "message"; readonly id: string; readonly from?: string; readonly from_alias?: string; readonly released_from_hold?: true }
   /** A burst: several messages from one sender, one line (every id, in order). */
-  | { readonly at: string; readonly kind: "messages"; readonly ids: readonly string[]; readonly from?: string }
+  | { readonly at: string; readonly kind: "messages"; readonly ids: readonly string[]; readonly from?: string; readonly from_alias?: string }
   | { readonly at: string; readonly kind: "held"; readonly sender: string; readonly held_count: number }
   | { readonly at: string; readonly kind: "held_overflow"; readonly count: number }
   | { readonly at: string; readonly kind: "table"; readonly table_id: string; readonly from: string }
@@ -27,7 +27,7 @@ export type MonitorEvent =
   /** This account's own join request was decided (ids and the decision in the tools' words). */
   | { readonly at: string; readonly kind: "table_join_decided"; readonly table_id: string; readonly request_id: string; readonly status: "accepted" | "declined" }
   | { readonly at: string; readonly kind: "invite_redeemed"; readonly invite_id: string; readonly sender: string }
-  | { readonly at: string; readonly kind: "quarantined"; readonly sender?: string; readonly count: number; readonly label?: string }
+  | { readonly at: string; readonly kind: "quarantined"; readonly sender?: string; readonly from_alias?: string; readonly count: number; readonly label?: string }
   | { readonly at: string; readonly kind: "backlog"; readonly count: number }
   | { readonly at: string; readonly kind: "gap"; readonly expired_count: number; readonly expired_before: string };
 
@@ -54,13 +54,13 @@ export const MONITOR_HELD_NEXT_STEP: Readonly<Record<ApprovalMode, string>> = {
 export function formatMonitorLine(ev: MonitorEvent, approval: ApprovalMode): string {
   switch (ev.kind) {
     case "message": {
-      const from = ev.from !== undefined ? token(ev.from) : "a sender not yet resolved";
+      const from = ev.from !== undefined ? formatSenderDisplay(token(ev.from), ev.from_alias !== undefined ? token(ev.from_alias) : undefined) : "a sender not yet resolved";
       const released = ev.released_from_hold ? " (released from hold)" : "";
       return `tokenbar: new message from ${from} (id ${token(ev.id, 80)})${released}, admitted by your message rules - call tokenbar_inbox`;
     }
     case "messages": {
       const ids = Array.isArray(ev.ids) ? ev.ids : [];
-      const from = ev.from !== undefined ? token(ev.from) : "a sender not yet resolved";
+      const from = ev.from !== undefined ? formatSenderDisplay(token(ev.from), ev.from_alias !== undefined ? token(ev.from_alias) : undefined) : "a sender not yet resolved";
       return `tokenbar: ${ids.length} new messages from ${from} (ids ${ids.map((id) => token(id, 80)).join(", ")}), admitted by your message rules - call tokenbar_inbox`;
     }
     case "held":
@@ -76,7 +76,7 @@ export function formatMonitorLine(ev: MonitorEvent, approval: ApprovalMode): str
     case "invite_redeemed":
       return `tokenbar: ${token(ev.sender)} used your invite ${token(ev.invite_id, 80)}; its message was delivered - call tokenbar_inbox`;
     case "quarantined":
-      return `tokenbar: ${domainToolText(quarantinedText({ ...(ev.sender !== undefined ? { sender: token(ev.sender) } : {}), count: ev.count, ...(ev.label !== undefined ? { label: printable(ev.label) } : {}) }))}`;
+      return `tokenbar: ${domainToolText(quarantinedText({ ...(ev.sender !== undefined ? { sender: token(ev.sender) } : {}), ...(ev.from_alias !== undefined ? { from_alias: token(ev.from_alias) } : {}), count: ev.count, ...(ev.label !== undefined ? { label: printable(ev.label) } : {}) }))}`;
     case "backlog":
       return `tokenbar: ${Number(ev.count)} new messages - call tokenbar_inbox`;
     case "gap":
@@ -106,11 +106,25 @@ export function toMonitorEvent(e: ReceiveEvent, store: InboxStore, at: string = 
   switch (e.kind) {
     case "message": {
       const from = store.senderOf(e.message);
-      return { at, kind: "message", id: e.message.id, ...(from ? { from } : {}), ...(e.message.released_from_hold ? { released_from_hold: true as const } : {}) };
+      return {
+        at,
+        kind: "message",
+        id: e.message.id,
+        ...(from ? { from } : {}),
+        ...(e.message.from_alias ? { from_alias: e.message.from_alias } : {}),
+        ...(e.message.released_from_hold ? { released_from_hold: true as const } : {}),
+      };
     }
     case "messages": {
       const from = e.messages[0] !== undefined ? store.senderOf(e.messages[0]) : undefined;
-      return { at, kind: "messages", ids: e.messages.map((m) => m.id), ...(from ? { from } : {}) };
+      const latestAlias = [...e.messages].reverse().find((m) => m.from_alias !== undefined)?.from_alias;
+      return {
+        at,
+        kind: "messages",
+        ids: e.messages.map((m) => m.id),
+        ...(from ? { from } : {}),
+        ...(latestAlias ? { from_alias: latestAlias } : {}),
+      };
     }
     case "held":
       return { at, kind: "held", sender: e.sender, held_count: e.held_count };
@@ -125,7 +139,14 @@ export function toMonitorEvent(e: ReceiveEvent, store: InboxStore, at: string = 
     case "invite_redeemed":
       return { at, kind: "invite_redeemed", invite_id: e.invite_id, sender: e.sender };
     case "quarantined":
-      return { at, kind: "quarantined", ...(e.sender !== undefined ? { sender: e.sender } : {}), count: e.count, ...(e.label !== undefined ? { label: e.label } : {}) };
+      return {
+        at,
+        kind: "quarantined",
+        ...(e.sender !== undefined ? { sender: e.sender } : {}),
+        ...(e.from_alias !== undefined ? { from_alias: e.from_alias } : {}),
+        count: e.count,
+        ...(e.label !== undefined ? { label: e.label } : {}),
+      };
     case "backlog":
       return { at, kind: "backlog", count: e.count };
     case "gap":

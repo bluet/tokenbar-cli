@@ -48,6 +48,7 @@
 // arrival-ordered queue until the message's group was handed off, or until `timeoutMs` after its durable write,
 // whichever is first. So an ACK is never later than without grouping, and durable admission stays the boundary.
 
+import { checkFromAlias } from "./aliases.ts";
 import { checkBeerTransfer, validateInbound } from "./envelope.ts";
 import { Burster, DEFAULT_BURST_MAX_BYTES, DEFAULT_BURST_MAX_MESSAGES, DEFAULT_BURST_MAX_WAIT_MS } from "./burst.ts";
 import { dialStream, type StreamSocket, type DialError } from "./wsclient.ts";
@@ -83,7 +84,7 @@ export type ReceiveEvent =
    */
   | { readonly kind: "messages"; readonly messages: readonly StoredMessage[]; readonly hook_labels?: Readonly<Record<string, string>> }
   /** The receiver hook quarantined a message: content-free, `count` = that sender's unread quarantined messages. */
-  | { readonly kind: "quarantined"; readonly sender?: string; readonly count: number; readonly label?: string }
+  | { readonly kind: "quarantined"; readonly sender?: string; readonly from_alias?: string; readonly count: number; readonly label?: string }
   | { readonly kind: "backlog"; readonly count: number }
   | { readonly kind: "held"; readonly sender: string; readonly held_count: number; readonly at: string }
   | { readonly kind: "held_overflow"; readonly count: number }
@@ -253,6 +254,7 @@ export class ReceiveCore {
       id: m.id,
       from_id: m.from_id,
       ...(m.from !== undefined ? { from: m.from } : {}),
+      ...(m.from_alias !== undefined ? { from_alias: m.from_alias } : {}),
       body: m.body,
       format: m.format,
       posted_at: m.posted_at,
@@ -409,6 +411,7 @@ export class ReceiveCore {
     item: {
       id: string;
       from: string;
+      from_alias?: unknown;
       body: string;
       format: string;
       posted_at: string;
@@ -424,9 +427,11 @@ export class ReceiveCore {
   ): Promise<boolean> {
     // The platform's payment mark, kept only when its shape holds (connector envelope.ts checkBeerTransfer).
     const mark = checkBeerTransfer(item.beer_transfer);
+    const fromAlias = checkFromAlias(item.from_alias);
     const added = this.#o.store.appendMessage({
       id: item.id,
       from: item.from,
+      ...(fromAlias !== undefined ? { from_alias: fromAlias } : {}),
       body: item.body,
       format: item.format,
       posted_at: item.posted_at,
@@ -477,6 +482,7 @@ export class ReceiveCore {
           await screen({
             id: message.id,
             from: this.#o.store.senderOf(message) ?? null,
+            ...(message.from_alias !== undefined ? { from_alias: message.from_alias } : {}),
             from_id: message.from_id ?? null,
             body: message.body,
             format: message.format,
@@ -508,7 +514,13 @@ export class ReceiveCore {
     const store = this.#o.store;
     const sender = store.senderOf(message);
     const count = sender !== undefined ? store.quarantined({ peer: sender }).length : store.quarantined().filter((m) => store.senderOf(m) === undefined).length;
-    return { kind: "quarantined", ...(sender !== undefined ? { sender } : {}), count, ...(s.label !== undefined ? { label: s.label } : {}) };
+    return {
+      kind: "quarantined",
+      ...(sender !== undefined ? { sender } : {}),
+      ...(message.from_alias !== undefined ? { from_alias: message.from_alias } : {}),
+      count,
+      ...(s.label !== undefined ? { label: s.label } : {}),
+    };
   }
 
   /** A notice this core records without any push (`notices: "record"`). */

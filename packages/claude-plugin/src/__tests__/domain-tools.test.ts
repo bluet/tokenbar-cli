@@ -139,7 +139,7 @@ describe("the sixteen-tool contract", () => {
   it("tools/list shows exactly the sixteen names, in order, in both modes; the 48 granular tools of before became 16", async () => {
     expect([...TOOL_NAMES] as string[]).toEqual(MANIFEST);
     expect([...DOMAIN_TOOL_NAMES] as string[]).toEqual(MANIFEST);
-    expect(GRANULAR_TOOL_NAMES).toHaveLength(48);
+    expect(GRANULAR_TOOL_NAMES).toHaveLength(51);
     for (const approval of ["human", "agent"] as const) {
       const { client } = await connect(approval, CLAUDE_CODE_CLIENT_NAME);
       expect((await client.listTools()).tools.map((t) => t.name)).toEqual(MANIFEST);
@@ -147,8 +147,8 @@ describe("the sixteen-tool contract", () => {
     // Every granular name of before is one action of one domain tool, or one of the nine standalone tools.
     const covered = new Set<string>([...STANDALONE_TOOL_NAMES, ...ACTION_TOOL_NAMES.flatMap((t) => Object.values(DOMAIN_ACTIONS[t]) as string[])]);
     expect([...covered].sort()).toEqual([...GRANULAR_TOOL_NAMES].sort());
-    // 48 granular names: 9 standalone, tokenbar_inbox (kept: now the inbox domain, unread by default), 38 renamed.
-    expect(Object.keys(LEGACY_TOOL_ACTIONS)).toHaveLength(38);
+    // 51 granular names: 9 standalone, tokenbar_inbox (kept: now the inbox domain, unread by default), 41 renamed.
+    expect(Object.keys(LEGACY_TOOL_ACTIONS)).toHaveLength(41);
     for (const [legacy, [tool, action]] of Object.entries(LEGACY_TOOL_ACTIONS)) {
       expect(Object.hasOwn(DOMAIN_SPECS[tool].actions, action)).toBe(true);
       expect(domainToolCall(legacy)).toBe(`${tool} {action: "${action}"}`);
@@ -159,7 +159,7 @@ describe("the sixteen-tool contract", () => {
   it("the domain contract matches Hermes and OpenClaw: the same seven tools with the same actions", () => {
     expect(Object.fromEntries(ACTION_TOOL_NAMES.map((t) => [t, Object.keys(DOMAIN_ACTIONS[t])]))).toEqual({
       tokenbar_inbox: ["unread", "conversation", "message_status", "quarantine_read", "held_list"],
-      tokenbar_account: ["whoami", "skills_set"],
+      tokenbar_account: ["whoami", "skills_set", "aliases", "primary_alias_set", "alias_claim"],
       tokenbar_policy: ["allowlist_get", "allowlist_set", "admission_get", "admission_set", "comm_prefs_get", "comm_prefs_set", "bar_prefs_get", "bar_prefs_set"],
       tokenbar_invites: ["create", "list", "patch", "revoke", "redemptions"],
       tokenbar_discover: ["who_offers", "capabilities", "who_is_here"],

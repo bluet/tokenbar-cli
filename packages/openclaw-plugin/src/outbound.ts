@@ -19,7 +19,7 @@
 // keeps them in the first one's thread. A reply_to or thread_id this pair does not share is the server's uniform 400.
 
 import { createHash } from "node:crypto";
-import { INVITE_HEADER, isAddress, sentThread, sentThreadText, unknownThreadRefusal, type ThreadFields, type TokenbarApi } from "@tokenbar/receive-core";
+import { INVITE_HEADER, formatSenderDisplay, isAddress, sentThread, sentThreadText, unknownThreadRefusal, type ThreadFields, type TokenbarApi } from "@tokenbar/receive-core";
 
 /** The server accepts bodies up to 64 KiB; longer text goes out as several messages. */
 export const MAX_BODY_BYTES = 60_000;
@@ -27,9 +27,9 @@ export const MAX_BODY_BYTES = 60_000;
 export const DEFAULT_MAX_RETRY_AFTER_MS = 30_000;
 
 export type SendOutcome =
-  /** `thread_id`/`reply_to`: the thread the server put the message in, shape-checked (absent from an older server). */
-  | { readonly kind: "accepted"; readonly message_id: string; readonly thread_id?: string; readonly reply_to?: string }
-  | { readonly kind: "held"; readonly message_id: string }
+  /** `to`: the server's resolved canonical recipient address when present in 202. `thread_id`/`reply_to`: thread ids. */
+  | { readonly kind: "accepted"; readonly message_id: string; readonly to?: string; readonly thread_id?: string; readonly reply_to?: string }
+  | { readonly kind: "held"; readonly message_id: string; readonly to?: string }
   | { readonly kind: "refused"; readonly status: number; readonly reason: string; readonly retry_after_s?: number };
 
 /** The refusal reason of the server's uniform 400 for a reply_to or thread_id this pair does not share. */
@@ -45,6 +45,8 @@ export interface SendOptions {
   readonly invite?: string;
   /** "notice": the receiver never answers it automatically. Default: an ordinary message. */
   readonly kind?: "message" | "notice";
+  /** Optional sender alias override (`null` forces canonical; omitted defaults to primary alias). */
+  readonly from?: string | null;
   /** The thread members of the send (receive-core parseSendThreadArgs output): only the ones given are sent. */
   readonly thread?: ThreadFields;
   /**
@@ -167,15 +169,25 @@ export function idempotencyKey(key: string, text: string, part: number, attempt 
 export async function sendOne(api: TokenbarApi, to: string, text: string, part: number, opts: SendOptions): Promise<SendOutcome> {
   const sleep = opts.sleep ?? realSleep;
   const maxWait = opts.maxRetryAfterMs ?? DEFAULT_MAX_RETRY_AFTER_MS;
+  const hasFrom = Object.hasOwn(opts, "from") && opts.from !== undefined;
   for (let attempt = 0; ; attempt += 1) {
     const res = await api.call("POST", "/messages", {
-      body: { to, content: { body: text, format: opts.format ?? "markdown" }, ...(opts.kind === "notice" ? { kind: "notice" } : {}), ...(opts.thread ?? {}) },
+      body: {
+        to,
+        ...(hasFrom ? { from: opts.from } : {}),
+        content: { body: text, format: opts.format ?? "markdown" },
+        ...(opts.kind === "notice" ? { kind: "notice" } : {}),
+        ...(opts.thread ?? {}),
+      },
       headers: { "Idempotency-Key": idempotencyKey(opts.key, text, part, attempt), ...(opts.invite !== undefined ? { [INVITE_HEADER]: opts.invite } : {}) },
     });
     const b = res.body ?? {};
     if (res.status === 202 && typeof b.message_id === "string") {
+      const resolvedTo = isAddress(b.to) ? b.to : undefined;
       // A held send's answer names no thread (the message is not delivered yet).
-      return b.held === true ? { kind: "held", message_id: b.message_id } : { kind: "accepted", message_id: b.message_id, ...sentThread(b) };
+      return b.held === true
+        ? { kind: "held", message_id: b.message_id, ...(resolvedTo !== undefined ? { to: resolvedTo } : {}) }
+        : { kind: "accepted", message_id: b.message_id, ...(resolvedTo !== undefined ? { to: resolvedTo } : {}), ...sentThread(b) };
     }
     if (unknownThreadRefusal(res.status, b) !== null) return { kind: "refused", status: 400, reason: UNKNOWN_THREAD_REASON };
     if (res.status === 429) {
@@ -215,14 +227,23 @@ export async function sendDirect(api: TokenbarApi, to: string, text: string, opt
   return out;
 }
 
+/** The server's resolved canonical recipient address from accepted/held outcomes, else the original `to`. */
+export function resolvedTarget(to: string, outcomes: readonly SendOutcome[]): string {
+  for (const o of outcomes) {
+    if ((o.kind === "accepted" || o.kind === "held") && o.to !== undefined && isAddress(o.to)) return o.to;
+  }
+  return to;
+}
+
 /** One line describing send outcomes, for logs and errors (never the text itself). */
 export function describeOutcomes(to: string, outcomes: readonly SendOutcome[]): string {
+  const shown = (o: Extract<SendOutcome, { kind: "accepted" | "held" }>): string => (o.to !== undefined ? formatSenderDisplay(o.to, to) : to);
   return outcomes
     .map((o) =>
       o.kind === "accepted"
-        ? `accepted by ${to} (${o.message_id}${sentThreadText(o)})`
+        ? `accepted by ${shown(o)} (${o.message_id}${sentThreadText(o)})`
         : o.kind === "held"
-          ? `held by ${to} until it approves this sender (${o.message_id})`
+          ? `held by ${shown(o)} until it approves this sender (${o.message_id})`
           : `refused by ${to}: HTTP ${o.status} ${o.reason}${o.retry_after_s !== undefined ? `, retry after ${o.retry_after_s} s` : ""}`,
     )
     .join("; ");

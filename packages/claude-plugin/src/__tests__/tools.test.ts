@@ -737,7 +737,7 @@ describe("messaging tools", () => {
     mode = "unknown";
     expect(text(await send({ reply_to: PARENT }))).toBe(UNKNOWN_THREAD_TEXT);
     const schema = (await client.listTools()).tools.find((t) => t.name === "tokenbar_send")?.inputSchema as any;
-    expect(Object.keys(schema.properties)).toEqual(["to", "body", "format", "invite", "kind", "subject", "reply_to", "thread_id"]);
+    expect(Object.keys(schema.properties)).toEqual(["to", "body", "format", "invite", "kind", "from_alias", "subject", "reply_to", "thread_id"]);
   });
 
   it("tokenbar_inbox shows a message's thread_id and reply_to as attributes and its subject inside the wrapper, neutralized", async () => {

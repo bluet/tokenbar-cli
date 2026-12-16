@@ -74,8 +74,8 @@ def test_fourteen_tools_are_registered_in_order_and_the_manifest_lists_the_same(
     manifest = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text())
     assert manifest["provides_tools"] == list(tools_mod.TOOL_NAMES)
     internal_only = set(tools_mod.ACTION_NAMES) - set(tools_mod.TOOL_NAMES)
-    # 42 internal tools: the eight standalone ones and tokenbar_inbox keep their names; the other 33 are actions only.
-    assert len(tools_mod.ACTION_NAMES) == 42 and len(internal_only) == 33
+    # 45 internal tools: the eight standalone ones and tokenbar_inbox keep their names; the other 36 are actions only.
+    assert len(tools_mod.ACTION_NAMES) == 45 and len(internal_only) == 36
     assert not internal_only & {t["name"] for t in seen}
     for t in seen:
         params = t["schema"]["parameters"]
@@ -98,7 +98,7 @@ def test_the_registered_schemas_are_much_smaller_than_the_former_surface():
 
 def test_every_internal_tool_is_one_action_or_a_standalone_tool_exactly_once():
     actions = [internal for acts in text_mod.DOMAIN_ACTIONS.values() for internal in acts.values()]
-    assert len(actions) == len(set(actions)) == 34
+    assert len(actions) == len(set(actions)) == 37
     assert set(actions) | set(STANDALONE) == set(tools_mod.ACTION_NAMES)
     assert not set(actions) & (set(STANDALONE) - {"tokenbar_inbox"})
     assert set(tools_mod.ACTION_TOOLS) == set(tools_mod.ACTION_NAMES)

@@ -27,6 +27,8 @@ export interface ScreenResult {
 export interface ScreenInput {
   readonly id: string;
   readonly from: string | null;
+  /** Optional active personal alias used by the sender (canonical address is always `from`). */
+  readonly from_alias?: string;
   readonly from_id: string | null;
   readonly body: string;
   readonly format: string;

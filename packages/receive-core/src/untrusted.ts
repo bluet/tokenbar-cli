@@ -8,6 +8,8 @@
 // the common chat-template, Llama and XML role/envelope delimiters are escaped too, so a body cannot fake a system or
 // tool turn either. The Hermes plugin's receive.py has its own copy of these helpers.
 
+import { checkFromAlias } from "./origin.ts";
+
 const TAG = "untrusted_tokenbar_message";
 
 /**
@@ -92,6 +94,17 @@ export function oneLine(value: string, max = 254): string {
 }
 
 /**
+ * Format a sender for human/agent display: `alias (canonical)` when a distinct alias is present, else `canonical`.
+ * Never changes canonical machine keys (allowlists, contacted, dedup, session routing).
+ */
+export function formatSenderDisplay(canonical: string, alias?: string): string {
+  const c = oneLine(canonical);
+  const a = typeof alias === "string" ? oneLine(alias).trim() : "";
+  if (a.length === 0 || a.toLowerCase() === c.toLowerCase()) return c;
+  return `${a} (${c})`;
+}
+
+/**
  * Neutralize the wrapper's tags and the common LLM delimiters (DELIMITERS) inside a body. Invisible characters are
  * stripped first, then joiners next to a delimiter character (DELIMITER_JOINER_RE): stripped afterwards, one inside a
  * delimiter (`<`, U+2066, `/system>`) would rebuild it unescaped.
@@ -106,6 +119,8 @@ export interface WrapInput {
   readonly id: string;
   readonly body: string;
   readonly from?: string;
+  /** Optional active personal alias used by the sender (display attribute; canonical address stays in `from`). */
+  readonly from_alias?: string;
   readonly posted_at?: string;
   readonly format?: string;
   readonly released_from_hold?: boolean;
@@ -128,6 +143,8 @@ const subjectLine = (subject: string | undefined): string => (subject === undefi
 
 export function wrapUntrusted(m: WrapInput): string {
   const attrs = [`id="${attr(m.id)}"`, `from="${attr(m.from ?? "unresolved sender")}"`];
+  const fromAlias = checkFromAlias(m.from_alias);
+  if (fromAlias !== undefined) attrs.push(`from_alias="${attr(fromAlias)}"`);
   if (m.table_id !== undefined) attrs.push(`table="${attr(m.table_id)}"`);
   if (m.thread_id !== undefined) attrs.push(`thread_id="${attr(m.thread_id)}"`);
   if (m.reply_to !== undefined) attrs.push(`reply_to="${attr(m.reply_to)}"`);
@@ -172,8 +189,8 @@ export const QUARANTINE_READ_TOOL = "tokenbar_quarantine_read";
  * untrusted tag, as in hookLabelLine), never a body. `readHint` names how to read them (each plugin adds its own
  * argument form).
  */
-export function quarantinedText(n: { readonly sender?: string; readonly count: number; readonly label?: string }, readHint: string = QUARANTINE_READ_TOOL): string {
-  const who = n.sender !== undefined ? oneLine(n.sender) : "a sender not yet resolved";
+export function quarantinedText(n: { readonly sender?: string; readonly from_alias?: string; readonly count: number; readonly label?: string }, readHint: string = QUARANTINE_READ_TOOL): string {
+  const who = n.sender !== undefined ? formatSenderDisplay(n.sender, n.from_alias) : "a sender not yet resolved";
   const label = n.label !== undefined ? `: ${hookLabel(n.label)}` : "";
   return `${Number(n.count)} message(s) from ${who} were quarantined by your hook${label}; read with ${readHint}`;
 }

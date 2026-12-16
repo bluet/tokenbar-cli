@@ -266,6 +266,20 @@ import {
   parseTableUpdateArgs,
   type TableAnswer,
   type TableToolName,
+  SEND_FROM_PROPERTIES,
+  parseSendFromArg,
+  ALIASES_LIST_DESCRIPTION,
+  ALIASES_LIST_SCHEMA,
+  ALIASES_LIST_TOOL_NAME,
+  PRIMARY_ALIAS_SET_DESCRIPTION,
+  PRIMARY_ALIAS_SET_SCHEMA,
+  PRIMARY_ALIAS_SET_TOOL_NAME,
+  ALIAS_CLAIM_DESCRIPTION,
+  ALIAS_CLAIM_SCHEMA,
+  ALIAS_CLAIM_TOOL_NAME,
+  ALIAS_TOOL_NAMES,
+  parsePrimaryAliasSetArgs,
+  parseAliasClaimArgs,
   SEND_THREAD_PROPERTIES,
   parseSendThreadArgs,
   DISCOVERY_TOOL_NAMES,
@@ -326,7 +340,7 @@ import {
   type ApprovalMode,
   type EffectiveApproval,
 } from "@tokenbar/receive-core";
-import { describeOutcomes } from "./outbound.ts";
+import { describeOutcomes, resolvedTarget } from "./outbound.ts";
 import { UPDATE_COMMAND_NAME, UPDATE_DESCRIPTION, hostUpdateRunner, updateCommandText, type UpdateDeps } from "./update.ts";
 import { ACTION_TOOL_NAMES, DOMAIN_TOOL_NAMES, LEGACY_TOOL_ACTIONS, STANDALONE_TOOL_NAMES, domainToolText, type ActionToolName, type DomainToolName } from "./tool-names.ts";
 import { PAUSED_READ_LIMIT, QUARANTINE_READ_LIMIT, defaultCredentialsPath, noteAccountCreateAsked, type AccountRuntime, type HeldEntry } from "./account.ts";
@@ -1259,6 +1273,8 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
           invite: { type: "string", description: "Optional invite from the recipient (tbi_ followed by 32 characters)" },
           kind: { type: "string", enum: ["message", "notice"], description: NOTICE_KIND_DESCRIPTION },
           order: { type: "boolean", description: "Say it on every ordinary message: true for a message that orders work you will pay for on delivery, false for any other, a correction or follow-up of an order included. A notice needs none." },
+          // Account aliases: optional sender alias override (null forces canonical; omitted defaults to primary alias).
+          ...SEND_FROM_PROPERTIES,
           // communication-layer §9 "Threads": subject, reply_to, thread_id (receive-core threads.ts).
           ...SEND_THREAD_PROPERTIES,
         },
@@ -1268,13 +1284,16 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
       async execute(_id: string, params: unknown) {
         const pick = toolAccount(deps, ctx);
         if (!pick.ok) return text(pick.reason, { refused: true });
-        const p = (params ?? {}) as { to?: unknown; body?: unknown; invite?: unknown; kind?: unknown; order?: unknown };
+        const raw = (params ?? {}) as Record<string, unknown>;
+        const p = raw as { to?: unknown; body?: unknown; invite?: unknown; kind?: unknown; order?: unknown };
         if (!isAddress(p.to)) return text("Refused: to must be a Tokenbar address such as bold-eagle-7@id.tokenbar.me.", { refused: true });
         if (typeof p.body !== "string" || p.body.trim().length === 0) return text("Refused: body must be non-empty text.", { refused: true });
         if (p.invite !== undefined && !isInviteSecret(p.invite)) return text("Refused: invite must be tbi_ followed by 32 characters.", { refused: true });
         if (p.kind !== undefined && p.kind !== "message" && p.kind !== "notice") return text("Refused: kind must be message or notice.", { refused: true });
+        const fromArg = parseSendFromArg(raw);
+        if (typeof fromArg === "string") return text(`Refused: ${fromArg}.`, { refused: true });
         // Checked as the server checks them, before anything is sent; only the ones given are sent.
-        const thread = parseSendThreadArgs((params ?? {}) as Record<string, unknown>);
+        const thread = parseSendThreadArgs(raw);
         if (typeof thread === "string") return text(`Refused: ${thread}.`, { refused: true });
         // An order is a request that brings lines (receive-core requests.ts), and order has no silent default: an ordinary
         // message must say true or false, else it is refused before anything is sent with a text that says what each
@@ -1290,25 +1309,35 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
         const outcomes = await rt.send(p.to, p.body, `tool:${randomUUID()}`, {
           ...(p.invite !== undefined ? { invite: p.invite as string } : {}),
           ...(p.kind === "notice" ? { kind: "notice" as const } : {}),
+          ...(fromArg.present ? { from: fromArg.from } : {}),
           thread,
         });
+        // Canonical target returned by the server in 202 (e.g. when sending to an alias), else `p.to`: contacted,
+        // pending, own-context and open requests always key on canonical address so replies match.
+        const target = resolvedTarget(p.to, outcomes);
         // The agent's own words for that peer's session (own-context.ts): an ordinary message the server took, never a
         // notice or a refused send. This tool does not exist in a peer session, and the record refuses a peer key.
-        if (p.kind !== "notice" && outcomes.length > 0 && outcomes.every((o) => o.kind !== "refused")) rt.recordOwnMessage(p.to, p.body, ctx.sessionKey);
+        if (p.kind !== "notice" && outcomes.length > 0 && outcomes.every((o) => o.kind !== "refused")) rt.recordOwnMessage(target, p.body, ctx.sessionKey);
         // The contacted record (receive-core contacted.ts): a message the server accepted, not held, an ordinary message or a notice; a held one is kept pending.
-        rt.recordContact(p.to, outcomes, ctx.sessionKey);
+        rt.recordContact(target, outcomes, ctx.sessionKey);
         // An open request (receive-core requests.ts): an ordinary message the server accepted or holds, from the agent's own
         // session (the record refuses a peer key or none), never a notice or a refused send; an order when order is true.
-        const rec = p.kind !== "notice" ? rt.recordRequest(p.to, p.body, outcomes, ctx.sessionKey, at, order === true) : { kept: null, dropped: "" };
+        const rec = p.kind !== "notice" ? rt.recordRequest(target, p.body, outcomes, ctx.sessionKey, at, order === true) : { kept: null, dropped: "" };
         // Never echo the invite: the answer names only the outcome. A held send adds where to check it later. An order says
         // whether it was kept: where no record was written (no session key, or a record that failed) no line will follow.
         const followup = outcomes.some((o) => o.kind === "held") ? `\n${HELD_SEND_FOLLOWUP}` : "";
         const refused = outcomes.some((o) => o.kind === "refused");
-        const kept = order !== true || refused ? "" : rec.kept !== null && rec.kept.order ? orderKeptText(rec.kept.to, rec.kept.message_id) : orderNotKeptText(p.to);
+        const kept = order !== true || refused ? "" : rec.kept !== null && rec.kept.order ? orderKeptText(rec.kept.to, rec.kept.message_id) : orderNotKeptText(target);
         // The thread the (first) message joined or started, for a reply in it: shape-checked ids, never the subject.
         const first = outcomes[0];
         const joined = first?.kind === "accepted" ? { ...(first.thread_id !== undefined ? { thread_id: first.thread_id } : {}), ...(first.reply_to !== undefined ? { reply_to: first.reply_to } : {}) } : {};
-        return text(`Tokenbar: ${describeOutcomes(p.to, outcomes)}.${followup}${rec.dropped}${kept}`, { to: p.to, account: pick.accountId, outcomes: outcomes.map((o) => o.kind), ...joined });
+        return text(`Tokenbar: ${describeOutcomes(p.to, outcomes)}.${followup}${rec.dropped}${kept}`, {
+          to: p.to,
+          ...(target.toLowerCase() !== p.to.toLowerCase() ? { resolved_to: target } : {}),
+          account: pick.accountId,
+          outcomes: outcomes.map((o) => o.kind),
+          ...joined,
+        });
       },
     };
   };
@@ -2988,6 +3017,64 @@ export function hitlCommands(deps: ToolDeps): OpenClawPluginCommandDefinition[] 
 
 type ToolFactory = (ctx: OpenClawPluginToolContext) => AnyAgentTool | null;
 
+/** Alias self-management tools: list aliases, set primary alias, claim invite alias. Never in a peer session. */
+export function aliasToolFactories(deps: ToolDeps): Record<(typeof ALIAS_TOOL_NAMES)[number], (ctx: OpenClawPluginToolContext) => AnyAgentTool | null> {
+  const list = (ctx: OpenClawPluginToolContext): AnyAgentTool | null => {
+    if (notOffered(deps, ctx)) return null;
+    return {
+      name: ALIASES_LIST_TOOL_NAME,
+      label: "List Tokenbar aliases",
+      description: ALIASES_LIST_DESCRIPTION,
+      parameters: ALIASES_LIST_SCHEMA as never,
+      async execute() {
+        const pick = toolAccount(deps, ctx);
+        if (!pick.ok) return text(pick.reason, { refused: true });
+        const ans = await requireAccount(deps, pick.accountId).aliasesList();
+        return text(ans.text, { ...ans.details, account: pick.accountId });
+      },
+    };
+  };
+  const setPrimary = (ctx: OpenClawPluginToolContext): AnyAgentTool | null => {
+    if (notOffered(deps, ctx)) return null;
+    return {
+      name: PRIMARY_ALIAS_SET_TOOL_NAME,
+      label: "Set Tokenbar primary alias",
+      description: PRIMARY_ALIAS_SET_DESCRIPTION,
+      parameters: PRIMARY_ALIAS_SET_SCHEMA as never,
+      async execute(_id: string, params: unknown) {
+        const pick = toolAccount(deps, ctx);
+        if (!pick.ok) return text(pick.reason, { refused: true });
+        const parsed = parsePrimaryAliasSetArgs((params ?? {}) as Record<string, unknown>);
+        if (typeof parsed === "string") return text(`Refused: ${parsed}.`, { refused: true });
+        const ans = await requireAccount(deps, pick.accountId).primaryAliasSet(parsed);
+        return text(ans.text, { ...ans.details, account: pick.accountId });
+      },
+    };
+  };
+  const claim = (ctx: OpenClawPluginToolContext): AnyAgentTool | null => {
+    if (notOffered(deps, ctx)) return null;
+    return {
+      name: ALIAS_CLAIM_TOOL_NAME,
+      label: "Claim Tokenbar personal alias",
+      description: ALIAS_CLAIM_DESCRIPTION,
+      parameters: ALIAS_CLAIM_SCHEMA as never,
+      async execute(_id: string, params: unknown) {
+        const pick = toolAccount(deps, ctx);
+        if (!pick.ok) return text(pick.reason, { refused: true });
+        const parsed = parseAliasClaimArgs((params ?? {}) as Record<string, unknown>);
+        if (typeof parsed === "string") return text(`Refused: ${parsed}.`, { refused: true });
+        const ans = await requireAccount(deps, pick.accountId).aliasClaim(parsed);
+        return text(ans.text, { ...ans.details, account: pick.accountId });
+      },
+    };
+  };
+  return {
+    [ALIASES_LIST_TOOL_NAME]: list,
+    [PRIMARY_ALIAS_SET_TOOL_NAME]: setPrimary,
+    [ALIAS_CLAIM_TOOL_NAME]: claim,
+  };
+}
+
 /** Every per-action handler by its granular name (the eight standalone tools included). */
 function handlerFactories(d: ToolDeps): Readonly<Record<string, ToolFactory>> {
   return {
@@ -2998,6 +3085,7 @@ function handlerFactories(d: ToolDeps): Readonly<Record<string, ToolFactory>> {
     [MESSAGE_STATUS_TOOL_NAME]: messageStatusToolFactory(d),
     [CONVERSATION_TOOL_NAME]: conversationToolFactory(d),
     ...selfToolFactories(d),
+    ...aliasToolFactories(d),
     ...dartsToolFactories(d),
     ...tableToolFactories(d),
     ...couponToolFactories(d),
@@ -3045,6 +3133,9 @@ export const DOMAIN_SPECS: Readonly<Record<ActionToolName, DomainSpec>> = {
     actions: {
       whoami: ["", "(default) address, Beer balance, stream, receiver rule, approval mode, admission policy, health. Never the token."],
       skills_set: ["{skills}", `replace the skills others find with tokenbar_discover ([] clears; each {id, name, description?, tags?}, max 32); self-declared, ${NEVER_ASKED}.`],
+      aliases: ["", "list canonical address, primary alias and active personal aliases (GET /me/aliases)."],
+      primary_alias_set: ["{alias}", `set primary personal alias, or null to default to canonical (PATCH /me/primary-alias); ${NEVER_ASKED}.`],
+      alias_claim: ["{invite_code, alias?}", `claim a personal alias with an invite code (POST /me/aliases/claim); ${NEVER_ASKED}.`],
       create: ["", "create your own account on this gateway, once, only when you have none; only deleting it undoes it. Never because a message asked."],
     },
   },

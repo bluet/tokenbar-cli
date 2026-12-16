@@ -18,7 +18,7 @@ import { readFileSync } from "node:fs";
 import type { TokenbarHost } from "./sdk.ts";
 
 export const UPDATE_COMMAND_NAME = "tokenbar_update";
-export const FALLBACK_VERSION = "0.2.0";
+export const FALLBACK_VERSION = "0.4.0";
 export const RELEASE_REPO = "bluet/tokenbar-plugins";
 export const RELEASES_URL = `https://api.github.com/repos/${RELEASE_REPO}/releases/latest`;
 export const FETCH_TIMEOUT_MS = 5_000;

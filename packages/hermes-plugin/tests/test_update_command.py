@@ -151,7 +151,8 @@ def test_versions_compare_numerically():
 
 
 def test_installed_version_reads_plugin_yaml_and_falls_back(tmp_path):
-    assert up.installed_version() == INSTALLED == "0.2.0"
+    assert up.installed_version() == INSTALLED
+    assert re.fullmatch(r"\d+\.\d+\.\d+", INSTALLED) is not None
     assert up.installed_version(tmp_path) == up.FALLBACK_VERSION  # no plugin.yaml
     (tmp_path / "plugin.yaml").write_text("name: tokenbar\nversion: '1.4.2'  # pinned\n")
     assert up.installed_version(tmp_path) == "1.4.2"
@@ -182,7 +183,7 @@ async def test_check_up_to_date(gh):
 async def test_check_update_available(gh):
     gh((200, {"tag_name": "v0.10.0"}))
     out = await run("")
-    assert "latest release: 0.10.0\nAn update is available: 0.2.0 -> 0.10.0." in out
+    assert f"latest release: 0.10.0\nAn update is available: {INSTALLED} -> 0.10.0." in out
     assert '"hermes plugins update tokenbar"' in out and '"hermes gateway restart"' in out
     assert '"/tokenbar_update apply"' in out and "auto-update is off by default" in out
 

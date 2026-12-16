@@ -50,7 +50,13 @@ export const DOMAIN_ACTIONS = {
     quarantine_read: "tokenbar_quarantine_read",
     held_list: "tokenbar_held_list",
   },
-  tokenbar_account: { whoami: "tokenbar_whoami", skills_set: "tokenbar_skills_set" },
+  tokenbar_account: {
+    whoami: "tokenbar_whoami",
+    skills_set: "tokenbar_skills_set",
+    aliases: "tokenbar_aliases_list",
+    primary_alias_set: "tokenbar_primary_alias_set",
+    alias_claim: "tokenbar_alias_claim",
+  },
   tokenbar_policy: {
     allowlist_get: "tokenbar_allowlist_get",
     allowlist_set: "tokenbar_allowlist_set",

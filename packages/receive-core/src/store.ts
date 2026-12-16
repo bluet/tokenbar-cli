@@ -67,6 +67,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { ScreenDecision, ScreenResult } from "./screen.ts";
+import { checkFromAlias } from "./aliases.ts";
 import { checkBeerTransfer, type BeerTransfer } from "./envelope.ts";
 import { threadFieldsOf, type ThreadFields } from "./threads.ts";
 
@@ -78,8 +79,10 @@ export interface StoredMessage extends ThreadFields {
   readonly id: string;
   /** Sender account id from a WS frame (internal UUID); absent on pulled messages. */
   readonly from_id?: string;
-  /** Sender address when known (WS frames since 2026-11-06 and GET /messages items carry it). */
+  /** Canonical sender address when known (WS frames since 2026-11-06 and GET /messages items carry it). */
   readonly from?: string;
+  /** Optional active personal alias used by the sender (display only; routing and allowlists always key on `from`). */
+  readonly from_alias?: string;
   readonly body: string;
   readonly format: string;
   readonly posted_at: string;
@@ -708,9 +711,14 @@ export class InboxStore {
   #apply(rec: any, s: State = this.#s): void {
     switch (rec?.t) {
       case "msg": {
-        const { t: _t, beer_transfer: rawMark, ...rest } = rec;
+        const { t: _t, beer_transfer: rawMark, from_alias: rawAlias, ...rest } = rec;
         const mark = checkBeerTransfer(rawMark);
-        const m = mark !== undefined ? { ...rest, beer_transfer: mark } : rest;
+        const alias = checkFromAlias(rawAlias);
+        const m = {
+          ...rest,
+          ...(alias !== undefined ? { from_alias: alias } : {}),
+          ...(mark !== undefined ? { beer_transfer: mark } : {}),
+        };
         if (!s.messages.has(m.id)) {
           s.messages.set(m.id, m as StoredMessage);
           s.order.push(m.id);
@@ -816,8 +824,9 @@ export class InboxStore {
   appendMessage(m: NewMessage): boolean {
     this.refresh(); // another process may have admitted it
     if (this.#s.messages.has(m.id)) return false;
-    const { thread_id: _t, subject: _s, reply_to: _r, ...rest } = m;
+    const { thread_id: _t, subject: _s, reply_to: _r, from_alias: rawAlias, ...rest } = m;
     const rec: Record<string, unknown> = { t: "msg", ...rest, ...threadFieldsOf(m), admitted_at: m.admitted_at ?? new Date().toISOString() };
+    rec.from_alias = checkFromAlias(rawAlias);
     rec.beer_transfer = checkBeerTransfer(m.beer_transfer); // a malformed mark is not kept; undefined is dropped below
     for (const k of Object.keys(rec)) if (rec[k] === undefined) delete rec[k];
     return this.#append(rec, () => !this.#s.messages.has(m.id)); // checked again under the lock
