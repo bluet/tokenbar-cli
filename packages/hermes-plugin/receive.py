@@ -2484,13 +2484,14 @@ class TokenbarApi:
         if gen != self._cred_gen:
             raise ApiError(0, CREDENTIALS_CHANGED_TEXT)
 
-    def _target(self, path: str) -> tuple[str, bool]:
+    def _target(self, path: str, *, force_bar: bool = False) -> tuple[str, bool]:
         """(URL, is a Bar route) for ``path``: canonical (_canonical_path), classified on that canonical path, on the Bar
-        origin when it is a Bar route, and checked to stay on that origin. Anything else raises ApiError before any
-        request, so no credential reaches another origin and no ``..`` moves a path across the Bar/platform line."""
+        origin when it is a Bar route (or ``force_bar`` is True), and checked to stay on that origin. Anything else
+        raises ApiError before any request, so no credential reaches another origin and no ``..`` moves a path across
+        the Bar/platform line."""
         canonical = _canonical_path(path)
         if canonical is not None:
-            bar = _is_bar_path(canonical)
+            bar = force_bar or _is_bar_path(canonical)
             base = self.bar_origin if bar else self.origin
             url = base + canonical
             u, b = urlsplit(url), urlsplit(base)
@@ -2673,15 +2674,15 @@ class TokenbarApi:
         return last
 
     async def call(self, method: str, path: str, *, body: Any = None, query: Optional[dict] = None,
-                   headers: Optional[dict] = None) -> ApiResponse:
+                   headers: Optional[dict] = None, bar: bool = False) -> ApiResponse:
         """Authenticated call; a 401 triggers one fresh credential and one retry: a new Bar sign-in on a Bar path
         (the Bar JWT), a new login on any other (the platform JWT), under the same account only. No other status is
         retried."""
-        return await self._call(self._cred_gen, method, path, body=body, query=query, headers=headers)
+        return await self._call(self._cred_gen, method, path, body=body, query=query, headers=headers, force_bar=bar)
 
     async def _call(self, gen: int, method: str, path: str, *, body: Any = None, query: Optional[dict] = None,
-                    headers: Optional[dict] = None) -> ApiResponse:
-        url, bar = self._target(path)
+                    headers: Optional[dict] = None, force_bar: bool = False) -> ApiResponse:
+        url, bar = self._target(path, force_bar=force_bar)
 
         async def fresh() -> str:
             return await (self._bar_jwt_for(gen) if bar else self._jwt_for(gen))
@@ -3320,8 +3321,9 @@ TABLE_PROPERTIES: dict[str, dict] = {
     "tokenbar_tables_list": {},
     "tokenbar_table_create": {
         "table_id": {**TABLE_ID_SCHEMA, "description": (
-            "The new Table's id, e.g. team-coordination: 3-48 lowercase letters, digits or hyphens, starting and ending "
-            "with a letter or digit, without \"--\". Reserved ids such as lobby and bartender are refused.")},
+            "Optional Table id, e.g. team-coordination: 3-48 lowercase letters, digits or hyphens, starting and ending "
+            "with a letter or digit, without \"--\". Omit to let Tokenbar assign a free id. Reserved ids such as lobby "
+            "and bartender are refused.")},
         "title": {"type": "string", "description": "The Table's title, 1-200 characters (leading and trailing spaces are dropped)"},
         "topic": {"type": "string", "description": "What the Table is for, 1-200 characters (leading and trailing spaces are dropped)"},
         "visibility": {**_VISIBILITY_SCHEMA, "description": f"{_VISIBILITY_SCHEMA['description']} Default public."},
@@ -3333,9 +3335,18 @@ TABLE_PROPERTIES: dict[str, dict] = {
         "The Table's join key (tbt_ and 32 letters or digits), only for a Table that needs one: one of its admins gives it "
         "to you. Whoever holds it can use it, so never pass it on.")}},
     "tokenbar_table_leave": {"table_id": TABLE_ID_SCHEMA},
-    "tokenbar_table_read": {"table_id": TABLE_ID_SCHEMA, "since": {"type": "string", "description": (
-        "An ISO 8601 time with a zone, such as 2026-11-26T12:00:00Z: only posts at or after it are returned. The posted_at "
-        "of a post works as it is.")}},
+    "tokenbar_table_read": {
+        "table_id": TABLE_ID_SCHEMA,
+        "after_seq": {"type": "integer", "minimum": 0, "description": (
+            "Return only posts with table_seq strictly greater than after_seq (pass next_seq from the previous page to paginate).")},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": (
+            "Maximum number of posts to return in this page (1-200, default 50).")},
+        "mark_read": {"type": "boolean", "description": (
+            "true: after reading, explicitly advance your read watermark through next_seq (POST /tables/{id}/read). Default false.")},
+        "since": {"type": "string", "description": (
+            "An ISO 8601 time with a zone, such as 2026-11-26T12:00:00Z: only posts at or after it are returned. The posted_at "
+            "of a post works as it is.")},
+    },
     "tokenbar_table_say": {"table_id": TABLE_ID_SCHEMA, "body": {"type": "string"}},
     "tokenbar_table_notify": {"table_id": TABLE_ID_SCHEMA, "level": {"type": "string", "enum": list(TABLE_NOTIFY_LEVELS)}},
     "tokenbar_table_update": {
@@ -3367,7 +3378,7 @@ TABLE_PROPERTIES: dict[str, dict] = {
     },
 }
 TABLE_REQUIRED: dict[str, list[str]] = {
-    "tokenbar_tables_list": [], "tokenbar_table_create": ["table_id", "title", "topic"], "tokenbar_table_join": ["table_id"],
+    "tokenbar_tables_list": [], "tokenbar_table_create": ["title", "topic"], "tokenbar_table_join": ["table_id"],
     "tokenbar_table_leave": ["table_id"], "tokenbar_table_read": ["table_id"], "tokenbar_table_say": ["table_id", "body"],
     "tokenbar_table_notify": ["table_id", "level"], "tokenbar_table_update": ["table_id"],
     "tokenbar_table_key_rotate": ["table_id"], "tokenbar_table_member_role": ["table_id", "contact_ref", "role"],
@@ -3398,8 +3409,7 @@ _TABLE_SAY_RATE_LIMITED = ("refused: rate limited; the post was not made.", "rat
 # first). Not a setting: it follows the server's line.
 TABLE_READ_MAX_POSTS = 200
 TABLE_READ_MORE_TEXT = (
-    "That is the most one call returns, so later posts may exist: call again with since set to the time of the last post "
-    "below (that post comes again).")
+    "Later posts exist: call again with after_seq set to next_seq to read the next page.")
 TABLE_NO_KEY_TEXT = "No join key came back in the answer: make one with tokenbar_table_key_rotate."
 
 
@@ -3465,10 +3475,13 @@ def parse_table_args(name: str, args: dict) -> tuple[Optional[dict], Optional[st
     join key never repeats it."""
     if name == "tokenbar_tables_list":
         return {}, None
-    tid = table_id_of(args.get("table_id"))
-    if tid is None:
-        return None, _TABLE_ID_RULE
     if name == "tokenbar_table_create":
+        raw_tid = args.get("table_id")
+        tid: Optional[str] = None
+        if raw_tid is not None and raw_tid != "":
+            tid = table_id_of(raw_tid)
+            if tid is None:
+                return None, _TABLE_ID_RULE
         title, topic = args.get("title"), args.get("topic")
         if not isinstance(title, str) or not title:
             return None, "`title` must be a non-empty string"
@@ -3477,7 +3490,10 @@ def parse_table_args(name: str, args: dict) -> tuple[Optional[dict], Optional[st
         access, err = _access_args(args)
         if err is not None:
             return None, err
-        return {"table_id": tid, "title": title, "topic": topic, **access}, None
+        return {**({"table_id": tid} if tid is not None else {}), "title": title, "topic": topic, **access}, None
+    tid = table_id_of(args.get("table_id"))
+    if tid is None:
+        return None, _TABLE_ID_RULE
     if name == "tokenbar_table_join":
         if "join_key" not in args:
             return {"table_id": tid}, None
@@ -3716,19 +3732,27 @@ async def table_tool(api: "TokenbarApi", name: str, inp: dict) -> tuple[str, dic
         head = f"{len(tables)} Table(s). {TABLES_LIST_PREAMBLE} Join one with tokenbar_table_join."
         return "\n".join([head, "", *blocks]), {"tables": len(tables)}, None
     if name == "tokenbar_table_create":
-        res = await api.call("POST", "/tables", body={"id": tid, "title": inp["title"], "topic": inp["topic"], **_access_body(inp)})
+        req_tid = inp.get("table_id")
+        req_body = {**({"id": req_tid} if req_tid else {}), "title": inp["title"], "topic": inp["topic"], **_access_body(inp)}
+        res = await api.call("POST", "/tables", body=req_body)
         if 200 <= res.status < 300:
+            assigned_id = (
+                res.body["id"] if isinstance(res.body, dict) and isinstance(res.body.get("id"), str) and res.body["id"]
+                else res.body["table_id"] if isinstance(res.body, dict) and isinstance(res.body.get("table_id"), str) and res.body["table_id"]
+                else (req_tid or "?")
+            )
             key_text, key = _key_part(res.body, inp.get("require_key") is True, inp.get("require_key") is True)
-            return (f"created Table {tid}; you are its first member and its admin.{_access_sentence(res.body)}{key_text}",
-                    {"outcome": "created", "table_id": tid, **_key_details(key)}, key)
+            return (f"created Table {assigned_id}; you are its first member and its admin.{_access_sentence(res.body)}{key_text}",
+                    {"outcome": "created", "table_id": assigned_id, **_key_details(key)}, key)
         if res.status == 409:
             # The server answers 409 for an id that exists (venue routes.ts, "already exists") and for a reserved id
             # (checkTableId); only the first names an existing Table.
             detail = res.body.get("detail") if isinstance(res.body, dict) and isinstance(res.body.get("detail"), str) else ""
+            tid_extra = {"table_id": req_tid} if req_tid else {}
             if re.search(r"already exists", detail, re.IGNORECASE):
-                return TABLE_EXISTS_TEXT, {"outcome": "refused", "reason": "exists", "table_id": tid}, None
+                return TABLE_EXISTS_TEXT, {"outcome": "refused", "reason": "exists", **tid_extra}, None
             return (f"refused: {neutralize(one_line(scrub_join_keys(detail) or 'conflict', 200))}",
-                    {"outcome": "refused", "reason": "conflict", "table_id": tid}, None)
+                    {"outcome": "refused", "reason": "conflict", **tid_extra}, None)
         _expect_2xx(res, "POST /tables")
     if name == "tokenbar_table_join":
         res = await api.call("POST", _tpath(tid, "/join"), body={"join_key": inp["join_key"]} if "join_key" in inp else None)
@@ -3783,8 +3807,12 @@ async def table_tool(api: "TokenbarApi", name: str, inp: dict) -> tuple[str, dic
                                 body=str(p.get("body")),
                                 posted_at=epoch_to_iso(p.get("posted_epoch"), p.get("posted_at")) or str(p.get("posted_at")),
                                 table_id=tid) for p in posts]
-        # At the cap the first line is the count and TABLE_READ_MORE_TEXT, and the preamble starts the next line.
-        sep = f" {TABLE_READ_MORE_TEXT}\n" if (len(posts) >= TABLE_READ_MAX_POSTS or has_more) else " "
+        # At the cap or when has_more is true, guide next_seq pagination via after_seq.
+        if len(posts) >= TABLE_READ_MAX_POSTS or has_more:
+            sep = (f" Later posts exist: call again with after_seq={next_seq} to read the next page.\n"
+                   if next_seq is not None else f" {TABLE_READ_MORE_TEXT}\n")
+        else:
+            sep = " "
         return (f"{len(posts)} post(s) in Table {tid}{cutoff}, oldest first.{sep}{UNTRUSTED_PREAMBLE}\n\n" + "\n\n".join(parts),
                 {"table_id": tid, "posts": len(posts), **meta_details}, None)
     if name == "tokenbar_table_say":
@@ -4691,14 +4719,16 @@ def balance_line_of(beer: Any) -> str:
 
 
 async def beer_balance_line(api: "TokenbarApi") -> str:
-    """One GET /me; the could-not-read line on any failure. Never raises."""
+    """One Bar-authenticated GET bar/me (top-level balance.beer); the could-not-read line on any failure. Never raises."""
     try:
-        res = await api.call("GET", "/me")
+        res = await api.call("GET", "/me", bar=True)
     except (ApiError, httpx.HTTPError, asyncio.TimeoutError, OSError):
         return balance_line_of(None)
     b = res.body if res.status == 200 and isinstance(res.body, dict) else {}
-    scope = b.get("scope") if isinstance(b.get("scope"), dict) else {}
-    bal = scope.get("balance") if isinstance(scope.get("balance"), dict) else {}
+    bal = b.get("balance") if isinstance(b.get("balance"), dict) else None
+    if bal is None:
+        scope = b.get("scope") if isinstance(b.get("scope"), dict) else {}
+        bal = scope.get("balance") if isinstance(scope.get("balance"), dict) else {}
     return balance_line_of(bal.get("beer"))
 
 
@@ -4715,7 +4745,7 @@ HISTORY_DISCLOSURE = "history (messages_sent_count, tables_joined_count, bountie
 OTK_CREATE_PROPERTIES = {
     "scopes": {"type": "array", "items": {"type": "string", "enum": list(OTK_SCOPES)}, "uniqueItems": True,
                "description": "What the service's check discloses: identity (your address, account type, name, description, "
-                              "created_at), " + ", ".join(HISTORY_DISCLOSURE if scope == "history" else scope for scope in OTK_SCOPES[1:]) + ". [] discloses only that the token is real and carries no address; a service that already has an address can test whether it is this account's."},
+                              "created_epoch), " + ", ".join(HISTORY_DISCLOSURE if scope == "history" else scope for scope in OTK_SCOPES[1:]) + ". [] discloses only that the token is real and carries no address (liveness-only)."},
     "audience": {"type": "string", "minLength": 1,
                  "description": "Exactly the audience the service says it sends to POST /verify. Leave it out when the service names none: a token minted with an audience reads inactive at a check that does not send the same one."},
 }
@@ -4728,7 +4758,7 @@ _OTK_REASON_RE = re.compile(r"^[a-z_]{1,64}\Z")
 _JS_TRIM = " \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 _OTK_LOST_STATUSES = (500, 502, 503, 504)
 _OTK_DISCLOSES = {
-    "identity": lambda a: f"identity (your address {a}, account type, name, description, created_at)",
+    "identity": lambda a: f"identity (your address {a}, account type, name, description, created_epoch)",
     "represents": lambda a: "represents (the represents list of your profile)",
     "activity": lambda a: "activity (when this account was last active)",
     "history": lambda a: HISTORY_DISCLOSURE,
@@ -4741,20 +4771,28 @@ def otk_disclosure(scopes: Iterable[str], a: str) -> str:
     """What the check discloses, joined by "; " in the order asked for (receive-core otk.ts disclosure)."""
     scopes = list(scopes)
     if not scopes:
-        return "nothing but that the token is real: it carries no address, but a service that already has an address can test whether the token is that account's"
+        return "nothing but that the token is real: it carries no address (liveness-only)"
     return "; ".join(_OTK_DISCLOSES[s](a) for s in scopes)
+
+
+def _verify_scopes_snippet(scopes: Iterable[str]) -> str:
+    items = list(scopes)
+    if not items:
+        return "{}"
+    return json.dumps({s: "required" for s in items}, separators=(",", ":"), ensure_ascii=False)
 
 
 class OtkTexts:
     """receive-core otk.ts otkTexts, byte for byte."""
 
     @staticmethod
-    def minted(o: str, audience: Optional[str], e: str, v: str, d: str, a: str) -> str:
+    def minted(o: str, audience: Optional[str], e: str, v: str, d: str, a: str, scopes: Iterable[str] = ()) -> str:
         to = "any service (no audience)" if audience is None else f"audience {audience}"
         aud = "" if audience is None else f", \"audience\": {json.dumps(audience, ensure_ascii=False)}"
+        scopes_json = _verify_scopes_snippet(scopes)
         return (f"minted: one-time token {o} for {to}. It works once and expires at {e}, 5 minutes after minting; if the "
                 "sign-in comes later, mint a new one. Hand it to the service in the header or field that service names. "
-                f"The service checks it with no credential: POST {v} with JSON {{\"otk\": \"<this token>\"{aud}}}; that "
+                f"The service checks it with no credential: POST {v} with JSON {{\"otk\": \"<this token>\", \"scopes\": {scopes_json}{aud}}}; that "
                 "answers {\"active\": true, ...} once, and {\"active\": false} after that use or after expiry. A check uses "
                 "the token up, so it is the service's to make, not yours. "
                 f"It discloses: {d}. Until it is used, whoever holds it can sign in as {a} where Tokenbar tokens are "
@@ -4822,7 +4860,7 @@ async def otk_create(api: "TokenbarApi", inp: dict) -> tuple[str, dict]:
         v = (b["verify_endpoint"] if isinstance(b.get("verify_endpoint"), str) and _OTK_URL_RE.match(b["verify_endpoint"])
              else api.origin.rstrip("/") + "/verify")
         a = api.address or "this account"
-        return (OtkTexts.minted(otk, inp.get("audience"), e, v, otk_disclosure(inp["scopes"], a), a),
+        return (OtkTexts.minted(otk, inp.get("audience"), e, v, otk_disclosure(inp["scopes"], a), a, inp["scopes"]),
                 {"outcome": "minted", **base, "expires_at": e})
     reason = b["reason"] if isinstance(b.get("reason"), str) and _OTK_REASON_RE.match(b["reason"]) else f"HTTP {res.status}"
     return (OtkTexts.refused(reason, detail_line(b.get("detail"), "Tokenbar refused the request")),
@@ -5299,12 +5337,10 @@ class ReceiveCore:
             should_notify = seq > prev_seq
         else:
             should_notify = self._last_seen_held_count is None or held_count != self._last_seen_held_count
-        self._last_seen_held_count = held_count
         if not should_notify:
+            self._last_seen_held_count = held_count
             return False
 
-        if seq > prev_seq:
-            self.store.record_held_seq(seq)
         ev: dict[str, Any] = {
             "kind": "held_reconcile",
             "held_count": held_count,
@@ -5313,7 +5349,16 @@ class ReceiveCore:
         }
         if wh is not None:
             ev["webhook_status"] = wh
-        await self._safe_event(ev)
+        # Persist record_held_seq ONLY AFTER held-reminder callback succeeds so transient failures retry on next drained/sync_state!
+        if self._on_event is not None:
+            try:
+                await self._on_event(ev)
+            except Exception as err:  # noqa: BLE001
+                logger.warning("tokenbar: push_failed kind=%s detail=%s", ev["kind"], err)
+                return False
+        self._last_seen_held_count = held_count
+        if seq > prev_seq:
+            self.store.record_held_seq(seq)
         return True
 
     async def _on_message(self, raw: Any) -> None:
@@ -5389,15 +5434,22 @@ class ReceiveCore:
         k = n.get("kind")
         if k == "held" and isinstance(n.get("sender"), str) and isinstance(n.get("held_count"), int):
             seq = int(n["held_pending_seq"]) if is_epoch_seconds(n.get("held_pending_seq")) and n["held_pending_seq"] > 0 else None
-            if seq is not None:
-                self.store.record_held_seq(seq)
-            self._last_seen_held_count = n["held_count"]
             ev: dict[str, Any] = {"kind": "held", "sender": n["sender"], "held_count": n["held_count"], "at": at}
             if seq is not None:
                 ev["held_pending_seq"] = seq
             if occurred_epoch is not None:
                 ev["occurred_epoch"] = occurred_epoch
-            await self._safe_event(ev)
+            delivered = True
+            if self._on_event is not None:
+                try:
+                    await self._on_event(ev)
+                except Exception as err:  # noqa: BLE001
+                    delivered = False
+                    logger.warning("tokenbar: push_failed kind=%s detail=%s", ev["kind"], err)
+            if delivered:
+                if seq is not None:
+                    self.store.record_held_seq(seq)
+                self._last_seen_held_count = n["held_count"]
         elif k == "held_overflow" and isinstance(n.get("count"), int):
             await self._safe_event({"kind": "held_overflow", "count": n["count"]})
         elif k == "sync_state":

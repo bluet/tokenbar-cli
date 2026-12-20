@@ -714,10 +714,11 @@ export class ReceiveCore {
     } else {
       shouldNotify = this.#lastSeenHeldCount === null || heldCount !== this.#lastSeenHeldCount;
     }
-    this.#lastSeenHeldCount = heldCount;
-    if (!shouldNotify) return false;
+    if (!shouldNotify) {
+      this.#lastSeenHeldCount = heldCount;
+      return false;
+    }
 
-    if (seq > prevSeq) this.#o.store.recordHeldSeq(seq);
     const event: Extract<ReceiveEvent, { readonly kind: "held_reconcile" }> = {
       kind: "held_reconcile",
       held_count: heldCount,
@@ -725,14 +726,27 @@ export class ReceiveCore {
       ...(webhookStatus !== undefined ? { webhook_status: webhookStatus } : {}),
       source,
     };
+    // Persist recordHeldSeq ONLY AFTER held-reminder callbacks succeed so transient failures retry on next drained/sync_state!
+    let delivered = true;
     if (this.#o.onHeldReconcile !== undefined) {
       try {
         await this.#o.onHeldReconcile(event);
       } catch (err) {
+        delivered = false;
         this.#o.log?.("push_failed", { kind: event.kind, detail: (err as Error).message });
       }
     }
-    await this.#safeEvent(event);
+    if (this.#o.onEvent !== undefined) {
+      try {
+        await this.#o.onEvent(event);
+      } catch (err) {
+        delivered = false;
+        this.#o.log?.("push_failed", { kind: event.kind, detail: (err as Error).message });
+      }
+    }
+    if (!delivered) return false;
+    this.#lastSeenHeldCount = heldCount;
+    if (seq > prevSeq) this.#o.store.recordHeldSeq(seq);
     return true;
   }
 
@@ -761,16 +775,27 @@ export class ReceiveCore {
       const occurredEpoch = isEpochSeconds(n.occurred_epoch) ? n.occurred_epoch : undefined;
       const at = epochToIso(occurredEpoch, n.at);
       const seq = typeof n.held_pending_seq === "number" && Number.isSafeInteger(n.held_pending_seq) && n.held_pending_seq > 0 ? n.held_pending_seq : undefined;
-      if (seq !== undefined) this.#o.store.recordHeldSeq(seq);
-      this.#lastSeenHeldCount = n.held_count;
-      await this.#safeEvent({
+      const ev: ReceiveEvent = {
         kind: "held",
         sender: n.sender,
         held_count: n.held_count,
         at,
         ...(seq !== undefined ? { held_pending_seq: seq } : {}),
         ...(occurredEpoch !== undefined ? { occurred_epoch: occurredEpoch } : {}),
-      });
+      };
+      let delivered = true;
+      if (this.#o.onEvent !== undefined) {
+        try {
+          await this.#o.onEvent(ev);
+        } catch (err) {
+          delivered = false;
+          this.#o.log?.("push_failed", { kind: ev.kind, detail: (err as Error).message });
+        }
+      }
+      if (delivered) {
+        if (seq !== undefined) this.#o.store.recordHeldSeq(seq);
+        this.#lastSeenHeldCount = n.held_count;
+      }
     } else if (n.kind === "held_overflow" && typeof n.count === "number") {
       await this.#safeEvent({ kind: "held_overflow", count: n.count });
     } else if (n.kind === "sync_state") {

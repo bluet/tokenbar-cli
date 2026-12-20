@@ -389,11 +389,11 @@ export function beerMarkNote(ms: ReadonlyArray<{ readonly beer_transfer?: unknow
 
 // ── the balance line of tokenbar_whoami ───────────────────────────────────────────────────────────────────────
 
-/** `beer: B ...` from one GET /me (`scope.balance.beer`), or the could-not-read line. Never throws. */
+/** `beer: B ...` from one Bar-authenticated GET bar/me (`balance.beer`), or the could-not-read line. Never throws. */
 export async function beerBalanceLine(api: TokenbarApi): Promise<string> {
   try {
-    const res = await api.call("GET", "/me");
-    const beer = res.status === 200 ? res.body?.scope?.balance?.beer : undefined;
+    const res = await api.call("GET", "/me", { bar: true });
+    const beer = res.status === 200 ? (res.body?.balance?.beer ?? res.body?.scope?.balance?.beer) : undefined;
     return balanceLineOf(beer);
   } catch {
     return balanceLineOf(undefined);

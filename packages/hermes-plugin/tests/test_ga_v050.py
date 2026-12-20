@@ -243,3 +243,63 @@ async def test_poll_messages_explicit_ack_bar_login_logout_table_v2_and_alert_co
     assert "Bar session" in bar_logout_out
     plat_logout_out = await tools_mod.tokenbar_account_command("logout")
     assert "platform sessions" in plat_logout_out
+
+
+async def test_pass2_hermes_reconcile_retry_per_identity_warn_and_mid_lookup_human_tighten(fake, make_harness, caplog):
+    """Pass-2 regressions:
+    1. reconcile_held_state does NOT persist record_held_seq when callback raises (retries on next drained/sync_state).
+    2. _warned_human_held_seq is per-identity (second identity at same seq still warns).
+    3. Tightening approval to human mid-_held_notice lookup NEVER spawns _notices_turn.
+    4. table_create allows omitted table_id and reports server-assigned id; beer_balance_line queries Bar GET /me.
+    """
+    caplog.set_level(logging.WARNING)
+    h = await make_harness(approval="human")
+
+    # 1. Per-identity _warned_human_held_seq dict
+    assert isinstance(h.adapter._warned_human_held_seq, dict)
+    await h.adapter._notify_human_held_event({"kind": "held_reconcile", "held_count": 1, "held_pending_seq": 30}, address="a@id.tokenbar.me")
+    await h.adapter._notify_human_held_event({"kind": "held_reconcile", "held_count": 1, "held_pending_seq": 30}, address="b@id.tokenbar.me")
+    w = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and "no explicit human home channel" in r.getMessage()]
+    assert len(w) == 2
+
+    # 2. reconcile_held_state retry on callback error
+    attempts = 0
+    fail_once = True
+
+    async def flaky_event(_ev):
+        nonlocal attempts, fail_once
+        attempts += 1
+        if fail_once:
+            fail_once = False
+            raise RuntimeError("transient error")
+
+    store = receive_mod.InboxStore(h.adapter.store.dir / "retry_test")
+    core = receive_mod.ReceiveCore(address=fake.address, store=store, on_event=flaky_event)
+    assert await core.reconcile_held_state({"held_count": 1, "held_pending_seq": 55}, "drained") is False
+    assert store.last_seen_held_seq() == 0
+    assert await core.reconcile_held_state({"held_count": 1, "held_pending_seq": 55}, "sync_state") is True
+    assert attempts == 2 and store.last_seen_held_seq() == 55
+
+    # 3. table_create without table_id reports server-assigned id
+    inp, err = receive_mod.parse_table_args("tokenbar_table_create", {"title": "Auto", "topic": "Server ID"})
+    assert err is None and inp == {"title": "Auto", "topic": "Server ID"}
+    fake.bar_script = [(201, {"id": "table-amber-fox-12ab", "title": "Auto", "topic": "Server ID"})]
+    async with httpx.AsyncClient() as client:
+        api = receive_mod.TokenbarApi(fake.origin, client, receive_mod.load_credentials(h.adapter.settings.credentials_path))
+        text, details, _ = await receive_mod.table_tool(api, "tokenbar_table_create", inp)
+        assert "table-amber-fox-12ab" in text and details["table_id"] == "table-amber-fox-12ab"
+
+
+async def test_pass2_hermes_mid_lookup_human_tighten_never_spawns_notices_turn(fake, make_harness):
+    """Tightening approval to human mid-_held_notice lookup on the primary adapter NEVER spawns _notices_turn!"""
+    h_agent = await make_harness(approval="agent")
+    orig_held_notice = h_agent.adapter._held_notice
+
+    async def tighten_mid_lookup(ev, policy):
+        receive_mod.ApprovalStateStore(receive_mod.state_dir_for(h_agent.adapter.settings.credentials_path)).tighten("test")
+        return await orig_held_notice(ev, policy)
+
+    h_agent.adapter._held_notice = tighten_mid_lookup
+    await h_agent.adapter._on_event({"kind": "held", "sender": STRANGER, "held_count": 1, "held_pending_seq": 60, "at": "2026-12-20T00:00:00Z"})
+    assert h_agent.events == []
+

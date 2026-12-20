@@ -194,11 +194,11 @@ class TokenbarApi {
     this.#flights[kind] = { gen, promise };
     return promise;
   }
-  #target(path) {
+  #target(path, forceBar) {
     if (path.startsWith("/") && !path.startsWith("//") && !UNSAFE_PATH_CHARS.test(path)) {
       const canonical = new URL(path, this.origin);
       if (canonical.origin === new URL(this.origin).origin && !canonical.pathname.startsWith("//")) {
-        const bar = isBarPath(canonical.pathname);
+        const bar = forceBar === true || isBarPath(canonical.pathname);
         const base = bar ? this.barOrigin : this.origin;
         const url = new URL(`${canonical.pathname}${canonical.search}`, base);
         if (url.origin === new URL(base).origin)
@@ -389,7 +389,7 @@ class TokenbarApi {
   }
   async call(method, path, opts = {}) {
     const gen = this.#credGen;
-    const { url, bar } = this.#target(path);
+    const { url, bar } = this.#target(path, opts.bar);
     return this.#authedCall(gen, bar, method, url, opts);
   }
   async heldPage(params = {}) {

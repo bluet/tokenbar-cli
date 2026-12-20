@@ -155,8 +155,12 @@ describe("tables: the seven member tools", () => {
   it("refuses a malformed id, body or level before any request", () => {
     for (const bad of ["../me", "a/b", "", " lobby", "lobby\n", "x".repeat(65), 7, undefined]) {
       expect(parseTableIdArgs({ table_id: bad })).toBe("table_id must be a Table id such as lobby");
-      expect(parseTableCreateArgs({ table_id: bad, title: "t", topic: "t" })).toBe("table_id must be a Table id such as lobby");
+      if (bad !== "" && bad !== undefined) {
+        expect(parseTableCreateArgs({ table_id: bad, title: "t", topic: "t" })).toBe("table_id must be a Table id such as lobby");
+      }
     }
+    // Omitted table_id is allowed on create (server assigns a free Table ID).
+    expect(parseTableCreateArgs({ title: "t", topic: "t" })).toEqual({ title: "t", topic: "t" });
     expect(parseTableCreateArgs({ table_id: "team-a", title: "", topic: "t" })).toBe("`title` must be a non-empty string");
     expect(parseTableCreateArgs({ table_id: "team-a", title: "t" })).toBe("`topic` must be a non-empty string");
     expect(parseTableSayArgs({ table_id: "team-a", body: "" })).toBe("`body` must be a non-empty string");
@@ -325,8 +329,7 @@ describe("tables: the seven member tools", () => {
   });
 
   it("a read at the cap says that later posts may exist and how to read them; below the cap it says nothing of it", async () => {
-    const MORE =
-      "That is the most one call returns, so later posts may exist: call again with since set to the time of the last post below (that post comes again).";
+    const MORE = "Later posts exist: call again with after_seq set to next_seq to read the next page.";
     expect(TABLE_READ_MAX_POSTS).toBe(200);
     expect(TABLE_READ_MORE_TEXT).toBe(MORE);
     const posts = (n: number) =>

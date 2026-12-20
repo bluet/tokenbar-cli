@@ -162,7 +162,7 @@ describe("/tokenbar_account", () => {
     const out = await s.run("tokenbar_account", "rotate", s.caller);
     expect(bodies).toEqual([{ master_token: MT }]);
     expect(out).toBe(
-      `rotated: ${ME} has a new master token (never shown here); the old one no longer logs in. This session uses the new one now; JWTs issued before stay valid until they expire (within the hour). The new master token is saved in ${s.credentialsPath} (mode 0600).`,
+      `rotated: ${ME} has a new master token (never shown here); the old one no longer logs in. This session uses the new one now; prior JWTs are revoked immediately (revoke_sessions defaults to true). The new master token is saved in ${s.credentialsPath} (mode 0600).`,
     );
     expect(loadCredentials(s.credentialsPath)).toEqual({ origin: s.server.origin, address: ME, master_token: NEW_MT });
     expect(statSync(s.credentialsPath).mode & 0o777).toBe(0o600);

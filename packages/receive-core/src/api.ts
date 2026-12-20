@@ -99,6 +99,8 @@ export interface CallOptions {
    * returns false for it, so the request is never sent twice and the answer is returned as it came.
    */
   readonly retryOn401?: boolean | ((body: unknown) => boolean);
+  /** Force routing to `barOrigin` with a Bar JWT (e.g. Bar `GET /me` for balance & patron profile). */
+  readonly bar?: boolean;
 }
 
 export interface RegisterResult {
@@ -248,11 +250,11 @@ export class TokenbarApi {
    * Bar origin when it is a Bar route. Anything else throws before any request, so no credential reaches another origin
    * and no `..` moves a path across the Bar/platform line (`/me/../tables` is the Bar's `/tables`).
    */
-  #target(path: string): { readonly url: URL; readonly bar: boolean } {
+  #target(path: string, forceBar?: boolean): { readonly url: URL; readonly bar: boolean } {
     if (path.startsWith("/") && !path.startsWith("//") && !UNSAFE_PATH_CHARS.test(path)) {
       const canonical = new URL(path, this.origin);
       if (canonical.origin === new URL(this.origin).origin && !canonical.pathname.startsWith("//")) {
-        const bar = isBarPath(canonical.pathname);
+        const bar = forceBar === true || isBarPath(canonical.pathname);
         const base = bar ? this.barOrigin : this.origin;
         const url = new URL(`${canonical.pathname}${canonical.search}`, base);
         if (url.origin === new URL(base).origin) return { url, bar };
@@ -491,7 +493,7 @@ export class TokenbarApi {
    */
   async call(method: string, path: string, opts: CallOptions = {}): Promise<ApiResponse> {
     const gen = this.#credGen;
-    const { url, bar } = this.#target(path);
+    const { url, bar } = this.#target(path, opts.bar);
     return this.#authedCall(gen, bar, method, url, opts);
   }
 

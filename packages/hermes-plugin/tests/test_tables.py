@@ -51,8 +51,7 @@ SINCE_VALUES = [
     "2026-11-26", "2026-11-26 12:00:00Z", "2026-11-26t12:00:00z", "2026-11-26T12:00:00+0530", "2026-11-26T12:00:00+24:00",
     "2026-11-26T12:00:00Z\n", "\uff12026-11-26T12:00:00Z", "\u0662026-11-26T12:00:00Z", " 2026-11-26T12:00:00Z",
 ]
-MORE = ("That is the most one call returns, so later posts may exist: call again with since set to the time of the last "
-        "post below (that post comes again).")
+MORE = "Later posts exist: call again with after_seq set to next_seq to read the next page."
 
 
 def _posts(n: int) -> list[dict]:

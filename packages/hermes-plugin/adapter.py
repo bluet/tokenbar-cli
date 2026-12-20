@@ -505,6 +505,9 @@ class SessionReceiver:
             # Re-checked after the awaits above: a stop, a delete, a disconnect or a tighten to human in the meantime
             # opens no turn.
             if text is None or not (self._live() and self._approval_mode() == "agent"):
+                if self.adapter is not None and not self.adapter._closing and self._live() and self._approval_mode() == "human":
+                    await self.adapter._notify_human_held_event(e, address=self.address)
+                    return
                 logger.info("[%s] session held notice dropped (no longer live or approval=human) address=%s", self.name,
                             self.address)
                 return
@@ -783,8 +786,8 @@ class TokenbarAdapter(BasePlatformAdapter):
         self._work_open: Optional[str] = None
         self._work_asked_at: Optional[float] = None
         self._work_timer: Optional[asyncio.TimerHandle] = None
-        # approval=human held-reminder deduplication (never spam warning on reconnect when held_pending_seq has not advanced)
-        self._warned_human_held_seq: int = 0
+        # approval=human held-reminder deduplication keyed per identity (never spam warning on reconnect when held_pending_seq has not advanced)
+        self._warned_human_held_seq: dict[str, int] = {}
         self._warned_human_keys: set[str] = set()
         # Optional test seam for pushing human notifications without mocking gateway.run._gateway_runner_ref.
         self._human_notify_hook: Optional[Any] = None
@@ -1164,6 +1167,12 @@ class TokenbarAdapter(BasePlatformAdapter):
                 text = held_overflow_text(e["held_count"], "agent", policy)
             else:
                 text = held_overflow_text(e["count"], "agent", policy)
+            # Re-checked after the awaits above (matching SessionReceiver._on_event:507): tightening approval to human
+            # mid-lookup MUST NOT spawn an LLM turn!
+            if rc.ApprovalStateStore(rc.state_dir_for(self.settings.credentials_path)).effective(self.settings.approval)["mode"] != "agent":
+                logger.info("[%s] held notice dropped (approval tightened to human mid-lookup)", self.name)
+                await self._notify_human_held_event(e)
+                return
             return await self._notices_turn(text, f"held:{e.get('sender', e.get('source', 'overflow'))}:{e.get('at', e.get('held_pending_seq', ''))}")
         if kind == "invite_redeemed":
             purpose = self._invite_purposes.get(e["invite_id"])
@@ -1323,11 +1332,12 @@ class TokenbarAdapter(BasePlatformAdapter):
                 logger.warning("[%s] human held reminder push failed target=%s:%s detail=%s",
                                self.name, plat_name, chat_id, err)
 
-        # No explicit human channel configured (or delivery failed): log one clear actionable warning per seq.
+        # No explicit human channel configured (or delivery failed): log one clear actionable warning per identity + seq.
+        ident_key = (address or self.address or "").lower()
         if seq > 0:
-            if seq <= self._warned_human_held_seq:
+            if seq <= self._warned_human_held_seq.get(ident_key, 0):
                 return False
-            self._warned_human_held_seq = seq
+            self._warned_human_held_seq[ident_key] = seq
         else:
             dedup_key = f"{address or ''}:{e.get('kind')}:{e.get('sender', '')}:{e.get('held_count', e.get('count', 0))}"
             if dedup_key in self._warned_human_keys:

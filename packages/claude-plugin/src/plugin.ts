@@ -1673,8 +1673,9 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     if (loop !== null && (loop.state === "connecting" || loop.state === "connected")) await loop.waitLive(3_000);
     if (loop === null || loop.state !== "live") {
       // No live stream: GET /messages?after_seq=acked is the receive path. Persist locally FIRST, then explicitly ACK.
+      let afterSeq: number | "acked" = "acked";
       for (let page = 0; page < 10; page += 1) {
-        const res = await api.pollMessages({ afterSeq: "acked", limit: 200 });
+        const res = await api.pollMessages({ afterSeq, limit: 200 });
         const body = expect2xx(res, "GET /messages");
         const items = (body?.messages ?? []) as any[];
         const gaps = (body?.gaps ?? []) as any[];
@@ -1686,27 +1687,29 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
           if (!acct.store.hasGap(g.gap_id) && before.length > 0) {
             acct.store.appendGap({ gap_id: g.gap_id, expired_count: g.expired_count, expired_before: before });
           }
-          gapAckIds.push(g.gap_id);
+          if (acct.store.hasGap(g.gap_id)) gapAckIds.push(g.gap_id);
         }
         for (const item of items) {
           if (typeof item?.id !== "string") continue;
-          if (item.oversized_message === true) {
-            msgAckIds.push(item.id);
-            continue;
-          }
+          // NEVER ACK oversized_message placeholders: skip them and advance via next_seq!
+          if (item.oversized_message === true) continue;
           if (typeof item.body === "string") {
             await acct.core.admitPulled(item, { push: false });
-            msgAckIds.push(item.id);
+            if (acct.store.has(item.id)) msgAckIds.push(item.id);
           }
         }
         if (msgAckIds.length > 0 || gapAckIds.length > 0) {
-          await api.ackMessages({ messageIds: msgAckIds, gapIds: gapAckIds });
+          const ackRes = await api.ackMessages({ messageIds: msgAckIds, gapIds: gapAckIds });
+          if (ackRes !== null) expect2xx(ackRes, "POST /messages/ack");
           for (const gid of gapAckIds) acct.store.markGapAcked(gid);
         }
         if (body && typeof body === "object") {
           await acct.core.reconcileHeldState(body as Record<string, unknown>, "poll");
         }
-        if (body?.has_more !== true && items.length < 200) break;
+        if (body?.has_more !== true) break;
+        const nextSeq = typeof body?.next_seq === "number" && Number.isSafeInteger(body.next_seq) ? body.next_seq : null;
+        if (nextSeq === null || (typeof afterSeq === "number" && nextSeq <= afterSeq)) break;
+        afterSeq = nextSeq;
       }
     }
     // Screen before showing (a message without a record, e.g. pulled or admitted before the hook was set):

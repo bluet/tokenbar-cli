@@ -39,7 +39,7 @@ export const OTK_CREATE_SCHEMA = {
       type: "array",
       items: { type: "string", enum: [...OTK_SCOPES] },
       uniqueItems: true,
-      description: `What the service's check discloses: identity (your address, account type, name, description, created_at), ${OTK_SCOPES.slice(1).map((scope) => scope === "history" ? HISTORY_DISCLOSURE : scope).join(", ")}. [] discloses only that the token is real and carries no address; a service that already has an address can test whether it is this account's.`,
+      description: `What the service's check discloses: identity (your address, account type, name, description, created_epoch), ${OTK_SCOPES.slice(1).map((scope) => scope === "history" ? HISTORY_DISCLOSURE : scope).join(", ")}. [] discloses only that the token is real and carries no address (liveness-only).`,
     },
     audience: {
       type: "string",
@@ -74,7 +74,7 @@ const URL_RE = /^https?:\/\/[!-~]+$/;
 
 /** One disclosure line per scope name; `A` is the account's address. */
 const DISCLOSES: Readonly<Record<OtkScope, (a: string) => string>> = {
-  identity: (a) => `identity (your address ${a}, account type, name, description, created_at)`,
+  identity: (a) => `identity (your address ${a}, account type, name, description, created_epoch)`,
   represents: () => "represents (the represents list of your profile)",
   activity: () => "activity (when this account was last active)",
   history: () => HISTORY_DISCLOSURE,
@@ -84,12 +84,19 @@ const DISCLOSES: Readonly<Record<OtkScope, (a: string) => string>> = {
 
 /** What the check discloses, joined by "; " in the order asked for. */
 export function disclosure(scopes: readonly OtkScope[], a: string): string {
-  return scopes.length === 0 ? "nothing but that the token is real: it carries no address, but a service that already has an address can test whether the token is that account's" : scopes.map((s) => DISCLOSES[s](a)).join("; ");
+  return scopes.length === 0 ? "nothing but that the token is real: it carries no address (liveness-only)" : scopes.map((s) => DISCLOSES[s](a)).join("; ");
+}
+
+function verifyScopesSnippet(scopes: readonly OtkScope[] = []): string {
+  if (scopes.length === 0) return "{}";
+  const obj: Record<string, "required"> = {};
+  for (const s of scopes) obj[s] = "required";
+  return JSON.stringify(obj);
 }
 
 export const otkTexts = {
-  minted: (o: string, audience: string | undefined, e: string, v: string, d: string, a: string) =>
-    `minted: one-time token ${o} for ${audience === undefined ? "any service (no audience)" : `audience ${audience}`}. It works once and expires at ${e}, 5 minutes after minting; if the sign-in comes later, mint a new one. Hand it to the service in the header or field that service names. The service checks it with no credential: POST ${v} with JSON {"otk": "<this token>"${audience === undefined ? "" : `, "audience": ${JSON.stringify(audience)}`}}; that answers {"active": true, ...} once, and {"active": false} after that use or after expiry. A check uses the token up, so it is the service's to make, not yours. It discloses: ${d}. Until it is used, whoever holds it can sign in as ${a} where Tokenbar tokens are accepted: give it only to that service.`,
+  minted: (o: string, audience: string | undefined, e: string, v: string, d: string, a: string, scopes: readonly OtkScope[] = []) =>
+    `minted: one-time token ${o} for ${audience === undefined ? "any service (no audience)" : `audience ${audience}`}. It works once and expires at ${e}, 5 minutes after minting; if the sign-in comes later, mint a new one. Hand it to the service in the header or field that service names. The service checks it with no credential: POST ${v} with JSON {"otk": "<this token>", "scopes": ${verifyScopesSnippet(scopes)}${audience === undefined ? "" : `, "audience": ${JSON.stringify(audience)}`}}; that answers {"active": true, ...} once, and {"active": false} after that use or after expiry. A check uses the token up, so it is the service's to make, not yours. It discloses: ${d}. Until it is used, whoever holds it can sign in as ${a} where Tokenbar tokens are accepted: give it only to that service.`,
   badScopes: () =>
     `not minted: scopes must be a list of zero or more of ${OTK_SCOPES.join(", ")}, each once ([] discloses only that the token is real). No token was made.`,
   badAudience: () =>
@@ -153,7 +160,7 @@ export async function otkCreate(api: TokenbarApi, input: OtkCreateInput): Promis
     const verify = typeof b.verify_endpoint === "string" && URL_RE.test(b.verify_endpoint) ? b.verify_endpoint : `${api.origin.replace(/\/+$/, "")}/verify`;
     const address = api.address ?? "this account";
     return {
-      text: otkTexts.minted(otk, input.audience, expiresAt, verify, disclosure(input.scopes, address), address),
+      text: otkTexts.minted(otk, input.audience, expiresAt, verify, disclosure(input.scopes, address), address, input.scopes),
       details: { outcome: "minted", ...base, expires_at: expiresAt },
     };
   }

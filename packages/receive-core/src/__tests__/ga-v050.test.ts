@@ -360,4 +360,30 @@ describe("GA v0.5.0 HTTP poll + explicit ACK, Bar login/logout, Table v2 & alert
       expect(approveBoundBody(bound)).toEqual({ up_to_epoch: 1797674100 });
     }
   });
+
+  it("reconcileHeldState does NOT advance recordHeldSeq if callback throws (retries on next sync_state)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tb-rc-reconcile-"));
+    dirs.push(dir);
+    const store = new InboxStore(dir);
+    let attempts = 0;
+    let shouldFail = true;
+    const core = new ReceiveCore({
+      address: ME,
+      store,
+      maxEnvelopeBytes: 256 * 1024,
+      onEvent: () => {},
+      onHeldReconcile: async () => {
+        attempts += 1;
+        if (shouldFail) throw new Error("transient reminder failure");
+      },
+    });
+    expect(await core.reconcileHeldState({ held_count: 2, held_pending_seq: 42 }, "drained")).toBe(false);
+    expect(attempts).toBe(1);
+    expect(store.lastSeenHeldSeq()).toBe(0);
+
+    shouldFail = false;
+    expect(await core.reconcileHeldState({ held_count: 2, held_pending_seq: 42 }, "sync_state")).toBe(true);
+    expect(attempts).toBe(2);
+    expect(store.lastSeenHeldSeq()).toBe(42);
+  });
 });

@@ -18,9 +18,9 @@ export function pullSenderResolver(api: TokenbarApi, account: () => { readonly s
       if (typeof item?.id !== "string" || !isAddress(item.from)) continue;
       if (item.id === m.id && m.from_id !== undefined) {
         store.recordSender(m.from_id, item.from);
-      } else {
+      } else if (item.oversized_message !== true) {
         await core.admitPulled(item, { push: true });
-        extraAckIds.push(item.id);
+        if (store.has(item.id)) extraAckIds.push(item.id);
       }
     }
     if (extraAckIds.length > 0) await api.ackMessages({ messageIds: extraAckIds });

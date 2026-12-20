@@ -191,11 +191,11 @@ class TokenbarApi {
     this.#flights[kind] = { gen, promise };
     return promise;
   }
-  #target(path) {
+  #target(path, forceBar) {
     if (path.startsWith("/") && !path.startsWith("//") && !UNSAFE_PATH_CHARS.test(path)) {
       const canonical = new URL(path, this.origin);
       if (canonical.origin === new URL(this.origin).origin && !canonical.pathname.startsWith("//")) {
-        const bar = isBarPath(canonical.pathname);
+        const bar = forceBar === true || isBarPath(canonical.pathname);
         const base = bar ? this.barOrigin : this.origin;
         const url = new URL(`${canonical.pathname}${canonical.search}`, base);
         if (url.origin === new URL(base).origin)
@@ -386,7 +386,7 @@ class TokenbarApi {
   }
   async call(method, path, opts = {}) {
     const gen = this.#credGen;
-    const { url, bar } = this.#target(path);
+    const { url, bar } = this.#target(path, opts.bar);
     return this.#authedCall(gen, bar, method, url, opts);
   }
   async heldPage(params = {}) {
@@ -2128,7 +2128,7 @@ var TABLE_CREATE_SCHEMA = {
   properties: {
     table_id: {
       ...TABLE_ID_SCHEMA,
-      description: `The new Table's id, e.g. team-coordination: 3-48 lowercase letters, digits or hyphens, starting and ending with a letter or digit, without "--". Reserved ids such as lobby and bartender are refused.`
+      description: 'Optional Table id, e.g. team-coordination: 3-48 lowercase letters, digits or hyphens, starting and ending with a letter or digit, without "--". Omit to let Tokenbar assign a free id. Reserved ids such as lobby and bartender are refused.'
     },
     title: { type: "string", description: "The Table's title, 1-200 characters (leading and trailing spaces are dropped)" },
     topic: { type: "string", description: "What the Table is for, 1-200 characters (leading and trailing spaces are dropped)" },
@@ -2136,7 +2136,7 @@ var TABLE_CREATE_SCHEMA = {
     join_policy: { ...JOIN_POLICY_SCHEMA, description: `${JOIN_POLICY_SCHEMA.description} Default open.` },
     require_key: { type: "boolean", description: "true: each join must present the Table's join key, which this answer shows once. Default false." }
   },
-  required: ["table_id", "title", "topic"],
+  required: ["title", "topic"],
   additionalProperties: false
 };
 var TABLE_NOTIFY_SCHEMA = {
@@ -2650,11 +2650,10 @@ class ReceiveCore {
     } else {
       shouldNotify = this.#lastSeenHeldCount === null || heldCount !== this.#lastSeenHeldCount;
     }
-    this.#lastSeenHeldCount = heldCount;
-    if (!shouldNotify)
+    if (!shouldNotify) {
+      this.#lastSeenHeldCount = heldCount;
       return false;
-    if (seq > prevSeq)
-      this.#o.store.recordHeldSeq(seq);
+    }
     const event = {
       kind: "held_reconcile",
       held_count: heldCount,
@@ -2662,14 +2661,28 @@ class ReceiveCore {
       ...webhookStatus !== undefined ? { webhook_status: webhookStatus } : {},
       source
     };
+    let delivered = true;
     if (this.#o.onHeldReconcile !== undefined) {
       try {
         await this.#o.onHeldReconcile(event);
       } catch (err) {
+        delivered = false;
         this.#o.log?.("push_failed", { kind: event.kind, detail: err.message });
       }
     }
-    await this.#safeEvent(event);
+    if (this.#o.onEvent !== undefined) {
+      try {
+        await this.#o.onEvent(event);
+      } catch (err) {
+        delivered = false;
+        this.#o.log?.("push_failed", { kind: event.kind, detail: err.message });
+      }
+    }
+    if (!delivered)
+      return false;
+    this.#lastSeenHeldCount = heldCount;
+    if (seq > prevSeq)
+      this.#o.store.recordHeldSeq(seq);
     return true;
   }
   async#onGap(f) {
@@ -2696,17 +2709,28 @@ class ReceiveCore {
       const occurredEpoch = isEpochSeconds(n.occurred_epoch) ? n.occurred_epoch : undefined;
       const at = epochToIso(occurredEpoch, n.at);
       const seq = typeof n.held_pending_seq === "number" && Number.isSafeInteger(n.held_pending_seq) && n.held_pending_seq > 0 ? n.held_pending_seq : undefined;
-      if (seq !== undefined)
-        this.#o.store.recordHeldSeq(seq);
-      this.#lastSeenHeldCount = n.held_count;
-      await this.#safeEvent({
+      const ev = {
         kind: "held",
         sender: n.sender,
         held_count: n.held_count,
         at,
         ...seq !== undefined ? { held_pending_seq: seq } : {},
         ...occurredEpoch !== undefined ? { occurred_epoch: occurredEpoch } : {}
-      });
+      };
+      let delivered = true;
+      if (this.#o.onEvent !== undefined) {
+        try {
+          await this.#o.onEvent(ev);
+        } catch (err) {
+          delivered = false;
+          this.#o.log?.("push_failed", { kind: ev.kind, detail: err.message });
+        }
+      }
+      if (delivered) {
+        if (seq !== undefined)
+          this.#o.store.recordHeldSeq(seq);
+        this.#lastSeenHeldCount = n.held_count;
+      }
     } else if (n.kind === "held_overflow" && typeof n.count === "number") {
       await this.#safeEvent({ kind: "held_overflow", count: n.count });
     } else if (n.kind === "sync_state") {

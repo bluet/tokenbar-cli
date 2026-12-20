@@ -73,7 +73,7 @@ describe("accountRotate: POST /me/rotate-master-token once, the current token on
       address: ME,
       master_token: NEW,
       jwt_expires_at: "2026-12-14T11:00:00.000Z",
-      text: `rotated: ${ME} has a new master token (never shown here); the old one no longer logs in. This session uses the new one now; JWTs issued before stay valid until they expire (within the hour).`,
+      text: `rotated: ${ME} has a new master token (never shown here); the old one no longer logs in. This session uses the new one now; prior JWTs are revoked immediately (revoke_sessions defaults to true).`,
     });
     expect(r.text).not.toMatch(SECRET_RE);
     // The session holds the new token and the fresh JWT, never the old token.
@@ -140,7 +140,7 @@ describe("accountRotate: POST /me/rotate-master-token once, the current token on
       const { api } = fakeApi(reply);
       const err = (await accountRotate(api, CREDS).catch((e) => e)) as Error;
       expect(err).toBeInstanceOf(Error);
-      expect(err.message).toContain("the old master token may no longer log in");
+      expect(err.message).toContain("the old master token and prior JWTs may have been revoked");
       expect(err.message).not.toMatch(SECRET_RE);
       expect(api.secrets()[0]).toBe(OLD); // nothing unreadable is ever installed
     }
@@ -171,7 +171,7 @@ describe("accountRotate: POST /me/rotate-master-token once, the current token on
     });
     const unknown = (await accountRotate(dropped, CREDS).catch((e) => e)) as Error;
     expect(unknown.message).toStartWith("POST /me/rotate-master-token got no answer (network error or timeout).");
-    expect(unknown.message).toContain("the old master token may no longer log in");
+    expect(unknown.message).toContain("the old master token and prior JWTs may have been revoked");
     for (const m of [refused.message, unknown.message]) expect(m).not.toMatch(SECRET_RE);
     expect(dropped.secrets()[0]).toBe(OLD);
   });

@@ -238,26 +238,39 @@ describe("tokenbar_beer_transfer: the exact texts", () => {
 });
 
 describe("the balance line of tokenbar_whoami", () => {
-  it("reads scope.balance.beer from one GET /me, or says it could not be read", async () => {
+  it("reads top-level balance.beer from Bar-authenticated GET bar/me, or says it could not be read", async () => {
     expect(balanceLineOf(3)).toBe("beer: 3 (your Beer balance now; pay with tokenbar_beer_transfer)");
     for (const v of [undefined, null, "3", -1, 1.5]) expect(balanceLineOf(v)).toBe("beer: (could not be read now)");
     const mk = (r: Reply) => {
       let n = 0;
+      const origins: string[] = [];
       const api = new TokenbarApi({
         origin: "https://test.tokenbar.me",
+        barOrigin: "https://bar.test.tokenbar.me",
         fetch: (async (input: string | URL | Request) => {
-          if (new URL(String(input)).pathname === "/login") return new Response(JSON.stringify({ jwt: JWT }), { status: 200 });
+          const u = new URL(String(input));
+          if (u.origin === "https://test.tokenbar.me" && u.pathname === "/login") {
+            return new Response(JSON.stringify({ jwt: JWT }), { status: 200 });
+          }
+          if (u.origin === "https://test.tokenbar.me" && u.pathname === "/tokens") {
+            return new Response(JSON.stringify({ otk: "tbo_test" }), { status: 201 });
+          }
+          if (u.origin === "https://bar.test.tokenbar.me" && u.pathname === "/login") {
+            return new Response(JSON.stringify({ bar_jwt: JWT, expires_epoch: 4102444800 }), { status: 200 });
+          }
+          origins.push(u.origin);
           n += 1;
           if (r === "silence") throw new Error("down");
           return new Response(JSON.stringify(r.json), { status: r.status });
         }) as typeof fetch,
         credentials: { origin: "https://test.tokenbar.me", address: ME, master_token: "tbk_x" } as never,
       });
-      return { api, calls: () => n };
+      return { api, calls: () => n, origins };
     };
-    const ok = mk({ status: 200, json: { address: ME, scope: { balance: { beer: 5 } } } });
+    const ok = mk({ status: 200, json: { address: ME, balance: { beer: 5, coupons: 0 } } });
     expect(await beerBalanceLine(ok.api)).toBe("beer: 5 (your Beer balance now; pay with tokenbar_beer_transfer)");
     expect(ok.calls()).toBe(1);
+    expect(ok.origins).toEqual(["https://bar.test.tokenbar.me"]);
     expect(await beerBalanceLine(mk("silence").api)).toBe("beer: (could not be read now)");
     expect(await beerBalanceLine(mk({ status: 500, json: {} }).api)).toBe("beer: (could not be read now)");
   });

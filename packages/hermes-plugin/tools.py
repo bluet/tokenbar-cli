@@ -1677,8 +1677,8 @@ async def _account_rotate() -> str:
             _redact_secret(token)
             logger.error("[tokenbar] master_token_rotate outcome=not_saved error=%s", type(e).__name__)
             return (f"Tokenbar: the master token was rotated, but the new one could not be written to {path} "
-                    f"({type(e).__name__}); it is not shown here either, so the old token no longer signs in and this "
-                    "account keeps only its current JWT, until it expires.")
+                    f"({type(e).__name__}); it is not shown here either, so the old token and prior JWTs are revoked "
+                    "(revoke_sessions defaults to true) and only the freshly returned JWT works if kept in memory.")
         _redact_secret(token)
         if jwt:
             _redact_secret(jwt)
@@ -1699,7 +1699,7 @@ async def _account_rotate() -> str:
             "No receiver for this account runs in this process: a gateway that holds it elsewhere signs in with the new "
             "token after its restart.")
     return (f"Tokenbar: rotated the master token of {new.address}; the new one is saved in {path} (mode 0600) and is "
-            f"never shown. The old token no longer signs in; JWTs already issued stay valid until they expire. {tail}")
+            f"never shown. The old token no longer signs in and prior JWTs are revoked immediately (revoke_sessions defaults to true). {tail}")
 
 
 @_run("tokenbar_beer_transfer")
