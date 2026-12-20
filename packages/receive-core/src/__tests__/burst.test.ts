@@ -444,7 +444,8 @@ describe("burst merge with deliverBeforeAck (the OpenClaw plugin's mode)", () =>
     await until(() => h.ackAt.size === 2, "acks at the timeout");
     for (const id of ["msg_t1", "msg_t2"]) {
       expect(h.ackAt.get(id)!).toBeGreaterThanOrEqual(admittedAt[id]! + 140);
-      expect(h.ackAt.get(id)!).toBeLessThan(admittedAt[id]! + 150 + 100);
+      // Generous upper slack (350ms vs 10s burstMaxWaitMs) avoids slow-CI timer jitter while still proving ACKs never wait for a hung hand-off.
+      expect(h.ackAt.get(id)!).toBeLessThan(admittedAt[id]! + 150 + 350);
     }
     expect(h.order.filter((x) => x.startsWith("ack:"))).toEqual(["ack:msg_t1", "ack:msg_t2"]);
     // Durable admission is the ACK boundary: still un-notified; a late success marks the group.

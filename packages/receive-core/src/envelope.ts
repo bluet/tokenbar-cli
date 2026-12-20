@@ -5,18 +5,21 @@
 // and acknowledgement.
 
 import { checkFromAlias } from "./aliases.ts";
+import { epochToIso, isEpochSeconds } from "./epoch.ts";
 import { threadFieldsOf, type ThreadFields } from "./threads.ts";
 
 /**
- * One validated `message` frame. The thread fields (ThreadFields: additive frame members since migration 047) are kept
- * only when their shape holds (threads.ts threadFieldsOf); a malformed one is dropped and never fails the frame.
+ * One validated `message` frame. In GA v0.5.0 (`?version=2`), internal UUID `from_id` is stripped on the wire
+ * and timestamps arrive as integer `posted_epoch` (with graceful v1 `posted_at` / `from_id` fallback).
  */
 export interface InboundMessage extends ThreadFields {
   readonly id: string;
-  readonly from_id: string;
+  readonly inbox_seq?: number;
+  /** Internal sender UUID (v1 only; stripped in GA v0.5.0 v2 frames). */
+  readonly from_id?: string;
   /**
-   * The sender's canonical address (additive frame member since 2026-11-06). Kept only when it is a valid address;
-   * absent from an older server's frames, and its absence or invalidity never fails the frame.
+   * The sender's canonical address (always present on v2 frames; additive on v1 frames since 2026-11-06). Kept only when
+   * it is a valid address.
    */
   readonly from?: string;
   /**
@@ -28,6 +31,7 @@ export interface InboundMessage extends ThreadFields {
   readonly format: string;
   readonly receipt_id: string;
   readonly posted_at: string;
+  readonly posted_epoch?: number;
   /** The recipient the server delivered to; MUST equal this connector's account (recipient binding). */
   readonly recipient?: string;
   /**
@@ -96,13 +100,18 @@ export function validateInbound(
 ): EnvelopeCheck {
   if (typeof raw !== "object" || raw === null) return { ok: false, reason: "malformed" };
   const m = raw as Record<string, unknown>;
+  const hasFromId = m.from_id !== undefined;
+  const hasFrom = typeof m.from === "string" && m.from.length > 0;
+  const hasPostedEpoch = isEpochSeconds(m.posted_epoch);
+  const postedAt = epochToIso(m.posted_epoch, m.posted_at);
   if (
     typeof m.id !== "string" ||
-    typeof m.from_id !== "string" ||
+    (hasFromId && typeof m.from_id !== "string") ||
+    (!hasFromId && !hasFrom) ||
     typeof m.body !== "string" ||
     typeof m.format !== "string" ||
     typeof m.receipt_id !== "string" ||
-    typeof m.posted_at !== "string"
+    postedAt.length === 0
   ) {
     return { ok: false, reason: "malformed" };
   }
@@ -119,13 +128,15 @@ export function validateInbound(
     ok: true,
     message: {
       id: m.id,
-      from_id: m.from_id,
+      ...(typeof m.inbox_seq === "number" && Number.isSafeInteger(m.inbox_seq) && m.inbox_seq >= 0 ? { inbox_seq: m.inbox_seq } : {}),
+      ...(typeof m.from_id === "string" ? { from_id: m.from_id } : {}),
       from: senderAddress(m.from, expectedAddress),
       ...(fromAlias !== undefined ? { from_alias: fromAlias } : {}),
       body: m.body,
       format: m.format,
       receipt_id: m.receipt_id,
-      posted_at: m.posted_at,
+      posted_at: postedAt,
+      ...(hasPostedEpoch ? { posted_epoch: m.posted_epoch as number } : {}),
       recipient: typeof m.recipient === "string" ? m.recipient : undefined,
       ...(checkBeerTransfer(m.beer_transfer) !== undefined ? { beer_transfer: checkBeerTransfer(m.beer_transfer) } : {}),
       ...threadFieldsOf(m),

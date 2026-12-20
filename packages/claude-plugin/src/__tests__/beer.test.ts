@@ -91,9 +91,9 @@ async function setup(env: Record<string, string> = {}, replies: Record<string, {
     const url = new URL(String(input));
     const key = `${(init?.method ?? "GET").toUpperCase()} ${url.pathname}`;
     const json = (b: unknown, status = 200) => new Response(b === undefined ? null : JSON.stringify(b), { status, headers: { "Content-Type": "application/json" } });
-    if (key === "POST /login") return json({ jwt: JWT, jwt_expires_at: "2100-01-01T00:00:00Z" });
     const signIn = bar.answerFetch(input, init);
     if (signIn !== null) return signIn;
+    if (key === "POST /login") return json({ jwt: JWT, jwt_expires_at: "2100-01-01T00:00:00Z" });
     calls.push({ key, body: init?.body ? JSON.parse(String(init.body)) : undefined, idem: new Headers(init?.headers).get("Idempotency-Key") ?? undefined });
     const r = replies[key];
     if (Array.isArray(r) && r.length > 0) {

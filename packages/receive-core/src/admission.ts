@@ -17,6 +17,7 @@
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { epochToIso, epochToIsoOrNull, isEpochSeconds } from "./epoch.ts";
 import { inboundTagList, inboundTagsText } from "./inbound-tags.ts";
 import { attr, neutralize, oneLine } from "./untrusted.ts";
 
@@ -140,10 +141,15 @@ export interface HeldFacts {
   readonly count: number;
   readonly first_at: string;
   readonly last_at: string;
+  /** GA v0.5.0 integer Unix epoch seconds (present when returned by the server). */
+  readonly first_epoch?: number;
+  readonly last_epoch?: number;
   /** The sender account's creation time; null when unknown (an email sender) or not reported by an older server. */
   readonly sender_created_at: string | null;
+  readonly sender_created_epoch?: number | null;
   /** Last accepted outbound send to this sender within 30 days, or null. */
   readonly prior_outbound_at: string | null;
+  readonly prior_outbound_epoch?: number | null;
   /**
    * The words of this account's current inbound_tags the sender wrote after a `+` in its address (D30), distinct and
    * sorted. Sender-chosen, never verified: any sender may write any tag, so a tag sorts the held list and is never a
@@ -153,8 +159,9 @@ export interface HeldFacts {
 }
 
 /**
- * GET /me/held items, kept only when the sender is an address-shaped string; numbers and times coerced, and `tags`
- * kept only as strings that are tags (inbound-tags.ts), distinct and sorted, whatever the server sent.
+ * GET /me/held items, kept only when the sender is an address-shaped string; numbers and times coerced (preferring
+ * GA v0.5.0 `*_epoch` with graceful fallback to ISO `*_at`), and `tags` kept only as strings that are tags
+ * (inbound-tags.ts), distinct and sorted, whatever the server sent.
  */
 export function parseHeldFacts(body: unknown, isAddress: (v: unknown) => boolean): HeldFacts[] {
   const list = (body as { held?: unknown } | null)?.held;
@@ -164,10 +171,14 @@ export function parseHeldFacts(body: unknown, isAddress: (v: unknown) => boolean
     .map((h: any) => ({
       sender: String(h.sender),
       count: Number.isFinite(Number(h.count)) ? Number(h.count) : 0,
-      first_at: String(h.first_at ?? ""),
-      last_at: String(h.last_at ?? ""),
-      sender_created_at: typeof h.sender_created_at === "string" ? h.sender_created_at : null,
-      prior_outbound_at: typeof h.prior_outbound_at === "string" ? h.prior_outbound_at : null,
+      first_at: epochToIso(h.first_epoch, h.first_at),
+      last_at: epochToIso(h.last_epoch, h.last_at),
+      ...(isEpochSeconds(h.first_epoch) ? { first_epoch: h.first_epoch } : {}),
+      ...(isEpochSeconds(h.last_epoch) ? { last_epoch: h.last_epoch } : {}),
+      sender_created_at: epochToIsoOrNull(h.sender_created_epoch, h.sender_created_at),
+      ...(isEpochSeconds(h.sender_created_epoch) ? { sender_created_epoch: h.sender_created_epoch } : {}),
+      prior_outbound_at: epochToIsoOrNull(h.prior_outbound_epoch, h.prior_outbound_at),
+      ...(isEpochSeconds(h.prior_outbound_epoch) ? { prior_outbound_epoch: h.prior_outbound_epoch } : {}),
       tags: inboundTagList(h.tags).sort(),
     }));
 }

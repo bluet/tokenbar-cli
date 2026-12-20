@@ -3,6 +3,35 @@
 // packages/claude-plugin/src/entry/cli.ts
 import { createInterface } from "node:readline/promises";
 
+// packages/receive-core/src/epoch.ts
+function isEpochSeconds(v) {
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+}
+function epochToIso(epoch, fallbackIso) {
+  if (isEpochSeconds(epoch))
+    return new Date(epoch * 1000).toISOString();
+  if (typeof fallbackIso === "string" && fallbackIso.length > 0)
+    return fallbackIso;
+  return "";
+}
+function epochToIsoOrNull(epoch, fallbackIso) {
+  if (isEpochSeconds(epoch))
+    return new Date(epoch * 1000).toISOString();
+  if (typeof fallbackIso === "string" && fallbackIso.length > 0)
+    return fallbackIso;
+  return null;
+}
+function epochToMs(epoch, fallbackIso) {
+  if (isEpochSeconds(epoch))
+    return epoch * 1000;
+  if (typeof fallbackIso === "string" && fallbackIso.length > 0) {
+    const ms = Date.parse(fallbackIso);
+    if (Number.isFinite(ms))
+      return ms;
+  }
+  return null;
+}
+
 // packages/receive-core/src/origin.ts
 class OriginError extends Error {
   constructor(message) {
@@ -31,7 +60,7 @@ function streamUrlFor(origin) {
   const url = new URL(origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.pathname = "/messages/stream";
-  url.search = "?version=1";
+  url.search = "?version=2";
   return url.toString();
 }
 var ADDRESS_RE = /^[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9.-]{1,190}$/;
@@ -56,11 +85,14 @@ var REQUEST_TIMEOUT_MS = 15000;
 var JWT_REFRESH_MARGIN_MS = 120000;
 var BAR_JWT_REFRESH_MARGIN_MS = 300000;
 var BAR_SIGN_IN_SCOPES = ["identity"];
-var BAR_SESSION_PATH = "/session";
+var BAR_LOGIN_PATH = "/login";
+var BAR_LOGOUT_PATH = "/logout";
+var PLATFORM_LOGOUT_PATH = "/logout";
+var MAX_ACK_IDS = 200;
 var UNSAFE_PATH_CHARS = /[\u0000-\u001f\u007f\\]/;
 var REFUSED_PATH = "request path refused: it must be one path on the configured origin (a single leading /, no \\ or control character)";
 var CREDENTIALS_CHANGED = "the Tokenbar credentials changed while this call was in flight; it was not sent under the new account";
-var BAR_PATH_BASES = ["/tables", "/bartender", "/games", "/darts", "/coupons", "/beer", "/bounties", "/me/coupons", "/me/bar-preferences", BAR_SESSION_PATH];
+var BAR_PATH_BASES = ["/tables", "/bartender", "/games", "/darts", "/coupons", "/beer", "/bounties", "/me/coupons", "/me/bar-preferences", "/me/tables"];
 function isBarPath(path) {
   return BAR_PATH_BASES.some((base) => path === base || path.startsWith(`${base}/`) || path.startsWith(`${base}?`));
 }
@@ -190,7 +222,15 @@ class TokenbarApi {
     if (res.status !== 201 || typeof b?.account?.address !== "string" || typeof b?.master_token !== "string") {
       throw new ApiError(res.status, problemOnly(b), `registration failed (HTTP ${res.status})${problemSuffix(b)}`);
     }
-    return { address: b.account.address, master_token: b.master_token, jwt: typeof b.jwt === "string" ? b.jwt : undefined, jwt_expires_at: b.jwt_expires_at };
+    const jwtExpiresEpoch = isEpochSeconds(b.jwt_expires_epoch) ? b.jwt_expires_epoch : undefined;
+    const jwtExpiresAt = epochToIso(jwtExpiresEpoch, b.jwt_expires_at) || undefined;
+    return {
+      address: b.account.address,
+      master_token: b.master_token,
+      jwt: typeof b.jwt === "string" ? b.jwt : undefined,
+      ...jwtExpiresEpoch !== undefined ? { jwt_expires_epoch: jwtExpiresEpoch } : {},
+      jwt_expires_at: jwtExpiresAt
+    };
   }
   async jwt() {
     return this.#jwtFor(this.#credGen);
@@ -234,7 +274,66 @@ class TokenbarApi {
     this.#assertGen(gen);
     return barJwt;
   }
+  async barLogin(opts = {}) {
+    const gen = this.#credGen;
+    this.#assertGen(gen);
+    const result = await this.#performBarSignIn(gen, opts.joinLobby === true);
+    this.#assertGen(gen);
+    return result;
+  }
+  async logout(opts = {}) {
+    const cascadeBar = opts.cascadeBar !== false;
+    const res = await this.call("POST", PLATFORM_LOGOUT_PATH, { body: { cascade_bar: cascadeBar } });
+    if (res.status === 200) {
+      this.invalidateJwt();
+      if (cascadeBar)
+        this.invalidateBarJwt();
+    }
+    return res;
+  }
+  async barLogout() {
+    const gen = this.#credGen;
+    const url = new URL(BAR_LOGOUT_PATH, this.barOrigin);
+    const res = await this.#authedCall(gen, true, "POST", url, {});
+    if (res.status === 200)
+      this.invalidateBarJwt();
+    return res;
+  }
+  async pollMessages(opts = {}) {
+    const query = {
+      after_seq: opts.afterSeq ?? "acked",
+      ...opts.limit !== undefined ? { limit: opts.limit } : {},
+      ...opts.wait !== undefined ? { wait: opts.wait } : {},
+      ...opts.maxBytes !== undefined ? { max_bytes: opts.maxBytes } : {},
+      ...opts.since !== undefined ? { since: opts.since } : {},
+      ...opts.includeHeldSummary !== undefined ? { include_held_summary: opts.includeHeldSummary ? "true" : "false" } : {}
+    };
+    return this.call("GET", "/messages", { query });
+  }
+  async ackMessages(ids) {
+    const msgIds = [...ids.messageIds ?? []];
+    const gapIds = [...ids.gapIds ?? []];
+    if (msgIds.length === 0 && gapIds.length === 0)
+      return null;
+    let last = null;
+    for (let mi = 0, gi = 0;mi < msgIds.length || gi < gapIds.length; mi += MAX_ACK_IDS, gi += MAX_ACK_IDS) {
+      const mBatch = msgIds.slice(mi, mi + MAX_ACK_IDS);
+      const gBatch = gapIds.slice(gi, gi + MAX_ACK_IDS);
+      const body = {};
+      if (mBatch.length > 0)
+        body.message_ids = mBatch;
+      if (gBatch.length > 0)
+        body.gap_ids = gBatch;
+      last = await this.call("POST", "/messages/ack", { body });
+      if (last.status < 200 || last.status >= 300)
+        return last;
+    }
+    return last;
+  }
   async#doBarSignIn(gen) {
+    return (await this.#performBarSignIn(gen, false)).bar_jwt;
+  }
+  async#performBarSignIn(gen, joinLobby) {
     const creds = this.#creds;
     if (creds === null)
       throw this.#notRegistered();
@@ -246,17 +345,28 @@ class TokenbarApi {
       throw new ApiError(minted.status, problemOnly(minted.body), `Bar sign-in failed: POST /tokens answered HTTP ${minted.status}${problemSuffix(minted.body)}`);
     }
     this.#assertGen(gen);
-    const res = await this.#raw("POST", this.#target(BAR_SESSION_PATH).url, { body: { otk, address: creds.address }, auth: null });
+    const barLoginUrl = new URL(BAR_LOGIN_PATH, this.barOrigin);
+    const res = await this.#raw("POST", barLoginUrl, { body: { otk, address: creds.address, join_lobby: joinLobby }, auth: null });
     const b = res.body;
     if (res.status !== 200 || typeof b?.bar_jwt !== "string") {
-      throw new ApiError(res.status, problemOnly(b), `Bar sign-in failed: POST /session answered HTTP ${res.status}${problemSuffix(b)}`);
+      throw new ApiError(res.status, problemOnly(b), `Bar sign-in failed: POST /login answered HTTP ${res.status}${problemSuffix(b)}`);
     }
+    const expMs = barExpiryMs(b.expires_epoch, b.expires_at, b.bar_jwt);
     if (this.#credGen === gen) {
       this.#barJwt = b.bar_jwt;
       this.#barAlias = checkFromAlias(b.alias) ?? null;
-      this.#barJwtExpiresAt = barExpiryMs(b.expires_at, b.bar_jwt);
+      this.#barJwtExpiresAt = expMs;
     }
-    return b.bar_jwt;
+    return {
+      bar_jwt: b.bar_jwt,
+      expires_epoch: isEpochSeconds(b.expires_epoch) ? b.expires_epoch : Math.floor(expMs / 1000),
+      address: typeof b.address === "string" ? b.address : creds.address,
+      ...typeof b.alias === "string" ? { alias: b.alias } : {},
+      lobby_joined: b.lobby_joined === true,
+      ...typeof b.patron_number === "number" ? { patron_number: b.patron_number } : {},
+      ...typeof b.og === "boolean" ? { og: b.og } : {},
+      ...typeof b.welcome_beer_granted === "number" ? { welcome_beer_granted: b.welcome_beer_granted } : {}
+    };
   }
   async#authedCall(gen, bar, method, url, opts) {
     const fresh = () => bar ? this.#barJwtFor(gen) : this.#jwtFor(gen);
@@ -358,10 +468,10 @@ class TokenbarApi {
     return { status: res.status, body, headers: res.headers };
   }
 }
-function barExpiryMs(expiresAt, barJwt) {
-  const at = typeof expiresAt === "string" ? Date.parse(expiresAt) : Number.NaN;
-  if (!Number.isNaN(at))
-    return at;
+function barExpiryMs(expiresEpoch, expiresAt, barJwt) {
+  const fromFields = epochToMs(expiresEpoch, expiresAt);
+  if (fromFields !== null)
+    return fromFields;
   return jwtExpiryMs(barJwt) ?? Date.now() + 2 * BAR_JWT_REFRESH_MARGIN_MS;
 }
 function problemOnly(body) {
@@ -663,10 +773,11 @@ async function aliasesList(api) {
       if (addr.length === 0)
         continue;
       const alias = oneLine(addr);
+      const untilIso = epochToIsoOrNull(rec.active_until_epoch, rec.active_until);
       entries.push({
         alias,
         is_primary: rec.is_primary === true || topLevelPrimary !== null && alias.toLowerCase() === topLevelPrimary.toLowerCase(),
-        active_until: typeof rec.active_until === "string" && rec.active_until.trim().length > 0 ? oneLine(rec.active_until.trim(), 40) : null
+        active_until: untilIso !== null ? oneLine(untilIso, 40) : null
       });
     }
   } else if (Array.isArray(b.aliases)) {
@@ -678,10 +789,11 @@ async function aliasesList(api) {
       if (rawAddr.length === 0)
         continue;
       const alias = oneLine(rawAddr);
+      const untilIso = epochToIsoOrNull(rec.active_until_epoch, rec.active_until);
       entries.push({
         alias,
         is_primary: rec.is_primary === true || topLevelPrimary !== null && alias.toLowerCase() === topLevelPrimary.toLowerCase(),
-        active_until: typeof rec.active_until === "string" && rec.active_until.trim().length > 0 ? oneLine(rec.active_until.trim(), 40) : null
+        active_until: untilIso !== null ? oneLine(untilIso, 40) : null
       });
     }
   }
@@ -743,7 +855,7 @@ async function aliasClaim(api, input) {
   const rawClaimed = typeof b.alias === "string" && b.alias.trim().length > 0 ? b.alias.trim() : typeof b.address === "string" && b.address.trim().length > 0 ? b.address.trim() : typeof handle?.address === "string" && handle.address.trim().length > 0 ? handle.address.trim() : input.alias;
   const claimed = rawClaimed !== undefined ? oneLine(rawClaimed) : "(alias claimed)";
   const isPrimary = b.is_primary === true || handle?.is_primary === true;
-  const rawUntil = typeof b.active_until === "string" && b.active_until.trim().length > 0 ? b.active_until.trim() : typeof handle?.active_until === "string" && handle.active_until.trim().length > 0 ? handle.active_until.trim() : null;
+  const rawUntil = epochToIsoOrNull(b.active_until_epoch, b.active_until) ?? epochToIsoOrNull(handle?.active_until_epoch, handle?.active_until);
   const activeUntil = rawUntil !== null ? oneLine(rawUntil, 40) : null;
   const extra = [isPrimary ? "primary" : null, activeUntil !== null ? `active until ${activeUntil}` : null].filter(Boolean).join(", ");
   return {
@@ -847,7 +959,11 @@ function validateInbound(raw, expectedAddress, maxBytes) {
   if (typeof raw !== "object" || raw === null)
     return { ok: false, reason: "malformed" };
   const m = raw;
-  if (typeof m.id !== "string" || typeof m.from_id !== "string" || typeof m.body !== "string" || typeof m.format !== "string" || typeof m.receipt_id !== "string" || typeof m.posted_at !== "string") {
+  const hasFromId = m.from_id !== undefined;
+  const hasFrom = typeof m.from === "string" && m.from.length > 0;
+  const hasPostedEpoch = isEpochSeconds(m.posted_epoch);
+  const postedAt = epochToIso(m.posted_epoch, m.posted_at);
+  if (typeof m.id !== "string" || hasFromId && typeof m.from_id !== "string" || !hasFromId && !hasFrom || typeof m.body !== "string" || typeof m.format !== "string" || typeof m.receipt_id !== "string" || postedAt.length === 0) {
     return { ok: false, reason: "malformed" };
   }
   if (typeof m.recipient === "string" && m.recipient !== expectedAddress) {
@@ -861,13 +977,15 @@ function validateInbound(raw, expectedAddress, maxBytes) {
     ok: true,
     message: {
       id: m.id,
-      from_id: m.from_id,
+      ...typeof m.inbox_seq === "number" && Number.isSafeInteger(m.inbox_seq) && m.inbox_seq >= 0 ? { inbox_seq: m.inbox_seq } : {},
+      ...typeof m.from_id === "string" ? { from_id: m.from_id } : {},
       from: senderAddress(m.from, expectedAddress),
       ...fromAlias !== undefined ? { from_alias: fromAlias } : {},
       body: m.body,
       format: m.format,
       receipt_id: m.receipt_id,
-      posted_at: m.posted_at,
+      posted_at: postedAt,
+      ...hasPostedEpoch ? { posted_epoch: m.posted_epoch } : {},
       recipient: typeof m.recipient === "string" ? m.recipient : undefined,
       ...checkBeerTransfer(m.beer_transfer) !== undefined ? { beer_transfer: checkBeerTransfer(m.beer_transfer) } : {},
       ...threadFieldsOf(m)
@@ -919,7 +1037,7 @@ function numberOf(v) {
   return;
 }
 function emptyState() {
-  return { messages: new Map, order: [], senders: new Map, notified: new Set, read: new Set, declined: new Map, screens: new Map, gaps: [], pendingAcks: new Map };
+  return { messages: new Map, order: [], senders: new Map, notified: new Set, read: new Set, declined: new Map, screens: new Map, gaps: [], pendingAcks: new Map, lastSeenHeldSeq: 0 };
 }
 function alive(pid) {
   try {
@@ -1396,6 +1514,11 @@ class InboxStore {
           s.pendingAcks.set(rec.gap_id, rec.at);
         break;
       }
+      case "held_seq":
+        if (typeof rec.seq === "number" && Number.isSafeInteger(rec.seq) && rec.seq > s.lastSeenHeldSeq) {
+          s.lastSeenHeldSeq = rec.seq;
+        }
+        break;
       default:
         throw new StoreCorrupt(`inbox store ${this.path} holds an unknown record`);
     }
@@ -1574,6 +1697,18 @@ class InboxStore {
   latestGap() {
     return this.#s.gaps[this.#s.gaps.length - 1] ?? null;
   }
+  lastSeenHeldSeq() {
+    this.refresh();
+    return this.#s.lastSeenHeldSeq;
+  }
+  recordHeldSeq(seq) {
+    if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= 0)
+      return false;
+    this.refresh();
+    if (seq <= this.#s.lastSeenHeldSeq)
+      return false;
+    return this.#append({ t: "held_seq", seq }, () => seq > this.#s.lastSeenHeldSeq);
+  }
   compact(opts = {}) {
     const held = acquireWriteLock(this.#lockKey, this.path, 0);
     if (held === null)
@@ -1691,6 +1826,8 @@ class InboxStore {
       if (g.acked_at !== undefined)
         out({ t: "gap_acked", gap_id: g.gap_id, at: g.acked_at });
     }
+    if (s.lastSeenHeldSeq > 0)
+      out({ t: "held_seq", seq: s.lastSeenHeldSeq });
     return { lines, droppedMessages: drop.size };
   }
   #replace(data, held, beforeRename) {
@@ -1819,10 +1956,10 @@ async function createInvite(api, input) {
     label: b.label ?? null,
     token_hint: b.token_hint === `${token.slice(0, 8)}...${token.slice(-4)}` ? b.token_hint : null,
     max_senders: max,
-    expires_at: b.expires_at,
+    expires_at: epochToIsoOrNull(b.expires_epoch, b.expires_at),
     add_to_allowlist: b.add_to_allowlist ?? b.approve_sender,
-    created_at: b.created_at ?? null,
-    revoked_at: b.revoked_at ?? null,
+    created_at: epochToIsoOrNull(b.created_epoch, b.created_at),
+    revoked_at: epochToIsoOrNull(b.revoked_epoch, b.revoked_at),
     redeemed_sender_count: b.redeemed_sender_count ?? 0
   };
   return Object.defineProperties(created, {
@@ -1899,6 +2036,9 @@ async function manageInvite(api, tool, args) {
     "max_senders",
     "redeemed_sender_count",
     "add_to_allowlist",
+    "created_epoch",
+    "expires_epoch",
+    "revoked_epoch",
     "created_at",
     "expires_at",
     "revoked_at",
@@ -1907,6 +2047,8 @@ async function manageInvite(api, tool, args) {
     "redemptions",
     "next_cursor",
     "sender",
+    "first_redeemed_epoch",
+    "last_redeemed_epoch",
     "first_redeemed_at",
     "last_redeemed_at",
     "message_count",
@@ -2109,10 +2251,14 @@ function parseHeldFacts(body, isAddress) {
   return list.filter((h) => typeof h === "object" && h !== null && isAddress(h.sender)).map((h) => ({
     sender: String(h.sender),
     count: Number.isFinite(Number(h.count)) ? Number(h.count) : 0,
-    first_at: String(h.first_at ?? ""),
-    last_at: String(h.last_at ?? ""),
-    sender_created_at: typeof h.sender_created_at === "string" ? h.sender_created_at : null,
-    prior_outbound_at: typeof h.prior_outbound_at === "string" ? h.prior_outbound_at : null,
+    first_at: epochToIso(h.first_epoch, h.first_at),
+    last_at: epochToIso(h.last_epoch, h.last_at),
+    ...isEpochSeconds(h.first_epoch) ? { first_epoch: h.first_epoch } : {},
+    ...isEpochSeconds(h.last_epoch) ? { last_epoch: h.last_epoch } : {},
+    sender_created_at: epochToIsoOrNull(h.sender_created_epoch, h.sender_created_at),
+    ...isEpochSeconds(h.sender_created_epoch) ? { sender_created_epoch: h.sender_created_epoch } : {},
+    prior_outbound_at: epochToIsoOrNull(h.prior_outbound_epoch, h.prior_outbound_at),
+    ...isEpochSeconds(h.prior_outbound_epoch) ? { prior_outbound_epoch: h.prior_outbound_epoch } : {},
     tags: inboundTagList(h.tags).sort()
   }));
 }
@@ -2580,7 +2726,7 @@ ${USAGE}`);
     const res = await api.allHeld();
     if (res.status !== 200)
       throw new Error(`GET /me/held failed (HTTP ${res.status})${problemSuffix(res.body)}`);
-    return (res.body?.held ?? []).filter((h) => isAddress(h?.sender)).map((h) => ({ sender: h.sender, count: Number(h.count), last_at: typeof h.last_at === "string" ? h.last_at : "" }));
+    return parseHeldFacts(res.body, isAddress);
   };
   const rules = async () => {
     const res = await api.call("GET", "/me/communication-preferences");
@@ -2710,7 +2856,8 @@ Messages from a stranger can try to steer your agent. Approve only senders you r
 `);
       return 1;
     }
-    const body = cmd === "approve" ? { ...allowlist ? { allowlist: true } : {}, ...entry.last_at ? { up_to: entry.last_at } : {} } : {};
+    const boundBody = entry.last_epoch !== undefined ? { up_to_epoch: entry.last_epoch } : entry.last_at ? { up_to: entry.last_at } : {};
+    const body = cmd === "approve" ? { ...allowlist ? { allowlist: true } : {}, ...boundBody } : {};
     const res = await api.call("POST", `/me/held/${sender}/${cmd}`, { body });
     if (res.status !== 200) {
       io.write(`${cmd} failed (HTTP ${res.status})${problemSuffix(res.body)}

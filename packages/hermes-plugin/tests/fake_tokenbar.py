@@ -155,10 +155,16 @@ class FakeTokenbar:
         app = web.Application()
         app.router.add_post("/register", self._register)
         app.router.add_post("/login", self._login)
+        app.router.add_post("/logout", self._logout)
+        app.router.add_get("/me/alert-contact", self._alert_contact_get)
+        app.router.add_put("/me/alert-contact", self._alert_contact_put)
+        app.router.add_delete("/me/alert-contact", self._alert_contact_delete)
         app.router.add_get("/me/communication-preferences", self._rules_get)
         app.router.add_patch("/me/communication-preferences", self._rules_set)
         app.router.add_get("/me/held", self._held_get)
         app.router.add_post("/me/held/{sender}/{action}", self._held_decide)
+        app.router.add_get("/messages", self._get_messages)
+        app.router.add_post("/messages/ack", self._ack_messages)
         app.router.add_post("/messages", self._post_message)
         app.router.add_post("/me/invites", self._invite)
         app.router.add_get("/me/invites", self._invites_get)
@@ -172,8 +178,8 @@ class FakeTokenbar:
         app.router.add_get("/messages/stream", self._stream)
         app.router.add_delete("/me", self._delete_me)
         app.router.add_post("/tokens", self._tokens)
-        app.router.add_post("/session", self._session)
         app.router.add_get("/me/coupons", self._bar_route)
+        app.router.add_get("/me/tables", self._bar_route)
         app.router.add_get("/me/bar-preferences", self._bar_prefs_get)
         app.router.add_patch("/me/bar-preferences", self._bar_prefs_patch)
         app.router.add_get("/me/aliases", self._aliases_get)
@@ -356,10 +362,13 @@ class FakeTokenbar:
 
     async def _login(self, req: web.Request) -> web.Response:
         b = await req.json()
+        # Single-host Bar sign-in dispatch (matches server bar-session.ts): otk without master_token.
+        if isinstance(b, dict) and "otk" in b and "master_token" not in b:
+            return await self._bar_login(req, b)
         extra = self.accounts.get(b.get("address"))
         if extra is not None and b.get("master_token") == extra:
             self.logins += 1
-            return web.json_response({"jwt": self._mint(b["address"]), "jwt_expires_at": "2026-11-08T11:00:00Z"})
+            return web.json_response({"jwt": self._mint(b["address"]), "jwt_expires_epoch": int(time.time()) + 3600})
         if b.get("address") != self.address or b.get("master_token") != self.master_token:
             self.refused_logins += 1  # the server's answer: core reasons.ts login_failed
             return self._problem(401, reason="login_failed",
@@ -531,13 +540,11 @@ class FakeTokenbar:
         self.token_mints.append(b)
         otk = f"tbo_fake{len(self.token_mints):028d}"
         self.otks[otk] = {"audience": b.get("audience"), "used": False}
-        return web.json_response({"otk": otk, "expires_at": iso_in(300), "scopes": b.get("scopes"),
+        return web.json_response({"otk": otk, "expires_epoch": int(time.time()) + 300, "scopes": b.get("scopes"),
                                   "audience": b.get("audience"), "verify_endpoint": f"{self.origin}/verify"}, status=201)
 
-    async def _session(self, req: web.Request) -> web.Response:
-        """POST /session (public; the OTK is the proof): redeems an unused OTK minted for the Bar host once (a mismatch of
-        audience or address consumes nothing, per D43) for a Bar JWT, as the server's bar-session.ts answers."""
-        b = await req.json()
+    async def _bar_login(self, req: web.Request, b: dict) -> web.Response:
+        """Bar POST /login (public; the OTK is the proof): redeems an unused OTK minted for the Bar host once."""
         self.sessions.append({"body": b, "authorization": req.headers.get("Authorization")})
         entry = self.otks.get(b.get("otk")) if isinstance(b, dict) else None
         if (entry is None or entry["used"] or entry["audience"] != self._bar_audience()
@@ -546,8 +553,75 @@ class FakeTokenbar:
         entry["used"] = True
         jwt = make_bar_jwt(self.bar_jwt_ttl, len(self.sessions))
         self.valid_bar_jwts.add(jwt)
-        return web.json_response({"bar_jwt": jwt, "expires_at": iso_in(self.bar_jwt_ttl), "address": self.address,
-                                  "lobby_joined": True}, headers={"Cache-Control": "no-store"})
+        return web.json_response({"bar_jwt": jwt, "expires_epoch": int(time.time()) + self.bar_jwt_ttl,
+                                  "address": self.address, "lobby_joined": b.get("join_lobby") is True},
+                                 headers={"Cache-Control": "no-store"})
+
+    async def _logout(self, req: web.Request) -> web.Response:
+        h = req.headers.get("Authorization", "")
+        if h.startswith("Bearer ") and h[7:] in self.valid_bar_jwts:
+            return web.json_response({"logged_out": True, "session_gen": 2, "revoked_epoch": int(time.time())},
+                                     headers={"Cache-Control": "no-store"})
+        if self._authed(req):
+            return web.json_response({"logged_out": True, "token_version": 2, "revoked_epoch": int(time.time())},
+                                     headers={"Cache-Control": "no-store"})
+        return self._problem(401)
+
+    async def _alert_contact_get(self, req: web.Request) -> web.Response:
+        if not self._authed(req):
+            return self._problem(401)
+        return web.json_response(getattr(self, "alert_contact", {"configured": False}),
+                                 headers={"Cache-Control": "no-store"})
+
+    async def _alert_contact_put(self, req: web.Request) -> web.Response:
+        if not self._authed(req):
+            return self._problem(401)
+        b = await req.json()
+        cur = getattr(self, "alert_contact", {"configured": False})
+        if "email" in b:
+            cur = {"configured": True, "channel": "email", "email": cur.get("email"), "verified": bool(cur.get("verified")),
+                   "verified_at": cur.get("verified_at"), "pending_email": b["email"],
+                   "categories": b.get("categories") or cur.get("categories") or ["security", "breaking_changes", "delivery_alerts"],
+                   "disabled": False, "disabled_reason": None}
+            self.alert_contact = cur
+            return web.json_response(cur, status=202, headers={"Cache-Control": "no-store"})
+        if cur.get("configured") and cur.get("verified") and "categories" in b:
+            cur = {**cur, "categories": b["categories"]}
+            self.alert_contact = cur
+            return web.json_response(cur, status=200, headers={"Cache-Control": "no-store"})
+        return self._problem(400, reason="validation_error", detail="Provide email to enroll an alert contact.")
+
+    async def _alert_contact_delete(self, req: web.Request) -> web.Response:
+        if not self._authed(req):
+            return self._problem(401)
+        was = bool(getattr(self, "alert_contact", {"configured": False}).get("configured"))
+        self.alert_contact = {"configured": False}
+        return web.json_response({"deleted": was}, headers={"Cache-Control": "no-store"})
+
+    async def _get_messages(self, req: web.Request) -> web.Response:
+        if not self._authed(req):
+            return self._problem(401)
+        if not req.query.get("after_seq"):
+            return self._problem(400, reason="validation_error", detail="`after_seq` is required")
+        items = list(getattr(self, "poll_inbox", []))
+        return web.json_response({"messages": items, "next_seq": len(items), "has_more": False,
+                                  "held_count": sum(h.get("count", 0) for h in self.held), "held_latest_epoch": 0,
+                                  "gaps": []})
+
+    async def _ack_messages(self, req: web.Request) -> web.Response:
+        if not self._authed(req):
+            return self._problem(401)
+        b = await req.json()
+        m_ids = b.get("message_ids") or []
+        g_ids = b.get("gap_ids") or []
+        acks = getattr(self, "http_acks", None)
+        if acks is None:
+            acks = []
+            self.http_acks = acks
+        acks.append(b)
+        if hasattr(self, "poll_inbox"):
+            self.poll_inbox = [m for m in self.poll_inbox if m.get("id") not in m_ids]
+        return web.json_response({"acked_messages": len(m_ids), "acked_gaps": len(g_ids)})
 
     async def _bar_route(self, req: web.Request) -> web.Response:
         """Every other Bar route (/tables, /games, /beer, /coupons, /bounties, /me/coupons): a Bar JWT only; the
@@ -650,9 +724,11 @@ class FakeTokenbar:
                                  status=201)
 
     async def _stream(self, req: web.Request) -> web.StreamResponse:
-        if req.query.get("version") != "1":
+        ver_str = req.query.get("version")
+        if ver_str not in ("1", "2"):
             self.ws_rejected.append(426)
             return self._problem(426)
+        ver = int(ver_str)
         if not self._authed(req):
             self.ws_rejected.append(401)
             return self._problem(401)
@@ -661,7 +737,10 @@ class FakeTokenbar:
         self.ws_accounts.append(self._account_of(req))  # index n, as n below
         n = self.ws_connections
         self.ws_connections += 1
-        await ws.send_json({"type": "hello", "version": 1, "max_in_flight_count": 100, "max_in_flight_bytes": 1 << 20})
+        hello = {"type": "hello", "version": ver, "max_in_flight_count": 100, "max_in_flight_bytes": 1 << 20}
+        if ver == 2:
+            hello["reconnect_jitter_ms"] = {"min": 1000, "max": 5000}
+        await ws.send_json(hello)
         task = asyncio.ensure_future(self.script(ws, n))
         async for m in ws:
             if m.type != WSMsgType.TEXT:

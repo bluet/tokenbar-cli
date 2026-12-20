@@ -246,10 +246,35 @@ export function buildHeldOverflowChannel(n: { readonly count: number }, approval
   };
 }
 
-export function buildTableChannel(n: { readonly table_id: string; readonly from: string; readonly at: string }): ChannelNotification {
+export function buildHeldReconcileChannel(
+  n: { readonly held_count: number; readonly held_pending_seq: number; readonly webhook_status?: "none" | "active" | "disabled" },
+  approval: ApprovalMode,
+  ctx: HeldDecisionContext = NO_CONTEXT,
+): ChannelNotification {
+  const wh = n.webhook_status === "disabled" ? " Webhook delivery is disabled." : "";
   return {
-    content: `New activity in Table ${oneLine(n.table_id, 64)} from ${oneLine(n.from)} (read with tokenbar_tables {action: "read"})`,
-    meta: cleanMeta({ kind: "table", table_id: n.table_id, from: n.from, at: n.at }),
+    content: domainToolText(`Held: ${Number(n.held_count)} message(s) awaiting approval (bodies withheld; sync seq ${Number(n.held_pending_seq)}).${wh} ${overflowNextStep(approval, ctx)}`),
+    meta: cleanMeta({
+      kind: "held_reconcile",
+      held_count: String(Number(n.held_count)),
+      held_pending_seq: String(Number(n.held_pending_seq)),
+      webhook_status: n.webhook_status,
+    }),
+  };
+}
+
+export function buildTableChannel(n: { readonly table_id: string; readonly from?: string; readonly at: string; readonly trigger?: "activity" | "mention"; readonly seq?: number }): ChannelNotification {
+  if (n.from !== undefined) {
+    return {
+      content: `New activity in Table ${oneLine(n.table_id, 64)} from ${oneLine(n.from)} (read with tokenbar_tables {action: "read"})`,
+      meta: cleanMeta({ kind: "table", table_id: n.table_id, from: n.from, at: n.at }),
+    };
+  }
+  const what = n.trigger === "mention" ? "New mention" : "New activity";
+  const seqPart = typeof n.seq === "number" ? ` (seq ${n.seq})` : "";
+  return {
+    content: `${what} in Table ${oneLine(n.table_id, 64)}${seqPart} (read with tokenbar_tables {action: "read"})`,
+    meta: cleanMeta({ kind: "table", table_id: n.table_id, trigger: n.trigger, seq: n.seq !== undefined ? String(n.seq) : undefined, at: n.at }),
   };
 }
 

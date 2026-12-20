@@ -238,6 +238,7 @@ import {
   barPrefsSet,
   parseBarPrefsSetArgs,
   APPROVAL_UNRECOGNIZED_EVENT,
+  approveBoundBody,
   coupons,
   createInvite,
   dartsPredict,
@@ -313,6 +314,7 @@ import {
   buildGapChannel,
   buildHeldChannel,
   buildHeldOverflowChannel,
+  buildHeldReconcileChannel,
   buildInviteRedeemedChannel,
   buildMessageChannel,
   buildMessagesChannel,
@@ -337,7 +339,7 @@ import {
   type ActionToolName,
 } from "./tool-names.ts";
 
-export const PLUGIN_VERSION = "0.4.0";
+export const PLUGIN_VERSION = "0.5.0";
 const MIRROR_MAX_AGE_MS = 30_000;
 
 /** Resolve after `p` or after `ms`, whichever is first (never rejects). */
@@ -1239,12 +1241,16 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
         // The facts this event shows are what the decision reads (D48): approval=agent's GET /me/held facts for that
         // sender; approval=human's notice itself, so the approve is bounded to its `at`.
         if (m === "agent") shownHeld.showSender(e.sender, ctx.facts);
-        else shownHeld.showNotice(e.sender, e.at);
+        else shownHeld.showNotice(e.sender, e.at, e.occurred_epoch);
         return buildHeldChannel(e, m, ctx);
       }
       case "held_overflow": {
         const m = mode();
         return buildHeldOverflowChannel(e, m, await heldContext(m));
+      }
+      case "held_reconcile": {
+        const m = mode();
+        return buildHeldReconcileChannel(e, m, await heldContext(m));
       }
       case "table":
         return buildTableChannel(e);
@@ -1269,7 +1275,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
       try {
         events.appendReceiveEvent(e, store);
         // approval=human: the monitor's held line (sender, count) is the facts the person decides from.
-        if (e.kind === "held" && mode() === "human") shownHeld.showNotice(e.sender, e.at);
+        if (e.kind === "held" && mode() === "human") shownHeld.showNotice(e.sender, e.at, e.occurred_epoch);
       } catch (err) {
         log("event_file_failed", { detail: (err as Error).message });
       }
@@ -1666,12 +1672,41 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     const limit = typeof args.limit === "number" && args.limit >= 1 ? Math.min(200, Math.floor(args.limit)) : 20;
     if (loop !== null && (loop.state === "connecting" || loop.state === "connected")) await loop.waitLive(3_000);
     if (loop === null || loop.state !== "live") {
-      // No live stream: GET /messages is the receive path. Persist every item before showing it.
+      // No live stream: GET /messages?after_seq=acked is the receive path. Persist locally FIRST, then explicitly ACK.
       for (let page = 0; page < 10; page += 1) {
-        const res = await api.call("GET", "/messages", { query: { limit: 200 } });
-        const items = (expect2xx(res, "GET /messages")?.messages ?? []) as any[];
-        for (const item of items) if (typeof item?.id === "string" && typeof item.body === "string") await acct.core.admitPulled(item, { push: false });
-        if (items.length < 200) break;
+        const res = await api.pollMessages({ afterSeq: "acked", limit: 200 });
+        const body = expect2xx(res, "GET /messages");
+        const items = (body?.messages ?? []) as any[];
+        const gaps = (body?.gaps ?? []) as any[];
+        const msgAckIds: string[] = [];
+        const gapAckIds: string[] = [];
+        for (const g of gaps) {
+          if (typeof g?.gap_id !== "string" || typeof g?.expired_count !== "number") continue;
+          const before = typeof g.expired_before_epoch === "number" ? new Date(g.expired_before_epoch * 1000).toISOString() : String(g.expired_before ?? "");
+          if (!acct.store.hasGap(g.gap_id) && before.length > 0) {
+            acct.store.appendGap({ gap_id: g.gap_id, expired_count: g.expired_count, expired_before: before });
+          }
+          gapAckIds.push(g.gap_id);
+        }
+        for (const item of items) {
+          if (typeof item?.id !== "string") continue;
+          if (item.oversized_message === true) {
+            msgAckIds.push(item.id);
+            continue;
+          }
+          if (typeof item.body === "string") {
+            await acct.core.admitPulled(item, { push: false });
+            msgAckIds.push(item.id);
+          }
+        }
+        if (msgAckIds.length > 0 || gapAckIds.length > 0) {
+          await api.ackMessages({ messageIds: msgAckIds, gapIds: gapAckIds });
+          for (const gid of gapAckIds) acct.store.markGapAcked(gid);
+        }
+        if (body && typeof body === "object") {
+          await acct.core.reconcileHeldState(body as Record<string, unknown>, "poll");
+        }
+        if (body?.has_more !== true && items.length < 200) break;
       }
     }
     // Screen before showing (a message without a record, e.g. pulled or admitted before the hook was set):
@@ -1884,7 +1919,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     const bound = await resolveUpTo(sender, args.up_to, shownHeld, async () => parseHeldFacts(expect2xx(await api.allHeld(), "GET /me/held"), isAddress));
     if (bound.kind === "refused") throw new ToolFailure(bound.reason);
     if (bound.kind === "nothing_held") return fail(`Nothing is held from ${sender}; nothing changed.`);
-    const res = await api.call("POST", `/me/held/${sender}/approve`, { body: { ...(allowlist ? { allowlist: true } : {}), up_to: bound.upTo } });
+    const res = await api.call("POST", `/me/held/${sender}/approve`, { body: { ...(allowlist ? { allowlist: true } : {}), ...approveBoundBody(bound) } });
     if (res.status === 404) return fail(`Nothing is held from ${sender}; nothing changed.`);
     const b = expect2xx(res, `approve ${sender}`);
     log("held_decision", { action, sender, allowlist, up_to_source: bound.source, released: Number(b?.released ?? 0), still_held: Number(b?.still_held ?? 0) });

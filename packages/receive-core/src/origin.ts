@@ -29,12 +29,12 @@ export function validateOrigin(raw: string): string {
   throw new OriginError("TOKENBAR_ORIGIN must use https:// (plain http:// is accepted only for a loopback host)");
 }
 
-/** The WebSocket stream URL for an origin: https → wss, http (loopback) → ws. */
+/** The WebSocket stream URL for an origin: https → wss, http (loopback) → ws (GA v0.5.0 `?version=2`). */
 export function streamUrlFor(origin: string): string {
   const url = new URL(origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.pathname = "/messages/stream";
-  url.search = "?version=1";
+  url.search = "?version=2";
   return url.toString();
 }
 

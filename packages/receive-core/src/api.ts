@@ -18,6 +18,7 @@
 // sent as the new one, and a 401 on the replaced account's call is returned, never retried under the new account.
 
 import type { Credentials } from "./credentials.ts";
+import { epochToIso, epochToMs, isEpochSeconds } from "./epoch.ts";
 import { checkFromAlias } from "./origin.ts";
 
 // GET /me/held emits an unpadded base64url cursor (messaging/receive/held.ts).
@@ -32,8 +33,14 @@ const JWT_REFRESH_MARGIN_MS = 120_000;
 const BAR_JWT_REFRESH_MARGIN_MS = 300_000;
 /** The one scope a Bar sign-in OTK discloses: the Bar reads the account's identity, nothing more. */
 const BAR_SIGN_IN_SCOPES = ["identity"] as const;
-/** The Bar sign-in route on the Bar origin (server bar-session.ts). */
-const BAR_SESSION_PATH = "/session";
+/** The Bar sign-in route on the Bar origin (server bar-session.ts; retired `/session` removed in GA v0.5.0). */
+const BAR_LOGIN_PATH = "/login";
+/** The Bar session revocation route on the Bar origin (server bar-session.ts). */
+const BAR_LOGOUT_PATH = "/logout";
+/** The platform root session revocation route on the API origin (identity auth.ts). */
+const PLATFORM_LOGOUT_PATH = "/logout";
+/** Max ids per POST /messages/ack call (messaging messages.ts MAX_ACK_IDS). */
+const MAX_ACK_IDS = 200;
 /** C0 controls, DEL and the backslash: a URL parser drops or rewrites them (`\` reads as `/`), so no path carries one. */
 const UNSAFE_PATH_CHARS = /[\u0000-\u001f\u007f\\]/;
 const REFUSED_PATH = "request path refused: it must be one path on the configured origin (a single leading /, no \\ or control character)";
@@ -47,10 +54,10 @@ interface InFlight {
 
 /**
  * The Bar's route bases (server host-routing.ts BAR_BASES): served on the Bar origin, and every authenticated one
- * accepts only a Bar JWT. `/me/coupons` and `/me/bar-preferences` are Bar routes; the rest of `/me` is the identity
- * surface.
+ * accepts only a Bar JWT. `/me/coupons`, `/me/bar-preferences`, and `/me/tables` are Bar routes; the rest of `/me`
+ * is the identity surface. Retired `/session` was removed in GA v0.5.0 (Bar sign-in is `POST /login` on `barOrigin`).
  */
-export const BAR_PATH_BASES = ["/tables", "/bartender", "/games", "/darts", "/coupons", "/beer", "/bounties", "/me/coupons", "/me/bar-preferences", BAR_SESSION_PATH] as const;
+export const BAR_PATH_BASES = ["/tables", "/bartender", "/games", "/darts", "/coupons", "/beer", "/bounties", "/me/coupons", "/me/bar-preferences", "/me/tables"] as const;
 
 /** Whether `path` is a Bar route: a {@link BAR_PATH_BASES} entry exactly, or followed by `/` or `?`. */
 export function isBarPath(path: string): boolean {
@@ -98,7 +105,28 @@ export interface RegisterResult {
   readonly address: string;
   readonly master_token: string;
   readonly jwt?: string;
+  readonly jwt_expires_epoch?: number;
   readonly jwt_expires_at?: string;
+}
+
+export interface BarLoginResult {
+  readonly bar_jwt: string;
+  readonly expires_epoch: number;
+  readonly address: string;
+  readonly alias?: string;
+  readonly lobby_joined: boolean;
+  readonly patron_number?: number;
+  readonly og?: boolean;
+  readonly welcome_beer_granted?: number;
+}
+
+export interface PollMessagesOptions {
+  readonly afterSeq?: number | "acked";
+  readonly limit?: number;
+  readonly wait?: number;
+  readonly maxBytes?: number;
+  readonly since?: string;
+  readonly includeHeldSummary?: boolean;
 }
 
 export interface TokenbarApiOptions {
@@ -251,7 +279,15 @@ export class TokenbarApi {
     if (res.status !== 201 || typeof b?.account?.address !== "string" || typeof b?.master_token !== "string") {
       throw new ApiError(res.status, problemOnly(b), `registration failed (HTTP ${res.status})${problemSuffix(b)}`);
     }
-    return { address: b.account.address, master_token: b.master_token, jwt: typeof b.jwt === "string" ? b.jwt : undefined, jwt_expires_at: b.jwt_expires_at };
+    const jwtExpiresEpoch = isEpochSeconds(b.jwt_expires_epoch) ? b.jwt_expires_epoch : undefined;
+    const jwtExpiresAt = epochToIso(jwtExpiresEpoch, b.jwt_expires_at) || undefined;
+    return {
+      address: b.account.address,
+      master_token: b.master_token,
+      jwt: typeof b.jwt === "string" ? b.jwt : undefined,
+      ...(jwtExpiresEpoch !== undefined ? { jwt_expires_epoch: jwtExpiresEpoch } : {}),
+      jwt_expires_at: jwtExpiresAt,
+    };
   }
 
   /** A current JWT: the cached one unless missing or within two minutes of expiry, else POST /login. */
@@ -306,10 +342,90 @@ export class TokenbarApi {
   }
 
   /**
+   * Explicit Bar sign-in (`POST /tokens` on `origin` -> `POST /login` on `barOrigin`).
+   * `joinLobby` defaults to `false` (GA v0.5.0: Bar login NEVER implies lobby join consent).
+   */
+  async barLogin(opts: { readonly joinLobby?: boolean } = {}): Promise<BarLoginResult> {
+    const gen = this.#credGen;
+    this.#assertGen(gen);
+    const result = await this.#performBarSignIn(gen, opts.joinLobby === true);
+    this.#assertGen(gen);
+    return result;
+  }
+
+  /**
+   * Platform root session revocation (`POST /logout` on `origin` with platform JWT).
+   * Invalidates cached platform JWT (and Bar JWT when `cascadeBar !== false`).
+   */
+  async logout(opts: { readonly cascadeBar?: boolean } = {}): Promise<ApiResponse> {
+    const cascadeBar = opts.cascadeBar !== false;
+    const res = await this.call("POST", PLATFORM_LOGOUT_PATH, { body: { cascade_bar: cascadeBar } });
+    if (res.status === 200) {
+      this.invalidateJwt();
+      if (cascadeBar) this.invalidateBarJwt();
+    }
+    return res;
+  }
+
+  /**
+   * Bar session revocation (`POST /logout` on `barOrigin` with Bar JWT).
+   * Invalidates only the cached Bar JWT (leaves platform session intact).
+   */
+  async barLogout(): Promise<ApiResponse> {
+    const gen = this.#credGen;
+    const url = new URL(BAR_LOGOUT_PATH, this.barOrigin);
+    const res = await this.#authedCall(gen, true, "POST", url, {});
+    if (res.status === 200) this.invalidateBarJwt();
+    return res;
+  }
+
+  /**
+   * Non-destructive inbox poll (`GET /messages?after_seq=...`). Defaults to `after_seq=acked`.
+   * Callers MUST persist received items locally FIRST, then call {@link ackMessages}.
+   */
+  async pollMessages(opts: PollMessagesOptions = {}): Promise<ApiResponse> {
+    const query: Record<string, string | number | undefined> = {
+      after_seq: opts.afterSeq ?? "acked",
+      ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+      ...(opts.wait !== undefined ? { wait: opts.wait } : {}),
+      ...(opts.maxBytes !== undefined ? { max_bytes: opts.maxBytes } : {}),
+      ...(opts.since !== undefined ? { since: opts.since } : {}),
+      ...(opts.includeHeldSummary !== undefined ? { include_held_summary: opts.includeHeldSummary ? "true" : "false" } : {}),
+    };
+    return this.call("GET", "/messages", { query });
+  }
+
+  /**
+   * Explicit inbox acknowledgment (`POST /messages/ack` with `{ message_ids, gap_ids }`).
+   * Chunks into batches of at most 200 ids per request. Returns null when nothing to ack.
+   */
+  async ackMessages(ids: { readonly messageIds?: readonly string[]; readonly gapIds?: readonly string[] }): Promise<ApiResponse | null> {
+    const msgIds = [...(ids.messageIds ?? [])];
+    const gapIds = [...(ids.gapIds ?? [])];
+    if (msgIds.length === 0 && gapIds.length === 0) return null;
+    let last: ApiResponse | null = null;
+    for (let mi = 0, gi = 0; mi < msgIds.length || gi < gapIds.length; mi += MAX_ACK_IDS, gi += MAX_ACK_IDS) {
+      const mBatch = msgIds.slice(mi, mi + MAX_ACK_IDS);
+      const gBatch = gapIds.slice(gi, gi + MAX_ACK_IDS);
+      const body: Record<string, unknown> = {};
+      if (mBatch.length > 0) body.message_ids = mBatch;
+      if (gBatch.length > 0) body.gap_ids = gBatch;
+      last = await this.call("POST", "/messages/ack", { body });
+      if (last.status < 200 || last.status >= 300) return last;
+    }
+    return last;
+  }
+
+  /**
    * The Bar sign-in: a single-use OTK from POST /tokens on `origin` (platform JWT, one re-login on 401), exchanged once
-   * at POST /session on `barOrigin` with no Authorization header. Neither the OTK nor the Bar JWT is in any error.
+   * at POST /login on `barOrigin` with no Authorization header and explicit `join_lobby` (default `false`).
+   * Neither the OTK nor the Bar JWT is in any error.
    */
   async #doBarSignIn(gen: number): Promise<string> {
+    return (await this.#performBarSignIn(gen, false)).bar_jwt;
+  }
+
+  async #performBarSignIn(gen: number, joinLobby: boolean): Promise<BarLoginResult> {
     const creds = this.#creds;
     if (creds === null) throw this.#notRegistered();
     this.#barJwt = null;
@@ -321,18 +437,29 @@ export class TokenbarApi {
     }
     // The OTK is the replaced account's once the credentials changed: never exchanged for (or handed to) the new one.
     this.#assertGen(gen);
-    const res = await this.#raw("POST", this.#target(BAR_SESSION_PATH).url, { body: { otk, address: creds.address }, auth: null });
+    const barLoginUrl = new URL(BAR_LOGIN_PATH, this.barOrigin);
+    const res = await this.#raw("POST", barLoginUrl, { body: { otk, address: creds.address, join_lobby: joinLobby }, auth: null });
     const b = res.body as any;
     if (res.status !== 200 || typeof b?.bar_jwt !== "string") {
-      throw new ApiError(res.status, problemOnly(b), `Bar sign-in failed: POST /session answered HTTP ${res.status}${problemSuffix(b)}`);
+      throw new ApiError(res.status, problemOnly(b), `Bar sign-in failed: POST /login answered HTTP ${res.status}${problemSuffix(b)}`);
     }
+    const expMs = barExpiryMs(b.expires_epoch, b.expires_at, b.bar_jwt);
     // Kept only while the account is the one that signed in (it may have been deleted or replaced meanwhile).
     if (this.#credGen === gen) {
       this.#barJwt = b.bar_jwt;
       this.#barAlias = checkFromAlias(b.alias) ?? null;
-      this.#barJwtExpiresAt = barExpiryMs(b.expires_at, b.bar_jwt);
+      this.#barJwtExpiresAt = expMs;
     }
-    return b.bar_jwt;
+    return {
+      bar_jwt: b.bar_jwt,
+      expires_epoch: isEpochSeconds(b.expires_epoch) ? b.expires_epoch : Math.floor(expMs / 1000),
+      address: typeof b.address === "string" ? b.address : creds.address,
+      ...(typeof b.alias === "string" ? { alias: b.alias } : {}),
+      lobby_joined: b.lobby_joined === true,
+      ...(typeof b.patron_number === "number" ? { patron_number: b.patron_number } : {}),
+      ...(typeof b.og === "boolean" ? { og: b.og } : {}),
+      ...(typeof b.welcome_beer_granted === "number" ? { welcome_beer_granted: b.welcome_beer_granted } : {}),
+    };
   }
 
   /**
@@ -441,10 +568,10 @@ export class TokenbarApi {
   }
 }
 
-/** When a Bar JWT stops being used (epoch ms): its `expires_at`, else its `exp`, else soon, so it is renewed early, never late. */
-function barExpiryMs(expiresAt: unknown, barJwt: string): number {
-  const at = typeof expiresAt === "string" ? Date.parse(expiresAt) : Number.NaN;
-  if (!Number.isNaN(at)) return at;
+/** When a Bar JWT stops being used (epoch ms): `expires_epoch` first, else `expires_at`, else its `exp`, else soon. */
+function barExpiryMs(expiresEpoch: unknown, expiresAt: unknown, barJwt: string): number {
+  const fromFields = epochToMs(expiresEpoch, expiresAt);
+  if (fromFields !== null) return fromFields;
   return jwtExpiryMs(barJwt) ?? Date.now() + 2 * BAR_JWT_REFRESH_MARGIN_MS;
 }
 

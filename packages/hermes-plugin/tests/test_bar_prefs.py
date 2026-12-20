@@ -195,15 +195,16 @@ def _mock_server(monkeypatch, sent: list, replies: list):
 
     def handler(req):
         path = req.url.path
+        req_body = json.loads(req.content) if req.content else None
+        if path == "/login" and isinstance(req_body, dict) and "otk" in req_body and "master_token" not in req_body:
+            return httpx.Response(200, json={"bar_jwt": BAR_JWT, "expires_epoch": 4102444800, "address": ME,
+                                             "lobby_joined": req_body.get("join_lobby") is True})
         if path == "/login":
-            return httpx.Response(200, json={"jwt": "h.e30.s"})
+            return httpx.Response(200, json={"jwt": "h.e30.s", "jwt_expires_epoch": 4102444800})
         if path == "/tokens":
-            return httpx.Response(201, json={"otk": "tbo_" + "0" * 32, "expires_at": "2100-01-01T00:00:00.000Z"})
-        if path == "/session":
-            return httpx.Response(200, json={"bar_jwt": BAR_JWT, "expires_at": "2100-01-01T00:00:00.000Z", "address": ME,
-                                             "lobby_joined": True})
+            return httpx.Response(201, json={"otk": "tbo_" + "0" * 32, "expires_epoch": 4102444800})
         sent.append({"path": f"{req.method} {path}", "host": req.url.host, "auth": req.headers.get("Authorization"),
-                     "body": json.loads(req.content) if req.content else None})
+                     "body": req_body})
         reply = replies.pop(0)
         if isinstance(reply, Exception):
             raise reply

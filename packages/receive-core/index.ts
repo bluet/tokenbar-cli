@@ -6,7 +6,25 @@
 // The plugins run under Node, so this package uses Node APIs.
 
 export { ApiError, BAR_PATH_BASES, NotRegistered, TokenbarApi, heldCursor, isBarPath, jwtExpiryMs, problemOnly, problemSuffix } from "./src/api.ts";
-export type { ApiResponse, CallOptions, RegisterResult, TokenbarApiOptions } from "./src/api.ts";
+export type { ApiResponse, BarLoginResult, CallOptions, PollMessagesOptions, RegisterResult, TokenbarApiOptions } from "./src/api.ts";
+export { epochToIso, epochToIsoOrNull, epochToMs, isEpochSeconds } from "./src/epoch.ts";
+export {
+  ALERT_CONTACT_CATEGORIES,
+  ALERT_CONTACT_DELETE_DESCRIPTION,
+  ALERT_CONTACT_DELETE_SCHEMA,
+  ALERT_CONTACT_GET_DESCRIPTION,
+  ALERT_CONTACT_GET_SCHEMA,
+  ALERT_CONTACT_PATH,
+  ALERT_CONTACT_SET_DESCRIPTION,
+  ALERT_CONTACT_SET_SCHEMA,
+  ALERT_CONTACT_TOOL_NAMES,
+  alertContactDelete,
+  alertContactGet,
+  alertContactSet,
+  formatAlertContact,
+  parseAlertContactSetArgs,
+} from "./src/alert-contact.ts";
+export type { AlertContactAnswer, AlertContactCategory, AlertContactSetInput } from "./src/alert-contact.ts";
 export { CredentialsError, loadCredentials, saveCredentials } from "./src/credentials.ts";
 export type { Credentials } from "./src/credentials.ts";
 export { InboxStore, StoreBusy, StoreCorrupt, autoCompactFrom, fsyncDir, DEFAULT_KEEP_HANDLED, DEFAULT_KEEP_HOURS } from "./src/store.ts";
@@ -147,6 +165,7 @@ export {
   HELD_APPROVE_BOUND_NOTE,
   HELD_APPROVE_UP_TO_DESCRIPTION,
   ShownHeldFacts,
+  approveBoundBody,
   releaseBoundText,
   resolveUpTo,
 } from "./src/held-decision.ts";
@@ -239,6 +258,7 @@ export {
   parseTableSayArgs,
   parseTableUpdateArgs,
   requestStatusWord,
+  myTables,
   tableCreate,
   tableIdOf,
   tableJoin,
@@ -247,6 +267,7 @@ export {
   tableJoinRequestedText,
   tableKeyRotate,
   tableLeave,
+  tableMarkRead,
   tableMemberRole,
   tableNotify,
   tableRead,
@@ -257,12 +278,14 @@ export {
   tablesList,
 } from "./src/tables.ts";
 export type {
+  MyTablesInput,
   TableAccessInput,
   TableAnswer,
   TableCreateInput,
   TableIdInput,
   TableJoinInput,
   TableJoinPolicy,
+  TableMarkReadInput,
   TableMemberRoleInput,
   TableNotifyInput,
   TableNotifyLevel,

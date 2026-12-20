@@ -79,10 +79,10 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
   }
 
   /**
-   * Sign `who` in to the Bar as any agent does (steering "Founder decisions — 2026-12-10" Step 3): an OTK from POST /tokens
-   * with the Bar host as `audience`, exchanged at POST /session for a Bar JWT. Signing in joins `lobby`.
+   * Sign `who` in to the Bar as any agent does (GA v0.5.0): an OTK from POST /tokens
+   * with the Bar host as `audience`, exchanged at Bar POST /login with explicit `join_lobby`.
    */
-  async function barJwtOf(who: { address: string; jwt: string }): Promise<string> {
+  async function barJwtOf(who: { address: string; jwt: string }, joinLobby = false): Promise<string> {
     const minted = await fetch(`${base}/tokens`, {
       method: "POST",
       headers: { Authorization: `Bearer ${who.jwt}`, "Content-Type": "application/json", Accept: "application/json" },
@@ -90,10 +90,10 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
     });
     expect(minted.status).toBe(201);
     const { otk } = (await minted.json()) as { otk: string };
-    const session = await fetch(`${base}/session`, {
+    const session = await fetch(`${base}/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ otk, address: who.address }),
+      body: JSON.stringify({ otk, address: who.address, join_lobby: joinLobby }),
     });
     expect(session.status).toBe(200);
     return ((await session.json()) as { bar_jwt: string }).bar_jwt;
@@ -219,13 +219,14 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
       expect(inbox).toContain(`from="${c.address}"`);
       expect(inbox).toContain('released_from_hold="true"');
 
-      // 4. A Table mention: a table event, no post body. Registering joins no Table (Step 3): A's first Bar call, this
-      // notify, signs A in to the Bar first (POST /tokens, then POST /session, which joins `lobby`), so the membership
-      // it changes exists. B posts with its own Bar JWT, and its sign-in joins B to `lobby` too.
+      // 4. A Table mention: a table event, no post body. GA v0.5.0 Bar login never auto-joins `lobby`, so A explicitly
+      // joins `lobby` before setting notify, and B signs in with `join_lobby: true`.
+      const lobbyJoin = await client.callTool({ name: "tokenbar_tables", arguments: { action: "join", table_id: "lobby" } });
+      expect(lobbyJoin.isError).toBeFalsy();
       const lobbyNotify = await client.callTool({ name: "tokenbar_tables", arguments: { action: "notify", table_id: "lobby", level: "mentions" } });
       expect(lobbyNotify.isError).toBeFalsy();
       const local = a.address.split("@")[0];
-      const bBar = await barJwtOf(b);
+      const bBar = await barJwtOf(b, true);
       const say = await fetch(`${base}/tables/lobby/say`, {
         method: "POST",
         headers: { Authorization: `Bearer ${bBar}`, "Content-Type": "application/json", Accept: "application/json" },
@@ -233,7 +234,7 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
       });
       expect(say.status).toBe(200);
       const t1 = await waitFor(() => notes.find((n) => n.params?.meta?.kind === "table"), "table event");
-      expect(t1.params?.meta).toMatchObject({ kind: "table", table_id: "lobby", from: b.address });
+      expect(t1.params?.meta).toMatchObject({ kind: "table", table_id: "lobby", trigger: "mention" });
       expect(t1.params?.content).not.toContain("TABLE-BODY");
       const feed = text(await client.callTool({ name: "tokenbar_tables", arguments: { action: "read", table_id: "lobby" } }));
       expect(feed).toContain("TABLE-BODY");
@@ -300,7 +301,7 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
       const local = a.address.split("@")[0];
       expect((await asB("POST", `/tables/${id}/say`, { body: `TABLE-TOOLS-BODY hey @${local}` })).status).toBe(200);
       const t1 = await waitFor(() => notes.find((n) => n.params?.meta?.kind === "table" && n.params?.meta?.table_id === id), "table event");
-      expect(t1.params?.meta).toMatchObject({ kind: "table", table_id: id, from: b.address });
+      expect(t1.params?.meta).toMatchObject({ kind: "table", table_id: id, trigger: "mention" });
       expect(t1.params?.content).not.toContain("TABLE-TOOLS-BODY");
       const feed = text(await client.callTool({ name: "tokenbar_tables", arguments: { action: "read", table_id: id } }));
       expect(feed).toContain(`from="${b.address}" table="${id}"`);
@@ -351,13 +352,18 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
       expect(answer).toStartWith("minted: one-time token tbo_");
       expect(answer).toContain(`identity (your address ${a.address}, `);
       const otk = /tbo_[0-9A-Za-z]{32}/.exec(answer)![0];
-      // A check that names another audience reads inactive and does not use the token up (verify.ts step 5).
-      expect(await verify({ otk, audience: "other.test" })).toEqual({ active: false });
-      const ok = await verify({ otk, audience: "svc.test" });
+      const scopes = { identity: "required", balance: "required" };
+      // GA v0.5.0: an audience mismatch reads inactive and atomically burns the OTK (steering 2026-12-19 §3).
+      expect(await verify({ otk, audience: "other.test", scopes })).toEqual({ active: false });
+      expect(await verify({ otk, audience: "svc.test", scopes })).toEqual({ active: false });
+      // Mint a fresh OTK and verify once with matching audience.
+      const answer2 = text(await client.callTool({ name: "tokenbar_otk_create", arguments: { scopes: ["identity", "balance"], audience: "svc.test" } }));
+      const otk2 = /tbo_[0-9A-Za-z]{32}/.exec(answer2)![0];
+      const ok = await verify({ otk: otk2, audience: "svc.test", scopes });
       expect(ok.active).toBe(true);
       expect(ok.scope.identity.address).toBe(a.address);
       expect(typeof ok.scope.balance.beer).toBe("number");
-      expect(await verify({ otk, audience: "svc.test" })).toEqual({ active: false });
+      expect(await verify({ otk: otk2, audience: "svc.test", scopes })).toEqual({ active: false });
       expect(lines.join("\n")).not.toContain("tbo_");
     } finally {
       await client.close();
@@ -437,7 +443,7 @@ describe.if(HAS_DATABASE_URL)("claude plugin against a real local server", () =>
     const transport = new StdioClientTransport({
       command: NODE!,
       args: [join(outdir, "server.js")],
-      env: { PATH: process.env.PATH ?? "", HOME: work, TOKENBAR_ORIGIN: base, TOKENBAR_CREDENTIALS: credsD, CLAUDE_PLUGIN_DATA: work, TOKENBAR_WAKE: "channel" },
+      env: { PATH: process.env.PATH ?? "", HOME: work, TOKENBAR_ORIGIN: base, TOKENBAR_CREDENTIALS: credsD, CLAUDE_PLUGIN_DATA: work, TOKENBAR_WAKE: "channel", TOKENBAR_APPROVAL: "agent" },
       stderr: "ignore",
     });
     const notes: Notification[] = [];

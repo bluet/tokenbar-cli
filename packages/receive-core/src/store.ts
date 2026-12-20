@@ -77,15 +77,17 @@ import { threadFieldsOf, type ThreadFields } from "./threads.ts";
  */
 export interface StoredMessage extends ThreadFields {
   readonly id: string;
-  /** Sender account id from a WS frame (internal UUID); absent on pulled messages. */
+  readonly inbox_seq?: number;
+  /** Sender account id from a v1 WS frame (internal UUID); absent on v2 frames and pulled messages. */
   readonly from_id?: string;
-  /** Canonical sender address when known (WS frames since 2026-11-06 and GET /messages items carry it). */
+  /** Canonical sender address when known (WS frames and GET /messages items carry it). */
   readonly from?: string;
   /** Optional active personal alias used by the sender (display only; routing and allowlists always key on `from`). */
   readonly from_alias?: string;
   readonly body: string;
   readonly format: string;
   readonly posted_at: string;
+  readonly posted_epoch?: number;
   readonly receipt_id?: string;
   readonly released_from_hold?: true;
   /** "notice" for a message the sender marked as needing no answer; absent = an ordinary message. */
@@ -214,10 +216,12 @@ interface State {
   readonly gaps: StoredGap[];
   /** gap_acked times whose gap line has not been applied yet (applied when it is). */
   readonly pendingAcks: Map<string, string>;
+  /** Highest seen `held_pending_seq` (migration 051), persisted so reconnects/restarts never spam reminders. */
+  lastSeenHeldSeq: number;
 }
 
 function emptyState(): State {
-  return { messages: new Map(), order: [], senders: new Map(), notified: new Set(), read: new Set(), declined: new Map(), screens: new Map(), gaps: [], pendingAcks: new Map() };
+  return { messages: new Map(), order: [], senders: new Map(), notified: new Set(), read: new Set(), declined: new Map(), screens: new Map(), gaps: [], pendingAcks: new Map(), lastSeenHeldSeq: 0 };
 }
 
 function alive(pid: number): boolean {
@@ -757,6 +761,11 @@ export class InboxStore {
         else s.pendingAcks.set(rec.gap_id, rec.at);
         break;
       }
+      case "held_seq":
+        if (typeof rec.seq === "number" && Number.isSafeInteger(rec.seq) && rec.seq > s.lastSeenHeldSeq) {
+          s.lastSeenHeldSeq = rec.seq;
+        }
+        break;
       default:
         throw new StoreCorrupt(`inbox store ${this.path} holds an unknown record`);
     }
@@ -961,6 +970,20 @@ export class InboxStore {
     return this.#s.gaps[this.#s.gaps.length - 1] ?? null;
   }
 
+  /** Highest `held_pending_seq` already surfaced for this account (persisted across restarts). */
+  lastSeenHeldSeq(): number {
+    this.refresh();
+    return this.#s.lastSeenHeldSeq;
+  }
+
+  /** Durably advance the highest seen `held_pending_seq`. Returns true iff it advanced. */
+  recordHeldSeq(seq: number): boolean {
+    if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= 0) return false;
+    this.refresh();
+    if (seq <= this.#s.lastSeenHeldSeq) return false;
+    return this.#append({ t: "held_seq", seq }, () => seq > this.#s.lastSeenHeldSeq);
+  }
+
   /**
    * Rewrite the log as the records that still matter (see the file header) and swap it in atomically, under the write
    * lock, from what is on disk. Refuses a corrupt log (StoreCorrupt, the file untouched). Returns without rewriting
@@ -1075,6 +1098,7 @@ export class InboxStore {
       out({ t: "gap", gap_id: g.gap_id, expired_count: g.expired_count, expired_before: g.expired_before, recorded_at: g.recorded_at });
       if (g.acked_at !== undefined) out({ t: "gap_acked", gap_id: g.gap_id, at: g.acked_at });
     }
+    if (s.lastSeenHeldSeq > 0) out({ t: "held_seq", seq: s.lastSeenHeldSeq });
     return { lines, droppedMessages: drop.size };
   }
 

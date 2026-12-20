@@ -209,6 +209,7 @@ export function wakeClassOf(e: ReceiveEvent): WakeEventClass | null {
       return "message";
     case "held":
     case "held_overflow":
+    case "held_reconcile":
       return "held";
     case "table":
     case "table_join_requested":
@@ -417,8 +418,10 @@ function extraKey(e: ReceiveEvent): string {
   switch (e.kind) {
     case "held":
       return `held:${e.sender.toLowerCase()}`;
+    case "held_reconcile":
+      return "held_reconcile";
     case "table":
-      return `table:${e.table_id}:${e.from.toLowerCase()}`;
+      return `table:${e.table_id}:${(e.from ?? e.trigger ?? "activity").toLowerCase()}`;
     case "table_join_requested":
     case "table_join_decided":
       return `${e.kind}:${e.request_id}`;

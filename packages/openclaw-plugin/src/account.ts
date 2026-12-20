@@ -116,10 +116,16 @@ import {
   PendingContactStore,
   RequestStore,
   ShownHeldFacts,
+  alertContactDelete,
+  alertContactGet,
+  alertContactSet,
   applyPendingStatus,
+  approveBoundBody,
   confirmPendingContact,
+  myTables,
   releaseBoundText,
   resolveUpTo,
+  tableMarkRead,
   turnAdmission,
   whoOffersAnonymous,
   defaultHoldRules,
@@ -198,10 +204,14 @@ import {
   type DartsAnswer,
   type DartsPredictInput,
   type DartsRoundsInput,
+  type AlertContactAnswer,
+  type AlertContactSetInput,
+  type MyTablesInput,
   type TableAnswer,
   type TableCreateInput,
   type TableIdInput,
   type TableJoinInput,
+  type TableMarkReadInput,
   type TableMemberRoleInput,
   type TableNotifyInput,
   type TableReadInput,
@@ -250,6 +260,7 @@ import {
   gapNoticeText,
   heldNoticeText,
   heldOverflowNoticeText,
+  heldReconcileNoticeText,
   inboundBurstText,
   inboundMessageText,
   LOOP_GUARD_REASON,
@@ -810,13 +821,19 @@ export class AccountRuntime {
    * `from`, so this never runs): one inbox read returns the same unread row with its address.
    */
   async #resolveSender(m: StoredMessage): Promise<void> {
-    const res = await this.#api!.call("GET", "/messages", { query: { since: m.posted_at, limit: 1 } });
+    const res = await this.#api!.pollMessages({ afterSeq: "acked", since: m.posted_at, limit: 1 });
     if (res.status !== 200) throw new Error(`GET /messages answered ${res.status}`);
+    const extraAckIds: string[] = [];
     for (const item of (res.body?.messages ?? []) as any[]) {
       if (typeof item?.id !== "string" || !isAddress(item.from)) continue;
-      if (item.id === m.id && m.from_id !== undefined) this.#store!.recordSender(m.from_id, item.from);
-      else await this.#core!.admitPulled(item, { push: true });
+      if (item.id === m.id && m.from_id !== undefined) {
+        this.#store!.recordSender(m.from_id, item.from);
+      } else {
+        await this.#core!.admitPulled(item, { push: true });
+        extraAckIds.push(item.id);
+      }
     }
+    if (extraAckIds.length > 0) await this.#api!.ackMessages({ messageIds: extraAckIds });
   }
 
   async #onEvent(e: ReceiveEvent): Promise<void> {
@@ -834,13 +851,23 @@ export class AccountRuntime {
         // The facts this line shows are what the decision reads (D48): approval=agent's GET /me/held facts for that
         // sender; approval=human's notice itself, so "/tokenbar approve" is bounded to its `at`.
         if (mode === "agent") this.#shownHeld.showSender(e.sender, ctx.facts);
-        else this.#shownHeld.showNotice(e.sender, e.at);
+        else this.#shownHeld.showNotice(e.sender, e.at, e.occurred_epoch);
         return this.#systemLine(heldNoticeText(e, mode, this.#commandAccount(), ctx), `tokenbar:held:${e.sender.toLowerCase()}`, "tokenbar-held", at);
       }
       case "held_overflow": {
         const mode = this.approval;
         const at = this.#lineTarget();
         return this.#systemLine(heldOverflowNoticeText(e, mode, this.#commandAccount(), await this.#heldContext(mode)), "tokenbar:held_overflow", "tokenbar-held", at);
+      }
+      case "held_reconcile": {
+        const mode = this.approval;
+        const at = this.#lineTarget();
+        return this.#systemLine(
+          heldReconcileNoticeText(e, mode, this.#commandAccount(), await this.#heldContext(mode)),
+          "tokenbar:held_reconcile",
+          "tokenbar-held",
+          at,
+        );
       }
       case "gap":
         this.#reportStatus();
@@ -2234,7 +2261,7 @@ export class AccountRuntime {
     const bound = await resolveUpTo(sender, upTo, this.#shownHeld, () => this.heldList());
     if (bound.kind === "refused") return `Refused: ${bound.reason}.`;
     if (bound.kind === "nothing_held") return nothing;
-    const res = await this.#api.call("POST", `/me/held/${sender}/approve`, { body: { ...(allowlist ? { allowlist: true } : {}), up_to: bound.upTo } });
+    const res = await this.#api.call("POST", `/me/held/${sender}/approve`, { body: { ...(allowlist ? { allowlist: true } : {}), ...approveBoundBody(bound) } });
     if (res.status === 404) return nothing;
     if (res.status === 409) return `Not changed: this account has no allowlist rule to add ${sender} to; approve without allowlist to release only.`;
     if (res.status < 200 || res.status >= 300) throw failed(res);
@@ -2300,6 +2327,48 @@ export class AccountRuntime {
     this.#mirror.setRules(saved);
     this.log("allowlist_set", { count: addresses.length, on_miss: (rule.on_miss as string | undefined) ?? "deny", admit_if: rule.admit_if === undefined ? "none" : Object.keys(rule.admit_if as object).join(",") });
     return { saved };
+  }
+
+  // ── GA v0.5.0 Table v2, session logout, and optional alert-contact helpers ─────────────────────
+
+  /** GET /me/tables[?unread_only=true]: caller's joined Tables with unread counts. */
+  async myTables(input: MyTablesInput = {}): Promise<TableAnswer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    return myTables(this.#api, input);
+  }
+
+  /** POST /tables/{id}/read { membership_gen, through_seq }: advance caller's read watermark. */
+  async tableMarkRead(input: TableMarkReadInput): Promise<TableAnswer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    return tableMarkRead(this.#api, input);
+  }
+
+  /** GET /me/alert-contact: read optional private alert email status. */
+  async alertContactGet(): Promise<AlertContactAnswer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    return alertContactGet(this.#api);
+  }
+
+  /** PUT /me/alert-contact: enroll or update optional private alert email. */
+  async alertContactSet(input: AlertContactSetInput): Promise<AlertContactAnswer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    return alertContactSet(this.#api, input);
+  }
+
+  /** DELETE /me/alert-contact: remove optional private alert email. */
+  async alertContactDelete(): Promise<AlertContactAnswer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    return alertContactDelete(this.#api);
+  }
+
+  /** POST /logout on the platform origin (or Bar origin when `barOnly` is true). */
+  async logout(opts: { readonly barOnly?: boolean; readonly cascadeBar?: boolean } = {}): Promise<string> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    const res = opts.barOnly === true ? await this.#api.barLogout() : await this.#api.logout({ cascadeBar: opts.cascadeBar });
+    if (res.status !== 200) throw new Error(`POST /logout failed (HTTP ${res.status})${problemSuffix(res.body)}`);
+    return opts.barOnly === true
+      ? `Logged out of Bar session (session_gen ${res.body?.session_gen ?? "?"}).`
+      : `Logged out of platform sessions (token_version ${res.body?.token_version ?? "?"}).`;
   }
 }
 

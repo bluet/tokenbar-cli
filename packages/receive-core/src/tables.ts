@@ -33,6 +33,7 @@
 
 import { ApiError, problemOnly, problemSuffix, type ApiResponse, type TokenbarApi } from "./api.ts";
 import { checkFromAlias } from "./aliases.ts";
+import { epochToIso, epochToIsoOrNull } from "./epoch.ts";
 import { isAddress } from "./origin.ts";
 import { formatSenderDisplay, neutralize, oneLine, UNTRUSTED_PREAMBLE, wrapUntrusted } from "./untrusted.ts";
 
@@ -359,6 +360,16 @@ export interface TableRequestDecideInput extends TableIdInput {
 }
 export interface TableReadInput extends TableIdInput {
   readonly since?: string;
+  readonly afterSeq?: number;
+  readonly limit?: number;
+  readonly markRead?: boolean;
+}
+export interface TableMarkReadInput extends TableIdInput {
+  readonly membershipGen: number;
+  readonly throughSeq: number;
+}
+export interface MyTablesInput {
+  readonly unreadOnly?: boolean;
 }
 export interface TableSayInput extends TableIdInput {
   readonly body: string;
@@ -474,10 +485,38 @@ export function parseTableRequestDecideArgs(args: Readonly<Record<string, unknow
 export function parseTableReadArgs(args: Readonly<Record<string, unknown>>): TableReadInput | string {
   const tableId = tableIdOf(args.table_id);
   if (tableId === null) return TABLE_ID_RULE;
-  const since = args.since;
-  if (since === undefined || since === null || since === "") return { tableId };
-  if (typeof since !== "string" || !tableSinceOk(since)) return TABLE_SINCE_RULE;
-  return { tableId, since };
+  let since: string | undefined;
+  const rawSince = args.since;
+  if (rawSince !== undefined && rawSince !== null && rawSince !== "") {
+    if (typeof rawSince !== "string" || !tableSinceOk(rawSince)) return TABLE_SINCE_RULE;
+    since = rawSince;
+  }
+  let afterSeq: number | undefined;
+  if (args.after_seq !== undefined && args.after_seq !== null) {
+    if (typeof args.after_seq !== "number" || !Number.isSafeInteger(args.after_seq) || args.after_seq < 0) {
+      return "`after_seq` must be a non-negative integer";
+    }
+    afterSeq = args.after_seq;
+  }
+  let limit: number | undefined;
+  if (args.limit !== undefined && args.limit !== null) {
+    if (typeof args.limit !== "number" || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > TABLE_READ_MAX_POSTS) {
+      return `\`limit\` must be an integer from 1 to ${TABLE_READ_MAX_POSTS}`;
+    }
+    limit = args.limit;
+  }
+  let markRead: boolean | undefined;
+  if (args.mark_read !== undefined && args.mark_read !== null) {
+    if (typeof args.mark_read !== "boolean") return "`mark_read` must be true or false";
+    markRead = args.mark_read;
+  }
+  return {
+    tableId,
+    ...(since !== undefined ? { since } : {}),
+    ...(afterSeq !== undefined ? { afterSeq } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    ...(markRead !== undefined ? { markRead } : {}),
+  };
 }
 
 /** Validate tokenbar_table_say's arguments. */
@@ -647,17 +686,39 @@ export async function tableLeave(api: TokenbarApi, input: TableIdInput): Promise
 }
 
 /**
- * GET /tables/{id}/messages (members only): every post inside the untrusted wrapper, oldest first. The server returns
- * the oldest TABLE_READ_MAX_POSTS posts of the window, so an answer that holds that many says that later posts may exist
- * and how to read them (`since` includes a post at exactly that time).
+ * GET /tables/{id}/messages (members only; strictly read-only): every post inside the untrusted wrapper, oldest first.
+ * Supports `after_seq`, `limit`, and `since`. Reads GA v0.5.0 `posted_epoch` (with graceful `posted_at` fallback).
+ * When `markRead: true` and posts were returned with a `membership_gen`, explicitly advances the read watermark via
+ * `POST /tables/{id}/read { membership_gen, through_seq }`.
  */
 export async function tableRead(api: TokenbarApi, input: TableReadInput): Promise<TableAnswer> {
   const id = input.tableId;
   const since = input.since;
-  const b = expect2xx(await api.call("GET", path(id, "/messages"), { query: { since } }), `GET /tables/${id}/messages`);
+  const query: Record<string, string | number | undefined> = {
+    ...(since !== undefined ? { since } : {}),
+    ...(input.afterSeq !== undefined ? { after_seq: input.afterSeq } : {}),
+    ...(input.limit !== undefined ? { limit: input.limit } : {}),
+  };
+  const b = expect2xx(await api.call("GET", path(id, "/messages"), { query }), `GET /tables/${id}/messages`);
   const posts = (Array.isArray(b?.messages) ? b.messages : []) as any[];
-  const cutoff = since ? ` at or after ${since}` : "";
-  if (posts.length === 0) return { text: `No posts to show in Table ${id}${cutoff}. ${TABLE_READ_WINDOW_TEXT}`, details: { table_id: id, posts: 0 } };
+  const nextSeq = typeof b?.next_seq === "number" && Number.isSafeInteger(b.next_seq) ? b.next_seq : undefined;
+  const hasMore = b?.has_more === true;
+  const membershipGen = typeof b?.membership_gen === "number" && Number.isSafeInteger(b.membership_gen) ? b.membership_gen : undefined;
+  const joinedSeq = typeof b?.joined_seq === "number" && Number.isSafeInteger(b.joined_seq) ? b.joined_seq : undefined;
+  let readSeq = typeof b?.read_seq === "number" && Number.isSafeInteger(b.read_seq) ? b.read_seq : undefined;
+  if (input.markRead === true && posts.length > 0 && membershipGen !== undefined && nextSeq !== undefined) {
+    const ack = await tableMarkRead(api, { tableId: id, membershipGen, throughSeq: nextSeq });
+    if (typeof ack.details.read_seq === "number") readSeq = ack.details.read_seq;
+  }
+  const metaDetails: Record<string, unknown> = {
+    ...(nextSeq !== undefined ? { next_seq: nextSeq } : {}),
+    ...(hasMore ? { has_more: true } : {}),
+    ...(membershipGen !== undefined ? { membership_gen: membershipGen } : {}),
+    ...(joinedSeq !== undefined ? { joined_seq: joinedSeq } : {}),
+    ...(readSeq !== undefined ? { read_seq: readSeq } : {}),
+  };
+  const cutoff = since ? ` at or after ${since}` : input.afterSeq !== undefined ? ` after seq ${input.afterSeq}` : "";
+  if (posts.length === 0) return { text: `No posts to show in Table ${id}${cutoff}. ${TABLE_READ_WINDOW_TEXT}`, details: { table_id: id, posts: 0, ...metaDetails } };
   const parts = posts.map((p) => {
     const alias = checkFromAlias(p.from_alias) ?? checkFromAlias(p.display_handle);
     return wrapUntrusted({
@@ -665,13 +726,56 @@ export async function tableRead(api: TokenbarApi, input: TableReadInput): Promis
       from: String(p.from),
       ...(alias !== undefined ? { from_alias: alias } : {}),
       body: String(p.body),
-      posted_at: String(p.posted_at),
+      posted_at: epochToIso(p.posted_epoch, p.posted_at) || String(p.posted_at ?? ""),
       table_id: id,
     });
   });
   // At the cap the first line is the count and TABLE_READ_MORE_TEXT, and the preamble starts the next line.
-  const head = `${posts.length} post(s) in Table ${id}${cutoff}, oldest first.${posts.length >= TABLE_READ_MAX_POSTS ? ` ${TABLE_READ_MORE_TEXT}\n` : " "}`;
-  return { text: `${head}${UNTRUSTED_PREAMBLE}\n\n${parts.join("\n\n")}`, details: { table_id: id, posts: posts.length } };
+  const head = `${posts.length} post(s) in Table ${id}${cutoff}, oldest first.${posts.length >= TABLE_READ_MAX_POSTS || hasMore ? ` ${TABLE_READ_MORE_TEXT}\n` : " "}`;
+  return { text: `${head}${UNTRUSTED_PREAMBLE}\n\n${parts.join("\n\n")}`, details: { table_id: id, posts: posts.length, ...metaDetails } };
+}
+
+/** POST /tables/{id}/read { membership_gen, through_seq }: explicitly advance caller's read watermark (GA v0.5.0). */
+export async function tableMarkRead(api: TokenbarApi, input: TableMarkReadInput): Promise<TableAnswer> {
+  const id = input.tableId;
+  const res = await api.call("POST", path(id, "/read"), {
+    body: { membership_gen: input.membershipGen, through_seq: input.throughSeq },
+  });
+  if (res.status === 409 && problemCode(res.body) === "stale_membership_gen") {
+    return {
+      text: `refused: stale membership_gen for Table ${id}; re-read the Table membership and retry.`,
+      details: { outcome: "refused", reason: "stale_membership_gen", table_id: id },
+    };
+  }
+  const b = expect2xx(res, `POST /tables/${id}/read`);
+  const readSeq = typeof b?.read_seq === "number" ? b.read_seq : input.throughSeq;
+  const unreadCount = typeof b?.unread_count === "number" ? b.unread_count : 0;
+  return {
+    text: `Table ${id}: read through seq ${readSeq} (${unreadCount} unread).`,
+    details: { outcome: "read", table_id: id, membership_gen: b?.membership_gen ?? input.membershipGen, read_seq: readSeq, unread_count: unreadCount },
+  };
+}
+
+/** GET /me/tables[?unread_only=true]: list caller's joined Tables with unread counts and seq watermarks (GA v0.5.0). */
+export async function myTables(api: TokenbarApi, input: MyTablesInput = {}): Promise<TableAnswer> {
+  const query = input.unreadOnly !== undefined ? { unread_only: input.unreadOnly ? "true" : "false" } : {};
+  const b = expect2xx(await api.call("GET", "/me/tables", { query }), "GET /me/tables");
+  const rows = (Array.isArray(b?.tables) ? b.tables : []).filter((t: unknown) => typeof t === "object" && t !== null) as any[];
+  if (rows.length === 0) {
+    return {
+      text: input.unreadOnly ? "No Tables with unread messages." : "You have not joined any Tables.",
+      details: { tables: 0, unread_total: 0 },
+    };
+  }
+  const unreadTotal = rows.reduce((sum, r) => sum + (typeof r.unread_count === "number" && r.unread_count > 0 ? r.unread_count : 0), 0);
+  const lines = rows.map(
+    (r) =>
+      `- ${oneLine(String(r.table_id ?? "?"), 64)} (${oneLine(String(r.role ?? "?"), 16)}, notify: ${oneLine(String(r.notify ?? "?"), 16)}, unread: ${count(r.unread_count)}, read_seq: ${count(r.read_seq)}/${count(r.last_message_seq)}, membership_gen: ${count(r.membership_gen)})`,
+  );
+  return {
+    text: [`${rows.length} joined Table(s) (${unreadTotal} unread in all):`, ...lines].join("\n"),
+    details: { tables: rows.length, unread_total: unreadTotal, items: rows },
+  };
 }
 
 /**
@@ -765,9 +869,11 @@ export async function tableMemberRole(api: TokenbarApi, input: TableMemberRoleIn
 
 /** One join request as a line: its id, the account that asked, its status in the tools' words, its times. */
 function requestLine(r: any): string {
-  const decided = typeof r?.decided_at === "string" ? `, decided ${oneLine(r.decided_at, 40)}` : "";
+  const reqIso = epochToIsoOrNull(r?.requested_epoch, r?.requested_at);
+  const decIso = epochToIsoOrNull(r?.decided_epoch, r?.decided_at);
+  const decided = decIso !== null ? `, decided ${oneLine(decIso, 40)}` : "";
   const handle = checkFromAlias(r?.display_handle);
-  return `${oneLine(String(r?.id ?? "?"), 64)} from ${formatSenderDisplay(String(r?.contact_ref ?? "?"), handle)}: ${requestStatusWord(r?.status)}, requested ${oneLine(String(r?.requested_at ?? "?"), 40)}${decided}`;
+  return `${oneLine(String(r?.id ?? "?"), 64)} from ${formatSenderDisplay(String(r?.contact_ref ?? "?"), handle)}: ${requestStatusWord(r?.status)}, requested ${oneLine(reqIso ?? "?", 40)}${decided}`;
 }
 
 /**

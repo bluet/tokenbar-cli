@@ -37,10 +37,10 @@ function fakeApi(routes: Record<string, (body: any) => Reply>) {
     const url = new URL(String(input));
     const method = (init?.method ?? "GET").toUpperCase();
     const key = `${method} ${url.pathname}`;
-    if (key === "POST /login") return Response.json({ jwt: JWT, jwt_expires_at: "2100-01-01T00:00:00Z" });
-    if (key === "GET /me/communication-preferences") return Response.json({ inbound_rules: [] });
     const signIn = bar.answerFetch(input, init);
     if (signIn !== null) return signIn;
+    if (key === "POST /login") return Response.json({ jwt: JWT, jwt_expires_at: "2100-01-01T00:00:00Z" });
+    if (key === "GET /me/communication-preferences") return Response.json({ inbound_rules: [] });
     calls.push({ method, path: url.pathname });
     const r = routes[key]?.(init?.body ? JSON.parse(String(init.body)) : undefined) ?? { status: 404, json: { type: "not_found", status: 404 } };
     return new Response(r.json === undefined ? null : JSON.stringify(r.json), { status: r.status, headers: { "Content-Type": "application/json" } });

@@ -8,7 +8,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startFakeTokenbar } from "@tokenbar/receive-core/testing/fake-tokenbar.ts";
-import { OPENBOT_REPLY_LINE, WAKE_USAGE, backlogWakeText, contentFreeMessageText, heldOverflowWakeText, heldWakeText, tableJoinDecidedWakeText, tableJoinRequestedWakeText, tableWakeText } from "../wake.ts";
+import { OPENBOT_REPLY_LINE, WAKE_USAGE, backlogWakeText, contentFreeMessageText, heldOverflowWakeText, heldReconcileWakeText, heldWakeText, tableJoinDecidedWakeText, tableJoinRequestedWakeText, tableWakeText } from "../wake.ts";
 
 const ROOT = join(import.meta.dir, "..", "..");
 const SCRATCH = join(ROOT, ".test-tmp", `bundle-${process.pid}`);
@@ -37,7 +37,9 @@ describe("wording", () => {
       OPENBOT_REPLY_LINE,
       heldWakeText("a@id.tokenbar.me", 2),
       heldOverflowWakeText(3),
+      heldReconcileWakeText(3, "disabled"),
       tableWakeText("tbl_x", "a@id.tokenbar.me"),
+      tableWakeText("tbl_x", undefined, { trigger: "mention", seq: 14 }),
       tableJoinRequestedWakeText("tbl_x", "jr_000000000000000000000000"),
       tableJoinDecidedWakeText("tbl_x", "jr_000000000000000000000000", "accepted"),
       tableJoinDecidedWakeText("tbl_x", "jr_000000000000000000000000", "declined"),

@@ -551,21 +551,24 @@ describe("Bar session alias & Bar roster display_handle formatting", () => {
     expect(reqs.text).not.toContain("evil@id.tokenbar.me");
   });
 
-  it("TokenbarApi validates barAlias from Bar POST /session via checkFromAlias and drops malformed values", async () => {
+  it("TokenbarApi validates barAlias from Bar POST /login via checkFromAlias and drops malformed values", async () => {
     let sessionAlias: unknown = "owl@id.tokenbar.me";
-    const fetchFn: typeof fetch = (async (input: string | URL | Request) => {
+    const fetchFn: typeof fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(String(input));
       if (url.pathname === "/login") {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        if (typeof body.otk === "string") {
+          return Response.json({
+            bar_jwt: `hdr.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, token_use: "bar" })).toString("base64url")}.sig`,
+            expires_epoch: Math.floor(Date.now() / 1000) + 3600,
+            address: ME,
+            alias: sessionAlias,
+            lobby_joined: false,
+          });
+        }
         return Response.json({ jwt: `hdr.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url")}.sig` });
       }
       if (url.pathname === "/tokens") return Response.json({ otk: "tbo_12345678901234567890123456789012" }, { status: 201 });
-      if (url.pathname === "/session") {
-        return Response.json({
-          bar_jwt: `hdr.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, token_use: "bar" })).toString("base64url")}.sig`,
-          address: ME,
-          alias: sessionAlias,
-        });
-      }
       return Response.json({ tables: [] });
     }) as typeof fetch;
     const api = new TokenbarApi({
@@ -580,7 +583,7 @@ describe("Bar session alias & Bar roster display_handle formatting", () => {
     api.invalidateBarJwt();
     expect(api.barAlias).toBeNull();
 
-    // Malformed barAlias from POST /session is dropped
+    // Malformed barAlias from Bar POST /login is dropped
     sessionAlias = "bad <inject>";
     await api.call("GET", "/tables");
     expect(api.barAlias).toBeNull();

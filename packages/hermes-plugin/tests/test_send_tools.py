@@ -340,7 +340,7 @@ def test_credentials_are_written_0600_and_origin_policy(tmp_path):
             raise AssertionError(bad)
         except receive_mod.OriginError:
             pass
-    assert receive_mod.stream_url_for("https://test.tokenbar.me") == "wss://test.tokenbar.me/messages/stream?version=1"
+    assert receive_mod.stream_url_for("https://test.tokenbar.me") == "wss://test.tokenbar.me/messages/stream?version=2"
 
 
 async def test_auto_register_writes_credentials_and_holds_strangers(fake, tmp_path):

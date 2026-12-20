@@ -40,9 +40,9 @@ async function setup(env: Record<string, string>, routes: Record<string, (body: 
     const url = new URL(String(input));
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    if (`${method} ${url.pathname}` === "POST /login") return Response.json({ jwt: JWT, jwt_expires_at: "2100-01-01T00:00:00Z" });
     const signIn = bar.answerFetch(input, init);
     if (signIn !== null) return signIn;
+    if (`${method} ${url.pathname}` === "POST /login") return Response.json({ jwt: JWT, jwt_expires_at: "2100-01-01T00:00:00Z" });
     // The account's own read of its rules (the allowlist mirror) is not what these tests pin, unless a test routes it.
     if (`${method} ${url.pathname}` === "GET /me/communication-preferences" && routes["GET /me/communication-preferences"] === undefined) return Response.json({ inbound_rules: [] });
     calls.push({ method, path: url.pathname, query: url.search, body });

@@ -52,9 +52,9 @@ function payHarness(store: RequestStore, posts: Reply[], gets: Reply[] = []) {
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
     const method = (init?.method ?? "GET").toUpperCase();
-    if (url.pathname === "/login") return new Response(JSON.stringify({ jwt: JWT }), { status: 200 });
     const signIn = bar.answerFetch(input, init);
     if (signIn !== null) return signIn;
+    if (url.pathname === "/login") return new Response(JSON.stringify({ jwt: JWT }), { status: 200 });
     sent.push({ method, path: url.pathname, key: new Headers(init?.headers).get("Idempotency-Key") ?? undefined });
     const r = (method === "POST" ? posts : gets).shift();
     if (r === undefined) throw new Error(`unexpected ${method} ${url.pathname}`);

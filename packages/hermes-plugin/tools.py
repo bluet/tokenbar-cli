@@ -1220,7 +1220,7 @@ async def _held_decision(action: str, args: dict, *, by_model: bool = True) -> s
                 return f"Refused: {bound['reason']}."
             if bound["kind"] == "nothing_held":
                 return f"Nothing is held from {sender}; nothing changed."
-        body = {**({"allowlist": True} if with_list else {}), "up_to": bound["up_to"]} if bound else {}
+        body = {**({"allowlist": True} if with_list else {}), **rc.approve_bound_body(bound)} if bound else {}
         res = await sess.api.call("POST", f"{rc.held_path(sender)}/{action}", body=body)
         if res.status == 404:
             return f"Nothing is held from {sender}; nothing changed."
@@ -1303,7 +1303,8 @@ async def _invite_create(args: dict) -> str:
         hint = f"{token[:8]}...{token[-4:]}"
         created = {"id": b["id"], "token": token, "label": b.get("label"),
                    "token_hint": hint if b.get("token_hint") == hint else None,
-                   "max_senders": b.get("max_senders", b.get("max_uses")), "expires_at": b.get("expires_at"),
+                   "max_senders": b.get("max_senders", b.get("max_uses")),
+                   "expires_at": rc.epoch_to_iso_or_none(b.get("expires_epoch"), b.get("expires_at")),
                    "add_to_allowlist": b.get("add_to_allowlist", b.get("approve_sender"))}
         text = rc.invite_created_prompt(created, sess.api.origin, sess.creds.address)
         settings = sess.settings
@@ -1359,11 +1360,12 @@ async def _invite_manage(method: str, args: dict, redemptions: bool = False) -> 
         if res.status != 200:
             return f"Invite request failed (HTTP {res.status}){rc.problem_suffix(res.body)}"
         summary_keys = ("id", "label", "token_hint", "max_senders", "redeemed_sender_count", "add_to_allowlist",
-                        "created_at", "expires_at", "revoked_at")
+                        "created_epoch", "expires_epoch", "revoked_epoch", "created_at", "expires_at", "revoked_at")
         def project(item: dict, keys: tuple) -> dict:
             return {k: item[k] for k in keys if k in item}
         if redemptions:
-            keys = ("sender", "first_redeemed_at", "last_redeemed_at", "message_count", "first_message_id")
+            keys = ("sender", "first_redeemed_epoch", "last_redeemed_epoch",
+                    "first_redeemed_at", "last_redeemed_at", "message_count", "first_message_id")
             data = {**project(res.body, ("invite_id", "next_cursor")),
                     "redemptions": [project(row, keys) for row in res.body["redemptions"]]}
         elif method == "GET":
@@ -2165,7 +2167,12 @@ def _object_command(fn):
 
 ACCOUNT_USAGE = ('Usage: "/tokenbar_account" shows the account this session acts as; "/tokenbar_account register '
                  '[name]" gives this session an account of its own, "/tokenbar_account rotate" replaces its master token, '
+                 '"/tokenbar_account logout [bar]" revokes active sessions, '
+                 '"/tokenbar_account alert-contact [set <email> [categories...]|clear]" manages the optional alert email, '
                  '"/tokenbar_account delete <its address>" deletes it for good.')
+ALERT_CONTACT_USAGE = ('Usage: "/tokenbar_alert_contact" shows the optional private alert email status; '
+                       '"/tokenbar_alert_contact set <email> [categories...]" enrolls/updates it; '
+                       '"/tokenbar_alert_contact clear" removes it.')
 REQUESTS_USAGE = ('Usage: "/tokenbar_requests" lists held senders; "/tokenbar_requests once <sender>" releases what is '
                   'held now, "/tokenbar_requests trust <sender>" releases it and allowlists the sender, '
                   '"/tokenbar_requests reject <sender>" deletes what is held.')
@@ -2188,7 +2195,7 @@ _PRESETS = ("open", "standard", "strict")
 
 @_object_command
 async def tokenbar_account_command(raw: str) -> str:
-    """``/tokenbar_account [register [name] | rotate | delete <address>]``."""
+    """``/tokenbar_account [register [name] | rotate | logout [bar] | alert-contact [set <email>|clear] | delete <address>]``."""
     sub, rest, words = _split_command(raw)
     if not sub:
         return await _account_status()
@@ -2196,9 +2203,54 @@ async def tokenbar_account_command(raw: str) -> str:
         return await _account_register(rest or None)
     if sub == "rotate" and not words:
         return await _account_rotate()
+    if sub == "logout" and (not words or (len(words) == 1 and words[0].lower() == "bar")):
+        return await _account_logout(bar_only=bool(words and words[0].lower() == "bar"))
+    if sub == "alert-contact":
+        return await _alert_contact_subcommand(words)
     if sub == "delete" and len(words) == 1:
         return await _account_delete({"confirm_address": words[0]})
     return ACCOUNT_USAGE
+
+
+@_object_command
+async def tokenbar_alert_contact_command(raw: str) -> str:
+    """``/tokenbar_alert_contact [set <email> [categories...] | clear]``: manage optional private alert email."""
+    sub, _rest, words = _split_command(raw)
+    if not sub:
+        return await _alert_contact_subcommand([])
+    return await _alert_contact_subcommand([sub, *words])
+
+
+async def _alert_contact_subcommand(words: list[str]) -> str:
+    async with _Session() as sess:
+        if not words:
+            text, _ = await rc.alert_contact_get(sess.api)
+            return text
+        verb = words[0].lower()
+        if verb == "clear" and len(words) == 1:
+            text, _ = await rc.alert_contact_delete(sess.api)
+            return text
+        if verb == "set" and len(words) >= 2:
+            raw_args: dict[str, Any] = {"email": words[1]}
+            if len(words) > 2:
+                raw_args["categories"] = words[2:]
+            inp, err = rc.parse_alert_contact_set_args(raw_args)
+            if err is not None:
+                return f"Refused: {err}. Allowed categories: {', '.join(rc.ALERT_CONTACT_CATEGORIES)}."
+            text, _ = await rc.alert_contact_set(sess.api, inp)
+            return text
+    return ALERT_CONTACT_USAGE
+
+
+async def _account_logout(*, bar_only: bool = False) -> str:
+    async with _Session() as sess:
+        res = await (sess.api.bar_logout() if bar_only else sess.api.logout(cascade_bar=True))
+        if res.status != 200:
+            raise rc.ApiError(res.status, f"POST /logout failed (HTTP {res.status}){rc.problem_suffix(res.body)}")
+        b = res.body if isinstance(res.body, dict) else {}
+        if bar_only:
+            return f"Logged out of Bar session (session_gen {b.get('session_gen', '?')})."
+        return f"Logged out of platform sessions (token_version {b.get('token_version', '?')})."
 
 
 async def _account_status() -> str:
@@ -2472,6 +2524,9 @@ OBJECT_COMMANDS: tuple[tuple[str, Any, str, str], ...] = (
     ("tokenbar_approval", tokenbar_approval_command,
      "Tokenbar approval: show who decides held senders, make it you (human), or hand it back (agent, unlock)",
      "[human | agent | unlock]"),
+    ("tokenbar_alert_contact", tokenbar_alert_contact_command,
+     "Tokenbar alert contact: show, set or clear the optional private alert email (/me/alert-contact)",
+     "[set <email> [categories...] | clear]"),
     (up.UPDATE_COMMAND_NAME, tokenbar_update_command, up.UPDATE_DESCRIPTION, up.UPDATE_ARGS_HINT),
 )
 OBJECT_COMMAND_NAMES = tuple(c[0] for c in OBJECT_COMMANDS)

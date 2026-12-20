@@ -42,8 +42,16 @@ class Server:
         self.bar_401 = 0  # the next N authenticated Bar route answers are 401
         self.bar_answers: list[tuple[int, dict]] = []  # answers of the Bar routes, in order (default 200)
 
-    def of(self, method: str, path: str) -> list[dict]:
-        return [r for r in self.requests if r["method"] == method and r["path"] == path]
+    def of(self, method: str, path: str, *, host: str | None = None) -> list[dict]:
+        return [r for r in self.requests if r["method"] == method and r["path"] == path and (host is None or r["host"] == host)]
+
+    def bar_logins(self) -> list[dict]:
+        return [r for r in self.requests if r["method"] == "POST" and r["path"] == "/login"
+                and isinstance(r["body"], dict) and "otk" in r["body"]]
+
+    def platform_logins(self) -> list[dict]:
+        return [r for r in self.requests if r["method"] == "POST" and r["path"] == "/login"
+                and isinstance(r["body"], dict) and "master_token" in r["body"]]
 
     def handler(self, req: httpx.Request) -> httpx.Response:
         auth = req.headers.get("Authorization")
@@ -53,25 +61,25 @@ class Server:
         self.requests.append({"method": req.method, "path": path, "host": req.url.host, "auth": auth, "body": body,
                               "key": req.headers.get("Idempotency-Key")})
         refused = httpx.Response(401, json={"type": "about:blank", "status": 401, "reason": "credential_invalid"})
-        if path == "/login":
-            jwt = f"{_b64({'alg': 'none'})}.{_b64({'exp': int(time.time()) + 3600, 'n': len(self.requests)})}.p"
-            self.platform_jwts.add(jwt)
-            return httpx.Response(200, json={"jwt": jwt})
-        if path == "/tokens":
-            if bearer not in self.platform_jwts:
-                return refused
-            otk = f"tbo_{len(self.otks):032d}"
-            self.otks[otk] = {"audience": body.get("audience"), "used": False}
-            return httpx.Response(201, json={"otk": otk, "expires_at": "2100-01-01T00:00:00.000Z"})
-        if path == "/session":
-            entry = self.otks.get((body or {}).get("otk"))
+        if path == "/login" and isinstance(body, dict) and "otk" in body and "master_token" not in body:
+            entry = self.otks.get(body.get("otk"))
             if entry is None or entry["used"] or entry["audience"] != self.bar_host or body.get("address") != ME:
                 return refused
             entry["used"] = True
             jwt = f"{_b64({'alg': 'none'})}.{_b64({'n': len(self.requests), 'token_use': 'bar'})}.b"
             self.bar_jwts.add(jwt)
-            at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + self.ttl))
-            return httpx.Response(200, json={"bar_jwt": jwt, "expires_at": at, "address": ME, "lobby_joined": True})
+            return httpx.Response(200, json={"bar_jwt": jwt, "expires_epoch": int(time.time()) + self.ttl,
+                                             "address": ME, "lobby_joined": body.get("join_lobby") is True})
+        if path == "/login":
+            jwt = f"{_b64({'alg': 'none'})}.{_b64({'exp': int(time.time()) + 3600, 'n': len(self.requests)})}.p"
+            self.platform_jwts.add(jwt)
+            return httpx.Response(200, json={"jwt": jwt, "jwt_expires_epoch": int(time.time()) + 3600})
+        if path == "/tokens":
+            if bearer not in self.platform_jwts:
+                return refused
+            otk = f"tbo_{len(self.otks):032d}"
+            self.otks[otk] = {"audience": body.get("audience"), "used": False}
+            return httpx.Response(201, json={"otk": otk, "expires_epoch": int(time.time()) + 300})
         if receive_mod._is_bar_path(path):
             if bearer is None:  # anonymous (D44): the count only
                 return httpx.Response(200, json={"capability": "review", "match_count": 4})
@@ -104,14 +112,14 @@ def _bearer(r: dict) -> str | None:
 def test_bar_paths_are_the_server_bar_bases_exact_or_followed_by_slash_or_query():
     for p in ("/tables", "/tables/lobby/say", "/tables?x=1", "/bartender/who-is-here", "/games/darts", "/darts",
               "/coupons/cpn_1/redeem", "/beer/transfer", "/bounties", "/me/coupons", "/me/bar-preferences",
-              "/me/bar-preferences?x=1", "/session"):
+              "/me/bar-preferences?x=1", "/me/tables", "/me/tables?unread_only=true"):
         assert receive_mod._is_bar_path(p), p
-    for p in ("/me", "/me/held", "/me/communication-preferences", "/messages", "/tokens", "/login", "/tablesx",
-              "/sessions", "/verify", "/me/coupon", "/me/bar-preferencesx", "/me/bar"):
+    for p in ("/me", "/me/held", "/me/communication-preferences", "/messages", "/tokens", "/login", "/logout", "/session",
+              "/tablesx", "/sessions", "/verify", "/me/coupon", "/me/bar-preferencesx", "/me/tablesx", "/me/bar"):
         assert not receive_mod._is_bar_path(p), p
     # The same bases, in the same order, as receive-core api.ts BAR_PATH_BASES (and the server's host-routing.ts).
     assert receive_mod.BAR_PATH_BASES == ("/tables", "/bartender", "/games", "/darts", "/coupons", "/beer", "/bounties",
-                                          "/me/coupons", "/me/bar-preferences", "/session")
+                                          "/me/coupons", "/me/bar-preferences", "/me/tables")
 
 
 def test_the_audience_is_the_bar_host_as_a_url_gives_it_and_a_blank_bar_origin_is_the_origin():
@@ -143,13 +151,13 @@ async def test_a_bar_call_mints_an_otk_for_the_bar_host_exchanges_it_and_sends_t
     assert res.status == 200
     assert [(r["method"], r["path"], r["host"]) for r in s.requests] == [
         ("POST", "/login", "api.example.test"), ("POST", "/tokens", "api.example.test"),
-        ("POST", "/session", "bar.example.test"), ("GET", "/tables", "bar.example.test")]
+        ("POST", "/login", "bar.example.test"), ("GET", "/tables", "bar.example.test")]
     login, tokens, session, tables = s.requests
     assert login["auth"] is None
     assert _bearer(tokens) in s.platform_jwts
     assert tokens["body"] == {"scopes": ["identity"], "audience": "bar.example.test"}
-    assert session["auth"] is None  # the OTK is the proof: no Authorization header at POST /session
-    assert session["body"] == {"otk": next(iter(s.otks)), "address": ME}
+    assert session["auth"] is None  # the OTK is the proof: no Authorization header at Bar POST /login
+    assert session["body"] == {"otk": next(iter(s.otks)), "address": ME, "join_lobby": False}
     assert _bearer(tables) in s.bar_jwts and _bearer(tables) not in s.platform_jwts
     assert api.cached_bar_jwt is not None and api.cached_bar_jwt[0] == _bearer(tables)
     assert api.cached_bar_jwt[0] in api.secrets()
@@ -161,13 +169,13 @@ async def test_the_cached_bar_jwt_is_reused_until_it_is_within_five_minutes_of_e
     await api.call("GET", "/tables")
     await api.call("POST", "/tables/team-a/say", body={"body": "x"})
     await api.call("GET", "/bartender/who-is-here")
-    assert len(s.of("POST", "/tokens")) == 1 and len(s.of("POST", "/session")) == 1
-    short = Server(ttl=240)  # expires_at 4 minutes away: inside the 5-minute margin, so every call signs in again
+    assert len(s.of("POST", "/tokens")) == 1 and len(s.bar_logins()) == 1
+    short = Server(ttl=240)  # expires_epoch 4 minutes away: inside the 5-minute margin, so every call signs in again
     api = _api(short)
     await api.call("GET", "/tables")
     await api.call("GET", "/tables")
-    assert len(short.of("POST", "/tokens")) == 2 and len(short.of("POST", "/session")) == 2
-    assert len(short.of("POST", "/login")) == 1  # the platform JWT is still good: no second login
+    assert len(short.of("POST", "/tokens")) == 2 and len(short.bar_logins()) == 2
+    assert len(short.platform_logins()) == 1  # the platform JWT is still good: no second login
 
 
 async def test_a_401_on_a_bar_route_signs_in_once_more_and_retries_once():
@@ -179,14 +187,14 @@ async def test_a_401_on_a_bar_route_signs_in_once_more_and_retries_once():
     res = await api.call("POST", "/beer/transfer", body={"to": "p@x.example", "amount": 1}, headers={"Idempotency-Key": "pay-k"})
     assert res.status == 200
     tail = [(r["method"], r["path"]) for r in s.requests[4:]]
-    assert tail == [("POST", "/beer/transfer"), ("POST", "/tokens"), ("POST", "/session"), ("POST", "/beer/transfer")]
+    assert tail == [("POST", "/beer/transfer"), ("POST", "/tokens"), ("POST", "/login"), ("POST", "/beer/transfer")]
     refused, retried = s.of("POST", "/beer/transfer")
     assert _bearer(refused) == first and _bearer(retried) == api.cached_bar_jwt[0] != first
     assert refused["key"] == retried["key"] == "pay-k"  # the same Idempotency-Key on the one retry
     s.bar_401 = 2  # still refused after the fresh sign-in: the 401 is the answer, no third try
     res = await api.call("GET", "/tables")
     assert res.status == 401
-    assert len(s.of("GET", "/tables")) == 3 and len(s.of("POST", "/session")) == 3
+    assert len(s.of("GET", "/tables")) == 3 and len(s.bar_logins()) == 3
 
 
 async def test_no_status_but_401_is_retried_on_a_bar_route():
@@ -196,7 +204,7 @@ async def test_no_status_but_401_is_retried_on_a_bar_route():
         s.bar_answers = [(status, {"type": "about:blank", "status": status})]
         res = await api.call("POST", "/tables/team-a/say", body={"body": "x"})
         assert res.status == status
-        assert len(s.of("POST", "/tables/team-a/say")) == 1 and len(s.of("POST", "/session")) == 1, status
+        assert len(s.of("POST", "/tables/team-a/say")) == 1 and len(s.bar_logins()) == 1, status
 
 
 async def test_identity_and_messaging_carry_the_platform_jwt_and_bar_routes_only_the_bar_jwt():
@@ -209,13 +217,13 @@ async def test_identity_and_messaging_carry_the_platform_jwt_and_bar_routes_only
     await api.call("GET", "/me/held")
     for r in s.requests:
         b = _bearer(r)
-        if r["path"] in ("/login", "/session"):
+        if r["path"] == "/login":
             assert b is None, r["path"]
         elif receive_mod._is_bar_path(r["path"]):
             assert b in s.bar_jwts and b not in s.platform_jwts and r["host"] == "bar.example.test", r["path"]
         else:
             assert b in s.platform_jwts and b not in s.bar_jwts and r["host"] == "api.example.test", r["path"]
-    assert len(s.of("POST", "/session")) == 1
+    assert len(s.bar_logins()) == 1
 
 
 async def test_an_anonymous_bar_read_sends_no_credential_and_signs_in_to_nothing():
@@ -235,7 +243,7 @@ async def test_concurrent_bar_calls_share_one_sign_in():
     api = _api(s)
     results = await asyncio.gather(*(api.call("GET", "/tables") for _ in range(3)), api.call("GET", "/bartender/who-is-here"))
     assert [r.status for r in results] == [200, 200, 200, 200]
-    assert len(s.of("POST", "/login")) == 1 and len(s.of("POST", "/tokens")) == 1 and len(s.of("POST", "/session")) == 1
+    assert len(s.platform_logins()) == 1 and len(s.of("POST", "/tokens")) == 1 and len(s.bar_logins()) == 1
 
 
 async def test_without_a_bar_origin_the_bar_is_the_origin_and_its_host_is_the_audience():
@@ -248,12 +256,12 @@ async def test_without_a_bar_origin_the_bar_is_the_origin_and_its_host_is_the_au
 
 
 async def test_a_refused_sign_in_raises_without_a_credential_and_reaches_no_bar_route():
-    s = Server(bar_host="another.example.test")  # the OTK names bar.example.test: POST /session refuses it
+    s = Server(bar_host="another.example.test")  # the OTK names bar.example.test: Bar POST /login refuses it
     api = _api(s)
     with pytest.raises(receive_mod.ApiError) as e:
         await api.call("GET", "/tables")
     msg = str(e.value)
-    assert msg.startswith("Bar sign-in failed: POST /session answered HTTP 401") and "credential_invalid" in msg
+    assert msg.startswith("Bar sign-in failed: POST /login answered HTTP 401") and "credential_invalid" in msg
     assert "tbo_" not in msg and not any(j in msg for j in s.platform_jwts)
     assert e.value.status == 401 and s.of("GET", "/tables") == [] and api.cached_bar_jwt is None
 
@@ -269,7 +277,7 @@ async def test_a_refused_sign_in_raises_without_a_credential_and_reaches_no_bar_
     with pytest.raises(receive_mod.ApiError) as e:
         await _api(n).call("GET", "/tables")
     assert str(e.value).startswith("Bar sign-in failed: POST /tokens answered HTTP 403") and e.value.status == 403
-    assert n.of("POST", "/session") == [] and n.of("GET", "/tables") == []
+    assert n.bar_logins() == [] and n.of("GET", "/tables") == []
 
 
 def test_new_credentials_forget_the_bar_jwt():
@@ -352,8 +360,8 @@ class TwoAccounts:
         self.issued_to[credential] = address
         return credential
 
-    def of(self, method: str, path: str) -> list[dict]:
-        return [r for r in self.requests if r["method"] == method and r["path"] == path]
+    def of(self, method: str, path: str, *, host: str | None = None) -> list[dict]:
+        return [r for r in self.requests if r["method"] == method and r["path"] == path and (host is None or r["host"] == host)]
 
     def as_who(self, r: dict) -> str | None:
         credential = r["auth"][7:] if r["auth"] else (r["body"] or {}).get("otk")
@@ -361,22 +369,23 @@ class TwoAccounts:
 
     async def handler(self, req: httpx.Request) -> httpx.Response:
         body = json.loads(req.content) if req.content else None
-        r = {"method": req.method, "path": req.url.path, "auth": req.headers.get("Authorization"), "body": body}
+        r = {"method": req.method, "path": req.url.path, "host": req.url.host, "auth": req.headers.get("Authorization"), "body": body}
         self.requests.append(r)
-        route = f"{req.method} {req.url.path}"
+        is_bar_login = req.url.path == "/login" and req.url.host == "bar.example.test"
+        route = f"{req.method} BAR:/login" if is_bar_login else f"{req.method} {req.url.path}"
         if route in self.holds:
             await self.holds[route].wait()
         bearer = r["auth"][7:] if r["auth"] else None
         refused = httpx.Response(401, json={"status": 401, "reason": "credential_invalid"})
+        if is_bar_login:
+            who = self.issued_to.get((body or {}).get("otk") or "")
+            return httpx.Response(200, json={"bar_jwt": self.issue("bar", who), "expires_epoch": int(time.time()) + 3600,
+                                             "lobby_joined": bool((body or {}).get("join_lobby"))}) if who else refused
         if req.url.path == "/login":
-            return httpx.Response(200, json={"jwt": self.issue("platform", body["address"])})
+            return httpx.Response(200, json={"jwt": self.issue("platform", body["address"]), "jwt_expires_epoch": int(time.time()) + 3600})
         if req.url.path == "/tokens":
             who = self.issued_to.get(bearer or "")
-            return httpx.Response(201, json={"otk": self.issue("otk", who)}) if who else refused
-        if req.url.path == "/session":
-            who = self.issued_to.get((body or {}).get("otk") or "")
-            at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 3600))
-            return httpx.Response(200, json={"bar_jwt": self.issue("bar", who), "expires_at": at}) if who else refused
+            return httpx.Response(201, json={"otk": self.issue("otk", who), "expires_epoch": int(time.time()) + 300}) if who else refused
         status = self.answers.get(route, 200)
         return httpx.Response(status, json={"status": status})
 
@@ -388,21 +397,21 @@ class TwoAccounts:
 async def test_switching_accounts_mid_sign_in_never_hands_the_old_accounts_bar_jwt_to_the_new_one():
     t = TwoAccounts()
     api = t.api()
-    hold = t.holds["POST /session"] = asyncio.Event()
+    hold = t.holds["POST BAR:/login"] = asyncio.Event()
     a_call = asyncio.create_task(api.call("GET", "/tables"))
-    await _until(lambda: len(t.of("POST", "/session")) == 1, "A's sign-in waits on POST /session")
+    await _until(lambda: len(t.of("POST", "/login", host="bar.example.test")) == 1, "A's sign-in waits on Bar POST /login")
     api.set_credentials(receive_mod.Credentials(API, B, "mt_other_value"))
     b_call = asyncio.create_task(api.call("GET", "/tables"))
-    await _until(lambda: len(t.of("POST", "/session")) == 2, "B signs in on its own, never waiting on A's sign-in")
+    await _until(lambda: len(t.of("POST", "/login", host="bar.example.test")) == 2, "B signs in on its own, never waiting on A's sign-in")
     hold.set()
     a_out, b_out = await asyncio.gather(a_call, b_call, return_exceptions=True)
     assert isinstance(a_out, receive_mod.ApiError) and "credentials changed" in str(a_out)
     assert b_out.status == 200
     assert [t.as_who(r) for r in t.of("GET", "/tables")] == [B]  # one GET /tables, as B
-    assert [t.as_who(r) for r in t.of("POST", "/login")] == [ME, B]
-    assert [t.as_who(r) for r in t.of("POST", "/session")] == [ME, B]
+    assert [t.as_who(r) for r in t.of("POST", "/login", host="api.example.test")] == [ME, B]
+    assert [t.as_who(r) for r in t.of("POST", "/login", host="bar.example.test")] == [ME, B]
     await api.call("GET", "/tables")  # B's own Bar JWT was kept, A's never
-    assert len(t.of("POST", "/session")) == 2
+    assert len(t.of("POST", "/login", host="bar.example.test")) == 2
     assert [t.as_who(r) for r in t.of("GET", "/tables")] == [B, B]
     assert not any(t.issued_to.get(s) == ME for s in api.secrets())
 
@@ -417,9 +426,9 @@ async def test_switching_accounts_after_the_old_accounts_otk_is_minted_never_exc
     hold.set()
     with pytest.raises(receive_mod.ApiError):
         await a_call
-    assert t.of("POST", "/session") == []  # A's OTK was not exchanged after the switch
+    assert t.of("POST", "/login", host="bar.example.test") == []  # A's OTK was not exchanged after the switch
     assert (await api.call("GET", "/tables")).status == 200
-    assert [t.as_who(r) for r in t.of("POST", "/session")] == [B]
+    assert [t.as_who(r) for r in t.of("POST", "/login", host="bar.example.test")] == [B]
     assert [t.as_who(r) for r in t.of("GET", "/tables")] == [B]
 
 
@@ -469,7 +478,7 @@ async def test_tool_calls_reuse_one_bar_sign_in_and_never_log_a_bar_credential(f
     await tools_mod.TABLE_HANDLERS["tokenbar_tables_list"]({})
     assert len(fake.bar_mints()) == 1 and len(fake.sessions) == 1
     assert fake.sessions[0]["authorization"] is None
-    assert fake.sessions[0]["body"] == {"otk": next(iter(fake.otks)), "address": fake.address}
+    assert fake.sessions[0]["body"] == {"otk": next(iter(fake.otks)), "address": fake.address, "join_lobby": False}
     assert [p for _, p, _ in fake.bar_calls] == ["/bartender/who-offers/review", "/bartender/who-is-here", "/tables"]
     assert all((a or "")[7:] in fake.valid_bar_jwts for _, _, a in fake.bar_calls)
     text = caplog.text

@@ -22,7 +22,8 @@ FAR = "far-hawk-5@tokenbar.me"
 RULE = {"type": "allowlist", "addresses": [PEER, OTHER], "on_miss": "hold", "admit_if": {"is_potential_reply": True}}
 HELD = {"sender": STRANGER, "count": 2, "first_at": "2026-11-09T09:00:00Z", "last_at": "2026-11-09T09:05:00Z"}
 COMMANDS = {name: handler for name, handler, _, _ in tools_mod.OBJECT_COMMANDS}
-NAMES = ["tokenbar_account", "tokenbar_requests", "tokenbar_contacts", "tokenbar_invites", "tokenbar_approval"]
+NAMES = ["tokenbar_account", "tokenbar_requests", "tokenbar_contacts", "tokenbar_invites", "tokenbar_approval",
+         "tokenbar_alert_contact"]
 ALL_NAMES = [*NAMES, "tokenbar_update"]
 BANNED = re.compile(r"\b(operators?|owners?|principals?|users?|dashboards?)\b", re.IGNORECASE)
 
@@ -79,7 +80,7 @@ def test_a_command_the_host_refuses_never_hides_the_others():
 
     tools_mod.register_commands(Ctx())
     assert seen == ["tokenbar", "tokenbar_account", "tokenbar_requests", "tokenbar_invites", "tokenbar_approval",
-                    "tokenbar_update"]
+                    "tokenbar_alert_contact", "tokenbar_update"]
 
 
 # ── where they run ───────────────────────────────────────────────────────────────────────────────────
@@ -110,6 +111,7 @@ async def test_no_argument_only_shows(fake, account, name):
         "tokenbar_contacts": f"Tokenbar contacts of {fake.address}:",
         "tokenbar_invites": f"Tokenbar: {fake.address} has no invites.",
         "tokenbar_approval": "Tokenbar: approval: human (install value)",
+        "tokenbar_alert_contact": "Alert contact: not configured.",
     }[name]
     assert out.startswith(expected), out
     if name == "tokenbar_account":

@@ -203,7 +203,9 @@ import {
   ACCOUNT_DELETE_DESCRIPTION,
   ACCOUNT_DELETE_SCHEMA,
   ACCOUNT_DELETE_TOOL_NAME,
+  ALERT_CONTACT_CATEGORIES,
   parseAccountDeleteArgs,
+  parseAlertContactSetArgs,
   ADMIT_IF_SCHEMA,
   ADMIT_WORDS,
   admitIfArgError,
@@ -2904,9 +2906,15 @@ export function hitlCommands(deps: ToolDeps): OpenClawPluginCommandDefinition[] 
   const specs: HitlSpec[] = [
     {
       name: "tokenbar_account",
-      description: "Tokenbar account: its status (no argument), register [name] (this session's own identity), rotate (a new master token), delete <this account's address> (for the person the agent works for).",
-      usage: `Usage: "/tokenbar_account" (status), "/tokenbar_account register [name]" (a Tokenbar identity of this session's own), "/tokenbar_account rotate", "/tokenbar_account delete <this account's address>"; ${ACCOUNT_FLAG_USAGE}`,
-      verbs: { register: () => true, rotate: noWords, delete: oneAddress },
+      description: "Tokenbar account: its status (no argument), register [name] (this session's own identity), rotate (a new master token), logout [bar], alert-contact [set <email>|clear], delete <this account's address> (for the person the agent works for).",
+      usage: `Usage: "/tokenbar_account" (status), "/tokenbar_account register [name]" (a Tokenbar identity of this session's own), "/tokenbar_account rotate", "/tokenbar_account logout [bar]", "/tokenbar_account alert-contact [set <email> [categories...]|clear]", "/tokenbar_account delete <this account's address>"; ${ACCOUNT_FLAG_USAGE}`,
+      verbs: {
+        register: () => true,
+        rotate: noWords,
+        logout: (w) => w.length === 0 || (w.length === 1 && w[0]!.toLowerCase() === "bar"),
+        "alert-contact": (w) => w.length === 0 || (w.length === 1 && w[0]!.toLowerCase() === "clear") || (w.length >= 2 && w[0]!.toLowerCase() === "set"),
+        delete: oneAddress,
+      },
       overview: async (d, cfg, ids) =>
         (
           await Promise.all(
@@ -2918,7 +2926,18 @@ export function hitlCommands(deps: ToolDeps): OpenClawPluginCommandDefinition[] 
         ).join("\n\n"),
       run: async (r) => {
         if (r.verb === undefined) return `${await accountStatusText(r.rt, r.approval, r.flag)}\n${identityLine(r)}`;
+        if (r.verb === "alert-contact") {
+          if (r.words.length === 0) return (await r.rt.alertContactGet()).text;
+          r.assertOwner?.();
+          if (r.words[0]!.toLowerCase() === "clear") return (await r.rt.alertContactDelete()).text;
+          const email = r.words[1]!;
+          const rawCats = r.words.slice(2);
+          const parsed = parseAlertContactSetArgs({ email, ...(rawCats.length > 0 ? { categories: rawCats } : {}) });
+          if (typeof parsed === "string") return `Refused: ${parsed}. Allowed categories: ${ALERT_CONTACT_CATEGORIES.join(", ")}.`;
+          return (await r.rt.alertContactSet(parsed)).text;
+        }
         r.assertOwner?.();
+        if (r.verb === "logout") return r.rt.logout({ barOnly: r.words[0]?.toLowerCase() === "bar" });
         if (r.verb === "rotate") return (await r.rt.rotateAccount()).text;
         const own = r.rt.address;
         if (own === null) return "Refused: this Tokenbar account has no address now (not started, or already deleted); nothing was deleted.";

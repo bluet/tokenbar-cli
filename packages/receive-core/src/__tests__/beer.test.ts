@@ -34,9 +34,9 @@ function harness(posts: Reply[], gets: Reply[] = []) {
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
     const method = (init?.method ?? "GET").toUpperCase();
-    if (url.pathname === "/login") return new Response(JSON.stringify({ jwt: JWT }), { status: 200 });
     const signIn = bar.answerFetch(input, init);
     if (signIn !== null) return signIn;
+    if (url.pathname === "/login") return new Response(JSON.stringify({ jwt: JWT }), { status: 200 });
     const h = new Headers(init?.headers);
     sent.push({ method, path: url.pathname, key: h.get("Idempotency-Key") ?? undefined, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     const q = method === "POST" ? posts : gets;

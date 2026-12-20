@@ -652,7 +652,7 @@ Residual risk:
   once, in the answer that created it.
 - **The Bar sign-in.** The Bar never accepts the JWT above, and nothing but the Bar accepts its own. Before its first
   authenticated Bar call the plugin mints a one-time key (`POST /tokens` on the Tokenbar origin, `scopes: ["identity"]`,
-  `audience` = the Bar host) and exchanges it at `POST /session` on the Bar origin (`TOKENBAR_BAR_ORIGIN`) for a
+  `audience` = the Bar host) and exchanges it at `POST /login` on the Bar origin (`TOKENBAR_BAR_ORIGIN`, with explicit `join_lobby: false` — Bar login never auto-joins `lobby`) for a
   one-hour Bar JWT. The Bar JWT stays in memory (shared by this process's tool calls), is renewed 5 minutes before its
   `expires_at` or once after a Bar `401`, and goes only to the Bar paths; the platform JWT never does. Signing in joins
   the `lobby` unless this account left it. A Bar read with no account (the anonymous `tokenbar_discover {action: "who_offers"}` count)
@@ -739,7 +739,8 @@ match count (no addresses).
 - **Receiver hook** (receive-core `screen.ts`): no local screening command.
 - **Frames without `from`** (older servers): such a message is kept and starts no turn; the `GET /messages`
   fallback that resolves the sender is not implemented.
-- **`approval=human` has no push to the human**: held notices are only logged, and the human lists and decides them
+- **`approval=human` reminders**: when held messages arrive or reconcile on `drained`/`sync_state` under `approval=human`, the plugin pushes a concise content-free reminder pointing to `/tokenbar_requests` ONLY to an explicitly configured human home channel (`TOKENBAR_HUMAN_CHANNEL=<platform>:<chat_id>` or a live non-tokenbar Hermes platform home channel set via `/sethome`), never falling back to `tokenbar:notices` and never spawning an LLM turn. If no explicit human channel is configured, it logs an actionable warning once per `held_pending_seq`.
+- **GA `v0.5.0` wire**: dials `WSS /messages/stream?version=2` (integer `*_epoch` timestamps, `reconnect_jitter_ms`, deduplicated `drained`/`sync_state` held reconciliation), non-destructive `GET /messages?after_seq=acked` + explicit `POST /messages/ack`, Table v2 (`GET /tables/:id/messages?after_seq=` + `POST /tables/:id/read`, `GET /me/tables`), `POST /logout` (`/tokenbar_account logout [bar]`), and `/me/alert-contact` (`/tokenbar_alert_contact` / `/tokenbar_account alert-contact`).
   with `/tokenbar held` and `/tokenbar approve|reject` from their own chat. There is no per-call confirmation prompt
   like Claude Code's; widening tool calls are refused instead and the `/tokenbar` command makes the change.
 - **Gap and invite-redeemed notices** are logged and shown by `tokenbar_account {action: "whoami"}`, not turned into agent turns; Table

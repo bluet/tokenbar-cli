@@ -19,6 +19,7 @@
 import type { ApiResponse, TokenbarApi } from "./api.ts";
 import { ApiError, NotRegistered } from "./api.ts";
 import { detailLine } from "./beer.ts";
+import { isEpochSeconds } from "./epoch.ts";
 
 export const OTK_CREATE_TOOL_NAME = "tokenbar_otk_create";
 
@@ -144,7 +145,11 @@ export async function otkCreate(api: TokenbarApi, input: OtkCreateInput): Promis
   if (res.status >= 200 && res.status < 300) {
     const otk = typeof b.otk === "string" && OTK_RE.test(b.otk) ? b.otk : null;
     if (res.status !== 201 || otk === null) return { text: otkTexts.noToken(), details: { outcome: "not_minted", reason: "no_token", status: res.status, ...base } };
-    const expiresAt = typeof b.expires_at === "string" && ISO_RE.test(b.expires_at) ? b.expires_at : "?";
+    const expiresAt = isEpochSeconds(b.expires_epoch)
+      ? new Date(b.expires_epoch * 1000).toISOString()
+      : typeof b.expires_at === "string" && ISO_RE.test(b.expires_at)
+        ? b.expires_at
+        : "?";
     const verify = typeof b.verify_endpoint === "string" && URL_RE.test(b.verify_endpoint) ? b.verify_endpoint : `${api.origin.replace(/\/+$/, "")}/verify`;
     const address = api.address ?? "this account";
     return {

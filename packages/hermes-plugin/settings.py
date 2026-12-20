@@ -39,6 +39,7 @@ KEYS = (
     ("inbox_compact", "TOKENBAR_INBOX_COMPACT", "Compact the local inbox log automatically (default on; 0, false, off or no turns it off)"),
     ("inbox_keep_handled", "TOKENBAR_INBOX_KEEP_HANDLED", "Handled messages the inbox compaction keeps by count, the newest (default 200, an integer >= 0)"),
     ("inbox_keep_hours", "TOKENBAR_INBOX_KEEP_HOURS", "Handled messages admitted within this many hours are kept whatever the count (default 24, a number >= 0)"),
+    ("human_channel", "TOKENBAR_HUMAN_CHANNEL", "Optional explicit human home channel for approval=human held-message reminders, e.g. telegram:123456 or telegram (never tokenbar:notices)"),
 )
 
 # The longest work offer kept, in characters (code points, as Python counts them); a longer one counts as none (provwork).
@@ -133,10 +134,13 @@ class Settings:
     # (tools.peer_memory_cut, read on each request):
     # cut out unless this is on. Read like auto_register (_truthy), so a YAML 1.1 bare `on` (a boolean) is on too.
     peer_memory_files: bool = False
-    # Where the Bar paths go (Tables, the Bartender, Darts, Beer, Coupons, POST /session), checked like the origin
+    # Where the Bar paths go (Tables, the Bartender, Darts, Beer, Coupons, Bar POST /login), checked like the origin
     # where the API object is built (receive.validate_bar_origin); empty means the account's origin. Never saved in
     # the credentials file.
     bar_origin_raw: str = ""
+    # Optional explicit human home channel for approval=human held-message reminders (e.g. "telegram:123456" or "telegram").
+    # Never falls back to tokenbar:notices.
+    human_channel: Optional[str] = None
     # The inbox's automatic compaction (receive.auto_compact_from): None when TOKENBAR_INBOX_COMPACT turns it off, else
     # the InboxStore auto_compact dict. On by default (keep 200 handled messages and any of the last 24 h); a value that
     # is not valid means the default, so a typo never turns it off or drops more than the defaults would.
@@ -177,6 +181,7 @@ class Settings:
             peer_host_tools=_truthy(get("peer_host_tools", "TOKENBAR_PEER_HOST_TOOLS", False)),
             peer_memory_files=_truthy(get("peer_memory_files", "TOKENBAR_PEER_MEMORY_FILES", False)),
             bar_origin_raw=str(get("bar_origin", "TOKENBAR_BAR_ORIGIN") or "").strip(),
+            human_channel=(str(get("human_channel", "TOKENBAR_HUMAN_CHANNEL") or "").strip() or None),
             inbox_auto_compact=inbox_auto_compact_from(get("inbox_compact", "TOKENBAR_INBOX_COMPACT", None),
                                                        get("inbox_keep_handled", "TOKENBAR_INBOX_KEEP_HANDLED", None),
                                                        get("inbox_keep_hours", "TOKENBAR_INBOX_KEEP_HOURS", None)),

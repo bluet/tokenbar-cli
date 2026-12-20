@@ -221,7 +221,7 @@ describe("gateway account status follows the stream (OpenClaw channel-health-pol
   // The fields this plugin may put in the host's record: ChannelAccountSnapshot's own (openclaw
   // dist/config-contracts-*.d.ts) — no address, token or message text.
   const SNAPSHOT_FIELDS = new Set(["accountId", "running", "connected", "lastError", "lifecycle", "lastConnectedAt", "lastDisconnect"]);
-  const PROTOCOL_426 = "failed: the server rejected stream protocol version 1 (HTTP 426)";
+  const PROTOCOL_426 = "failed: the server rejected stream protocol version 2 (HTTP 426)";
 
   /** Dials in order: "open" gives a FakeSocket the test drives; a number is a refused handshake with that HTTP status. */
   function scriptedDial(steps: Array<"open" | number>) {

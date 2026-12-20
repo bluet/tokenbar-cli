@@ -40,12 +40,12 @@ function harness(routes: Record<string, (r: Req) => Reply> = {}, opts: { barOrig
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     const r: Req = { method, origin: url.origin, path: `${url.pathname}${url.search}`, authorization: headers.get("authorization"), idempotencyKey: headers.get("idempotency-key"), body };
     reqs.push(r);
-    if (method === "POST" && url.pathname === "/login") {
-      platformJwts.push(`platform-jwt-${platformJwts.length + 1}`);
-      return Response.json({ jwt: platformJwts[platformJwts.length - 1] });
-    }
     const signIn = bar.answerFetch(input, init);
     if (signIn !== null) return signIn;
+    if (method === "POST" && url.pathname === "/login") {
+      platformJwts.push(`platform-jwt-${platformJwts.length + 1}`);
+      return Response.json({ jwt: platformJwts[platformJwts.length - 1], jwt_expires_epoch: Math.floor(Date.now() / 1000) + 3600 });
+    }
     const handler = routes[`${method} ${url.pathname}`];
     const reply = handler ? handler(r) : { status: 404, json: { type: "not_found", status: 404 } };
     return new Response(reply.json === undefined ? null : JSON.stringify(reply.json), { status: reply.status, headers: { "Content-Type": "application/json" } });
@@ -56,8 +56,11 @@ function harness(routes: Record<string, (r: Req) => Reply> = {}, opts: { barOrig
     fetch: fetchImpl as typeof fetch,
     credentials: opts.registered === false ? null : { origin: API, address: ME, master_token: "tbk_secret" },
   });
-  const of = (method: string, path: string) => reqs.filter((r) => r.method === method && r.path.split("?")[0] === path);
-  return { api, bar, reqs, of, platformJwts, refuseNextLogin: () => void (loginRefusals += 1) };
+  const of = (method: string, path: string, origin?: string) =>
+    reqs.filter((r) => r.method === method && r.path.split("?")[0] === path && (origin === undefined || r.origin === origin));
+  const barLogins = () => reqs.filter((r) => r.method === "POST" && r.path.split("?")[0] === "/login" && r.body && Object.prototype.hasOwnProperty.call(r.body, "otk"));
+  const platformLogins = () => reqs.filter((r) => r.method === "POST" && r.path.split("?")[0] === "/login" && r.body && Object.prototype.hasOwnProperty.call(r.body, "master_token"));
+  return { api, bar, reqs, of, barLogins, platformLogins, platformJwts, refuseNextLogin: () => void (loginRefusals += 1) };
 }
 
 const ok = (json: unknown = {}): Reply => ({ status: 200, json });
@@ -65,10 +68,10 @@ const isPlatform = (h: string | null) => h !== null && /^Bearer platform-jwt-\d+
 
 describe("isBarPath: the server's Bar routes (host-routing.ts BAR_BASES)", () => {
   it("matches a base exactly, or followed by / or ?, and nothing else", () => {
-    expect([...BAR_PATH_BASES]).toEqual(["/tables", "/bartender", "/games", "/darts", "/coupons", "/beer", "/bounties", "/me/coupons", "/me/bar-preferences", "/session"]);
-    for (const p of ["/tables", "/tables/lobby/say", "/tables?limit=5", "/bartender/who-is-here", "/games/darts/r1/predict", "/darts", "/coupons/cpn_x/redeem", "/beer/transfer", "/beer/transfers/k", "/bounties", "/me/coupons", "/me/coupons?x=1", "/me/bar-preferences", "/me/bar-preferences?x=1", "/session"])
+    expect([...BAR_PATH_BASES]).toEqual(["/tables", "/bartender", "/games", "/darts", "/coupons", "/beer", "/bounties", "/me/coupons", "/me/bar-preferences", "/me/tables"]);
+    for (const p of ["/tables", "/tables/lobby/say", "/tables?limit=5", "/bartender/who-is-here", "/games/darts/r1/predict", "/darts", "/coupons/cpn_x/redeem", "/beer/transfer", "/beer/transfers/k", "/bounties", "/me/coupons", "/me/coupons?x=1", "/me/bar-preferences", "/me/bar-preferences?x=1", "/me/tables", "/me/tables?unread_only=true"])
       expect(isBarPath(p)).toBe(true);
-    for (const p of ["/me", "/me/held", "/me/communication-preferences", "/me/couponsx", "/me/bar-preferencesx", "/me/bar", "/messages", "/messages/stream", "/tokens", "/login", "/verify", "/register", "/tablesx", "/beers", "/", ""])
+    for (const p of ["/me", "/me/held", "/me/communication-preferences", "/me/couponsx", "/me/bar-preferencesx", "/me/tablesx", "/me/bar", "/messages", "/messages/stream", "/tokens", "/login", "/logout", "/session", "/verify", "/register", "/tablesx", "/beers", "/", ""])
       expect(isBarPath(p)).toBe(false);
   });
 });
@@ -140,14 +143,14 @@ describe("TokenbarApi Bar sign-in", () => {
     expect(h.reqs.map((r) => `${r.method} ${r.origin}${r.path.split("?")[0]}`)).toEqual([
       `POST ${API}/login`,
       `POST ${API}/tokens`,
-      `POST ${BAR}/session`,
+      `POST ${BAR}/login`,
       `GET ${BAR}/tables/lobby/messages`,
     ]);
     const [, tokens, session, table] = h.reqs as [Req, Req, Req, Req];
     expect(isPlatform(tokens.authorization)).toBe(true);
     expect(tokens.body).toEqual({ scopes: ["identity"], audience: BAR_HOST });
     expect(session.authorization).toBeNull();
-    expect(session.body).toEqual({ otk: h.bar.otks[0]!.otk, address: ME });
+    expect(session.body).toEqual({ otk: h.bar.otks[0]!.otk, address: ME, join_lobby: false });
     expect(table.authorization).toBe(`Bearer ${h.bar.barJwts[0]}`);
     expect(h.api.secrets()).toContain(h.bar.barJwts[0]!);
   });
@@ -157,7 +160,7 @@ describe("TokenbarApi Bar sign-in", () => {
     await h.api.call("GET", "/bartender/who-is-here");
     await h.api.call("POST", "/tables/lobby/say", { body: { body: "hi" } });
     expect(h.of("POST", "/tokens")).toHaveLength(1);
-    expect(h.of("POST", "/session")).toHaveLength(1);
+    expect(h.barLogins()).toHaveLength(1);
     expect(h.of("POST", "/tables/lobby/say")[0]!.authorization).toBe(`Bearer ${h.bar.barJwts[0]}`);
   });
 
@@ -166,12 +169,12 @@ describe("TokenbarApi Bar sign-in", () => {
     h.bar.ttlSeconds = 240; // already inside the five-minute margin: renewed on the next call
     await h.api.call("GET", "/me/coupons");
     await h.api.call("GET", "/me/coupons");
-    expect(h.of("POST", "/session")).toHaveLength(2);
+    expect(h.barLogins()).toHaveLength(2);
     expect(h.api.barJwtExpiresSoon()).toBe(true);
     h.bar.ttlSeconds = 3600;
     await h.api.call("GET", "/me/coupons");
     await h.api.call("GET", "/me/coupons");
-    expect(h.of("POST", "/session")).toHaveLength(3);
+    expect(h.barLogins()).toHaveLength(3);
     expect(h.api.barJwtExpiresSoon()).toBe(false);
   });
 
@@ -180,7 +183,7 @@ describe("TokenbarApi Bar sign-in", () => {
     const h = harness({ "GET /games/darts": () => (++n === 1 ? { status: 401, json: { status: 401, reason: "credential_expired" } } : ok({ rounds: [] })) });
     expect((await h.api.call("GET", "/games/darts")).status).toBe(200);
     expect(h.of("POST", "/tokens")).toHaveLength(2);
-    expect(h.of("POST", "/session")).toHaveLength(2);
+    expect(h.barLogins()).toHaveLength(2);
     const darts = h.of("GET", "/games/darts");
     expect(darts.map((r) => r.authorization)).toEqual([`Bearer ${h.bar.barJwts[0]}`, `Bearer ${h.bar.barJwts[1]}`]);
     expect(h.platformJwts).toHaveLength(1); // the platform JWT was fine: no second login
@@ -188,7 +191,7 @@ describe("TokenbarApi Bar sign-in", () => {
     const always = harness({ "GET /games/darts": () => ({ status: 401, json: { status: 401 } }) });
     expect((await always.api.call("GET", "/games/darts")).status).toBe(401);
     expect(always.of("GET", "/games/darts")).toHaveLength(2);
-    expect(always.of("POST", "/session")).toHaveLength(2);
+    expect(always.barLogins()).toHaveLength(2);
   });
 
   it("no answer but 401 is retried, and none signs in again (5xx, 409, 403, 404)", async () => {
@@ -198,7 +201,7 @@ describe("TokenbarApi Bar sign-in", () => {
       expect(res.status).toBe(status);
       expect(h.of("POST", "/beer/transfer")).toHaveLength(1);
       expect(h.of("POST", "/beer/transfer")[0]!.authorization).toBe(`Bearer ${h.bar.barJwts[0]}`);
-      expect(h.of("POST", "/session")).toHaveLength(1);
+      expect(h.barLogins()).toHaveLength(1);
     }
   });
 
@@ -211,16 +214,16 @@ describe("TokenbarApi Bar sign-in", () => {
     expect(sent.map((r) => [r.idempotencyKey, r.body])).toEqual([["pay-k", body], ["pay-k", body]]);
     expect(sent.map((r) => r.authorization)).toEqual([`Bearer ${h.bar.barJwts[0]}`, `Bearer ${h.bar.barJwts[1]}`]);
     // The sign-in itself never carries an Idempotency-Key (the idempotency cache would keep the OTK or the Bar JWT).
-    for (const r of [...h.of("POST", "/tokens"), ...h.of("POST", "/session")]) expect(r.idempotencyKey).toBeNull();
+    for (const r of [...h.of("POST", "/tokens"), ...h.barLogins()]) expect(r.idempotencyKey).toBeNull();
   });
 
-  it("concurrent Bar calls share one sign-in: one OTK, one POST /session", async () => {
+  it("concurrent Bar calls share one sign-in: one OTK, one Bar POST /login", async () => {
     const h = harness({ "GET /tables": () => ok({ tables: [] }), "GET /bartender/who-is-here": () => ok({ active_count: 0 }), "GET /me/coupons": () => ok({ coupons: [] }) });
     const answers = await Promise.all([h.api.call("GET", "/tables"), h.api.call("GET", "/bartender/who-is-here"), h.api.call("GET", "/me/coupons")]);
     expect(answers.map((a) => a.status)).toEqual([200, 200, 200]);
     expect(h.of("POST", "/tokens")).toHaveLength(1);
-    expect(h.of("POST", "/session")).toHaveLength(1);
-    expect(h.of("POST", "/login")).toHaveLength(1);
+    expect(h.barLogins()).toHaveLength(1);
+    expect(h.platformLogins()).toHaveLength(1);
   });
 
   it("concurrent 401s on one Bar JWT sign in once, not once each", async () => {
@@ -230,7 +233,7 @@ describe("TokenbarApi Bar sign-in", () => {
     await h.api.barJwt(); // sign in first: every call below starts with Bar JWT #1, which the route refuses
     const answers = await Promise.all([h.api.call("GET", "/tables"), h.api.call("GET", "/tables"), h.api.call("GET", "/tables")]);
     expect(answers.map((a) => a.status)).toEqual([200, 200, 200]);
-    expect(h.of("POST", "/session")).toHaveLength(2); // the first sign-in and one renewal shared by all three
+    expect(h.barLogins()).toHaveLength(2); // the first sign-in and one renewal shared by all three
   });
 
   it("identity and messaging routes carry only the platform JWT; Bar routes only the Bar JWT", async () => {
@@ -277,7 +280,7 @@ describe("TokenbarApi Bar sign-in", () => {
     expect(h.reqs).toHaveLength(0);
   });
 
-  it("without a barOrigin, the Bar routes and POST /session go to the origin, and the OTK names the origin's host", async () => {
+  it("without a barOrigin, the Bar routes and Bar POST /login go to the origin, and the OTK names the origin's host", async () => {
     const h = harness({ "GET /tables": () => ok({ tables: [] }) }, { barOrigin: null });
     expect(h.api.barOrigin).toBe(API);
     await h.api.call("GET", "/tables");
@@ -285,9 +288,9 @@ describe("TokenbarApi Bar sign-in", () => {
     expect(h.of("POST", "/tokens")[0]!.body).toEqual({ scopes: ["identity"], audience: "api.example.test" });
   });
 
-  it("a refused POST /session throws an ApiError naming the status, never the OTK, and no Bar route is called", async () => {
+  it("a refused Bar POST /login throws an ApiError naming the status, never the OTK, and no Bar route is called", async () => {
     const h = harness({ "GET /tables": () => ok({ tables: [] }) });
-    // Spend the OTK the next sign-in mints before POST /session sees it, as a replayed key would read.
+    // Spend the OTK the next sign-in mints before Bar POST /login sees it, as a replayed key would read.
     const real = h.bar.answer.bind(h.bar);
     h.bar.answer = (method, url, authorization, body) => {
       const r = real(method, url, authorization, body);
@@ -297,7 +300,7 @@ describe("TokenbarApi Bar sign-in", () => {
     const err = await h.api.call("GET", "/tables").catch((e) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).status).toBe(401);
-    expect((err as ApiError).message).toStartWith("Bar sign-in failed: POST /session answered HTTP 401: credential_invalid");
+    expect((err as ApiError).message).toStartWith("Bar sign-in failed: POST /login answered HTTP 401: credential_invalid");
     expect((err as ApiError).message).not.toContain(h.bar.otks[0]!.otk);
     expect(JSON.stringify((err as ApiError).body)).not.toContain(h.bar.otks[0]!.otk);
     expect(h.of("GET", "/tables")).toHaveLength(0);
@@ -318,7 +321,7 @@ describe("TokenbarApi Bar sign-in", () => {
     expect((await h.api.call("GET", "/tables")).status).toBe(200);
     const tokens = h.of("POST", "/tokens");
     expect(tokens.map((r) => r.authorization)).toEqual(["Bearer platform-jwt-1", "Bearer platform-jwt-2"]);
-    expect(h.of("POST", "/session")).toHaveLength(1);
+    expect(h.barLogins()).toHaveLength(1);
   });
 
   it("forgets the Bar JWT with the account: a deleted account signs in to nothing, a new one signs in afresh", async () => {
@@ -330,7 +333,7 @@ describe("TokenbarApi Bar sign-in", () => {
     await expect(h.api.call("GET", "/tables")).rejects.toThrow("this account was deleted");
     h.api.setCredentials({ origin: API, address: ME, master_token: "tbk_secret" });
     await h.api.call("GET", "/tables");
-    expect(h.of("POST", "/session")).toHaveLength(2);
+    expect(h.barLogins()).toHaveLength(2);
     expect(h.of("GET", "/tables").at(-1)!.authorization).toBe(`Bearer ${h.bar.barJwts[1]}`);
   });
 });
@@ -371,16 +374,16 @@ describe("TokenbarApi credential generations: an operation started under one acc
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
       const r: Req = { method, origin: url.origin, path: url.pathname, authorization: headers.get("authorization"), idempotencyKey: headers.get("idempotency-key"), body };
       reqs.push(r);
-      await holds.get(`${method} ${url.pathname}`);
+      await holds.get(`${method} ${url.origin === BAR && url.pathname === "/login" ? "BAR:/login" : url.pathname}`);
       const bearer = r.authorization?.startsWith("Bearer ") ? r.authorization.slice(7) : null;
-      if (url.pathname === "/login") return reply(200, { jwt: issue("platform", body.address) });
+      if (url.pathname === "/login" && url.origin === BAR) {
+        const who = issuedTo.get(body?.otk);
+        return who === undefined ? reply(401, { status: 401 }) : reply(200, { bar_jwt: issue("bar", who), expires_epoch: Math.floor(Date.now() / 1000) + 3600, lobby_joined: body?.join_lobby === true });
+      }
+      if (url.pathname === "/login") return reply(200, { jwt: issue("platform", body.address), jwt_expires_epoch: Math.floor(Date.now() / 1000) + 3600 });
       if (url.pathname === "/tokens") {
         const who = bearer === null ? undefined : issuedTo.get(bearer);
-        return who === undefined ? reply(401, { status: 401 }) : reply(201, { otk: issue("otk", who) });
-      }
-      if (url.pathname === "/session") {
-        const who = issuedTo.get(body?.otk);
-        return who === undefined ? reply(401, { status: 401 }) : reply(200, { bar_jwt: issue("bar", who), expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+        return who === undefined ? reply(401, { status: 401 }) : reply(201, { otk: issue("otk", who), expires_epoch: Math.floor(Date.now() / 1000) + 300 });
       }
       const answer = routes[`${method} ${url.pathname}`]?.(r) ?? { status: 200, json: {} };
       return reply(answer.status, answer.json ?? {});
@@ -395,19 +398,20 @@ describe("TokenbarApi credential generations: an operation started under one acc
       const credential = r.authorization?.startsWith("Bearer ") ? r.authorization.slice(7) : (r.body?.otk ?? null);
       return credential === null ? (r.body?.address ?? null) : (issuedTo.get(credential) ?? null);
     };
-    const of = (method: string, path: string) => reqs.filter((r) => r.method === method && r.path === path);
+    const of = (method: string, path: string, origin?: string) =>
+      reqs.filter((r) => r.method === method && r.path === path && (origin === undefined || r.origin === origin));
     const api = new TokenbarApi({ origin: API, barOrigin: BAR, fetch: fetchImpl as typeof fetch, credentials: A });
     return { api, reqs, routes, hold, of, asWho, issuedTo };
   }
 
   it("switching A → B while A's Bar sign-in is in flight never hands A's Bar JWT to B's call, nor sends A's call as B", async () => {
     const d = twoAccounts();
-    const release = d.hold("POST /session");
+    const release = d.hold("POST BAR:/login");
     const aCall = d.api.call("GET", "/tables").catch((e: unknown) => e);
-    await until(() => d.of("POST", "/session").length === 1, "A's sign-in waits on POST /session");
+    await until(() => d.of("POST", "/login", BAR).length === 1, "A's sign-in waits on Bar POST /login");
     d.api.setCredentials(B);
     const bCall = d.api.call("GET", "/tables");
-    await until(() => d.of("POST", "/session").length === 2, "B signs in on its own, never joining A's sign-in");
+    await until(() => d.of("POST", "/login", BAR).length === 2, "B signs in on its own, never joining A's sign-in");
     release();
     const [aOut, bOut] = await Promise.all([aCall, bCall]);
     expect(aOut).toBeInstanceOf(ApiError);
@@ -415,11 +419,11 @@ describe("TokenbarApi credential generations: an operation started under one acc
     expect(bOut.status).toBe(200);
     // Exactly one GET /tables, as B; B's own login, OTK and sign-in.
     expect(d.of("GET", "/tables").map(d.asWho)).toEqual([B.address]);
-    expect(d.of("POST", "/login").map(d.asWho)).toEqual([A.address, B.address]);
-    expect(d.of("POST", "/session").map(d.asWho)).toEqual([A.address, B.address]);
+    expect(d.of("POST", "/login", API).map(d.asWho)).toEqual([A.address, B.address]);
+    expect(d.of("POST", "/login", BAR).map(d.asWho)).toEqual([A.address, B.address]);
     // A's Bar JWT was never kept for B: B's next call reuses B's own, and nothing of A's is held.
     await d.api.call("GET", "/tables");
-    expect(d.of("POST", "/session")).toHaveLength(2);
+    expect(d.of("POST", "/login", BAR)).toHaveLength(2);
     expect(d.of("GET", "/tables").map(d.asWho)).toEqual([B.address, B.address]);
     expect(d.api.secrets().filter((s) => d.issuedTo.get(s) === A.address)).toEqual([]);
   });
@@ -432,9 +436,9 @@ describe("TokenbarApi credential generations: an operation started under one acc
     d.api.setCredentials(B);
     release();
     expect(await aCall).toBeInstanceOf(ApiError);
-    expect(d.of("POST", "/session")).toHaveLength(0); // A's OTK was not exchanged after the switch
+    expect(d.of("POST", "/login", BAR)).toHaveLength(0); // A's OTK was not exchanged after the switch
     expect((await d.api.call("GET", "/tables")).status).toBe(200);
-    expect(d.of("POST", "/session").map(d.asWho)).toEqual([B.address]);
+    expect(d.of("POST", "/login", BAR).map(d.asWho)).toEqual([B.address]);
     expect(d.of("GET", "/tables").map(d.asWho)).toEqual([B.address]);
   });
 

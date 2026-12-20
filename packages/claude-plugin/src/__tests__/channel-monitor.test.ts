@@ -431,4 +431,31 @@ describe("monitor fallback", () => {
     const src = await readFile(join(import.meta.dir, "..", "monitor.ts"), "utf8");
     expect(src).not.toMatch(/WebSocket|dialStream|fetch\(|node:http|node:https|node:net|node:tls/);
   });
+
+  it("GA v0.5.0: held_reconcile on drained/sync_state formats a deduplicated approval=human monitor line", async () => {
+    const dir = await tmp();
+    const store = new InboxStore(dir);
+    const events = new EventLog(dir);
+    const core = new ReceiveCore({
+      address: "amber-fox-1@tokenbar.me",
+      store,
+      maxEnvelopeBytes: 65_536,
+      onEvent: (e) => events.appendReceiveEvent(e, store),
+    });
+    const tail = new MonitorTail(dir);
+    await core.handle({ type: "drained", version: 2, held_count: 2, held_pending_seq: 7, webhook_status: "none" });
+    await core.handle({ type: "drained", version: 2, held_count: 2, held_pending_seq: 7, webhook_status: "none" });
+    await core.handle({ type: "notice", version: 2, notice: { kind: "sync_state", held_count: 2, held_pending_seq: 7, webhook_status: "none" } });
+    const lines = tail.poll("human");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("2 held message(s) awaiting approval");
+    expect(lines[0]).toContain("sync seq 7");
+    expect(lines[0]).toContain("AskUserQuestion");
+    // Advancing held_pending_seq to 8 emits one more line.
+    await core.handle({ type: "notice", version: 2, notice: { kind: "sync_state", held_count: 3, held_pending_seq: 8, webhook_status: "disabled" } });
+    const lines2 = tail.poll("human");
+    expect(lines2).toHaveLength(1);
+    expect(lines2[0]).toContain("sync seq 8");
+    expect(lines2[0]).toContain("webhook disabled");
+  });
 });

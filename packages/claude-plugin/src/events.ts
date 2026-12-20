@@ -21,7 +21,8 @@ export type MonitorEvent =
   | { readonly at: string; readonly kind: "messages"; readonly ids: readonly string[]; readonly from?: string; readonly from_alias?: string }
   | { readonly at: string; readonly kind: "held"; readonly sender: string; readonly held_count: number }
   | { readonly at: string; readonly kind: "held_overflow"; readonly count: number }
-  | { readonly at: string; readonly kind: "table"; readonly table_id: string; readonly from: string }
+  | { readonly at: string; readonly kind: "held_reconcile"; readonly held_count: number; readonly held_pending_seq: number; readonly webhook_status?: "none" | "active" | "disabled" }
+  | { readonly at: string; readonly kind: "table"; readonly table_id: string; readonly from?: string; readonly trigger?: "activity" | "mention"; readonly seq?: number }
   /** A join request to a Table this account is an admin of waits for a decision (ids only). */
   | { readonly at: string; readonly kind: "table_join_requested"; readonly table_id: string; readonly request_id: string }
   /** This account's own join request was decided (ids and the decision in the tools' words). */
@@ -67,8 +68,15 @@ export function formatMonitorLine(ev: MonitorEvent, approval: ApprovalMode): str
       return `tokenbar: held: ${token(ev.sender)} has ${Number(ev.held_count)} message(s) awaiting approval (body withheld) - ${MONITOR_HELD_NEXT_STEP[approval]}`;
     case "held_overflow":
       return `tokenbar: ${Number(ev.count)} held message(s) awaiting approval (bodies withheld) - call tokenbar_inbox {action: "held_list"}, then for each sender: ${MONITOR_HELD_NEXT_STEP[approval]}`;
+    case "held_reconcile": {
+      const wh = ev.webhook_status === "disabled" ? " (webhook disabled)" : "";
+      return `tokenbar: ${Number(ev.held_count)} held message(s) awaiting approval (bodies withheld; sync seq ${Number(ev.held_pending_seq)})${wh} - call tokenbar_inbox {action: "held_list"}, then for each sender: ${MONITOR_HELD_NEXT_STEP[approval]}`;
+    }
     case "table":
-      return `tokenbar: new activity in Table ${token(ev.table_id, 64)} from ${token(ev.from)} - call tokenbar_tables {action: "read"}`;
+      if (ev.from !== undefined) {
+        return `tokenbar: new activity in Table ${token(ev.table_id, 64)} from ${token(ev.from)} - call tokenbar_tables {action: "read"}`;
+      }
+      return `tokenbar: ${ev.trigger === "mention" ? "new mention" : "new activity"} in Table ${token(ev.table_id, 64)}${typeof ev.seq === "number" ? ` (seq ${ev.seq})` : ""} - call tokenbar_tables {action: "read"}`;
     case "table_join_requested":
       return `tokenbar: ${domainToolText(tableJoinRequestedText({ table_id: "__TB_TID__", request_id: token(ev.request_id, 64) })).replace("__TB_TID__", token(ev.table_id, 64))}`;
     case "table_join_decided":
@@ -130,8 +138,17 @@ export function toMonitorEvent(e: ReceiveEvent, store: InboxStore, at: string = 
       return { at, kind: "held", sender: e.sender, held_count: e.held_count };
     case "held_overflow":
       return { at, kind: "held_overflow", count: e.count };
+    case "held_reconcile":
+      return { at, kind: "held_reconcile", held_count: e.held_count, held_pending_seq: e.held_pending_seq, ...(e.webhook_status !== undefined ? { webhook_status: e.webhook_status } : {}) };
     case "table":
-      return { at, kind: "table", table_id: e.table_id, from: e.from };
+      return {
+        at,
+        kind: "table",
+        table_id: e.table_id,
+        ...(e.from !== undefined ? { from: e.from } : {}),
+        ...(e.trigger !== undefined ? { trigger: e.trigger } : {}),
+        ...(e.seq !== undefined ? { seq: e.seq } : {}),
+      };
     case "table_join_requested":
       return { at, kind: "table_join_requested", table_id: e.table_id, request_id: e.request_id };
     case "table_join_decided":

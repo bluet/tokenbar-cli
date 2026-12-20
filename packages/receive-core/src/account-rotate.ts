@@ -13,6 +13,7 @@ import { closeSync, existsSync, fchmodSync, fsyncSync, openSync, realpathSync, r
 import { dirname } from "node:path";
 import { ApiError, NotRegistered, type TokenbarApi } from "./api.ts";
 import type { Credentials } from "./credentials.ts";
+import { epochToIsoOrNull } from "./epoch.ts";
 import { fsyncDir } from "./store.ts";
 import { oneLine } from "./untrusted.ts";
 
@@ -135,7 +136,7 @@ export async function accountRotate(api: TokenbarApi, creds: Credentials): Promi
       outcome: "rotated",
       address: creds.address,
       master_token: token,
-      jwt_expires_at: typeof b.jwt_expires_at === "string" ? b.jwt_expires_at : null,
+      jwt_expires_at: epochToIsoOrNull(b.jwt_expires_epoch, b.jwt_expires_at),
       text: `rotated: ${oneLine(creds.address)} has a new master token (never shown here); the old one no longer logs in. This session uses the new one now; JWTs issued before stay valid until they expire (within the hour).`,
     };
   }

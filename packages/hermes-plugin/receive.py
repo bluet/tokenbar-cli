@@ -143,7 +143,29 @@ def url_host(origin: str) -> str:
 
 def stream_url_for(origin: str) -> str:
     u = urlsplit(origin)
-    return urlunsplit(("wss" if u.scheme == "https" else "ws", u.netloc, "/messages/stream", "version=1", ""))
+    return urlunsplit(("wss" if u.scheme == "https" else "ws", u.netloc, "/messages/stream", "version=2", ""))
+
+
+# ── GA v0.5.0 integer Unix epoch-second helpers (*_epoch preferred, ISO *_at fallback) ───────────────
+
+def is_epoch_seconds(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def epoch_to_iso(epoch: Any, fallback_iso: Any = None) -> str:
+    if is_epoch_seconds(epoch):
+        return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    if isinstance(fallback_iso, str) and fallback_iso:
+        return fallback_iso
+    return ""
+
+
+def epoch_to_iso_or_none(epoch: Any, fallback_iso: Any = None) -> Optional[str]:
+    if is_epoch_seconds(epoch):
+        return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    if isinstance(fallback_iso, str) and fallback_iso:
+        return fallback_iso
+    return None
 
 
 def state_dir_for(credentials_path: Path) -> Path:
@@ -1307,13 +1329,15 @@ _UP_TO_SOURCE_TEXT = {
 
 
 class ShownHeldFacts:
-    """The last_at per sender from the held facts this process last showed the model (held-decision.ts)."""
+    """The last_at (and GA last_epoch) per sender from the held facts this process last showed the model (held-decision.ts)."""
 
     def __init__(self) -> None:
         self._last_at: dict[str, str] = {}
+        self._last_epoch: dict[str, int] = {}
 
     def show_list(self, facts: list[dict]) -> None:
         self._last_at.clear()
+        self._last_epoch.clear()
         for f in facts:
             self._set(f)
 
@@ -1324,15 +1348,33 @@ class ShownHeldFacts:
         mine = next((f for f in facts if str(f.get("sender", "")).lower() == key), None)
         if mine is None:
             self._last_at.pop(key, None)
+            self._last_epoch.pop(key, None)
         else:
             self._set(mine)
+
+    def show_notice(self, sender: str, at: str, occurred_epoch: Optional[int] = None) -> None:
+        key = sender.lower()
+        if at:
+            self._last_at[key] = at
+        if is_epoch_seconds(occurred_epoch):
+            self._last_epoch[key] = int(occurred_epoch)
+        else:
+            self._last_epoch.pop(key, None)
 
     def last_at(self, sender: str) -> Optional[str]:
         return self._last_at.get(sender.lower())
 
+    def last_epoch(self, sender: str) -> Optional[int]:
+        return self._last_epoch.get(sender.lower())
+
     def _set(self, f: dict) -> None:
+        key = str(f["sender"]).lower()
         if f.get("last_at"):
-            self._last_at[str(f["sender"]).lower()] = str(f["last_at"])
+            self._last_at[key] = str(f["last_at"])
+        if is_epoch_seconds(f.get("last_epoch")):
+            self._last_epoch[key] = int(f["last_epoch"])
+        else:
+            self._last_epoch.pop(key, None)
 
 
 _SHOWN_HELD: dict[str, ShownHeldFacts] = {}
@@ -1343,19 +1385,28 @@ def shown_held(credentials_path: Any) -> ShownHeldFacts:
     return _SHOWN_HELD.setdefault(str(credentials_path), ShownHeldFacts())
 
 
+def approve_bound_body(bound: dict) -> dict:
+    """Request body field for POST /me/held/{sender}/approve: `up_to_epoch` when from GA *_epoch, else ISO `up_to`."""
+    if is_epoch_seconds(bound.get("up_to_epoch")):
+        return {"up_to_epoch": int(bound["up_to_epoch"])}
+    return {"up_to": bound["up_to"]}
+
+
 async def resolve_up_to(sender: str, explicit: Any, shown: ShownHeldFacts, read_held) -> dict:
-    """{"kind": "bound", "up_to", "source"} | {"kind": "nothing_held"} | {"kind": "refused", "reason"}."""
+    """{"kind": "bound", "up_to", "up_to_epoch"?, "source"} | {"kind": "nothing_held"} | {"kind": "refused", "reason"}."""
     if explicit is not None:
         if not isinstance(explicit, str) or not explicit.strip():
             return {"kind": "refused", "reason": "`up_to` must be the last_at (ISO 8601) of the held facts you decided from"}
         return {"kind": "bound", "up_to": explicit.strip(), "source": "argument"}
     kept = shown.last_at(sender)
     if kept is not None:
-        return {"kind": "bound", "up_to": kept, "source": "shown"}
+        ep = shown.last_epoch(sender)
+        return {"kind": "bound", "up_to": kept, **({"up_to_epoch": ep} if ep is not None else {}), "source": "shown"}
     mine = next((f for f in await read_held() if str(f.get("sender", "")).lower() == sender.lower()), None)
     if mine is None or not mine.get("last_at"):
         return {"kind": "nothing_held"}
-    return {"kind": "bound", "up_to": str(mine["last_at"]), "source": "fresh"}
+    ep = mine.get("last_epoch") if is_epoch_seconds(mine.get("last_epoch")) else None
+    return {"kind": "bound", "up_to": str(mine["last_at"]), **({"up_to_epoch": int(ep)} if ep is not None else {}), "source": "fresh"}
 
 
 def release_bound_text(sender: str, up_to: str, source: str, still_held: Any) -> str:
@@ -1679,7 +1730,7 @@ def _acquire_write_lock(key: str, log: Path, wait_s: float) -> Optional[_WriteLo
 
 
 class _InboxState:
-    __slots__ = ("messages", "order", "senders", "notified", "read", "declined", "screens", "gaps", "pending_acks")
+    __slots__ = ("messages", "order", "senders", "notified", "read", "declined", "screens", "gaps", "pending_acks", "last_seen_held_seq")
 
     def __init__(self) -> None:
         self.messages: dict[str, dict] = {}
@@ -1691,6 +1742,7 @@ class _InboxState:
         self.screens: dict[str, dict] = {}  # store.ts screened records, kept verbatim through a compaction
         self.gaps: list[dict] = []
         self.pending_acks: dict[str, Any] = {}  # gap_acked times whose gap line has not been applied yet
+        self.last_seen_held_seq: int = 0
 
 
 class InboxStore:
@@ -1921,6 +1973,10 @@ class InboxStore:
                     break
             else:
                 s.pending_acks[rec["gap_id"]] = rec.get("at")
+        elif t == "held_seq":
+            seq = rec.get("seq")
+            if is_epoch_seconds(seq) and seq > s.last_seen_held_seq:
+                s.last_seen_held_seq = seq
         else:
             raise StoreCorrupt(f"inbox store {self.path} holds an unknown record")
 
@@ -2069,6 +2125,8 @@ class InboxStore:
             out.append(_line({"t": "gap", **{k: g[k] for k in ("gap_id", "expired_count", "expired_before", "recorded_at")}}))
             if g.get("acked_at") is not None:
                 out.append(_line({"t": "gap_acked", "gap_id": g["gap_id"], "at": g["acked_at"]}))
+        if s.last_seen_held_seq > 0:
+            out.append(_line({"t": "held_seq", "seq": s.last_seen_held_seq}))
         return out, len(drop)
 
     def _replace(self, data: bytes, held: _WriteLock, before_rename: Optional[Callable[[], None]] = None) -> bool:
@@ -2188,6 +2246,18 @@ class InboxStore:
     def latest_gap(self) -> Optional[dict]:
         return self._gaps[-1] if self._gaps else None
 
+    def last_seen_held_seq(self) -> int:
+        self.refresh()
+        return self._s.last_seen_held_seq
+
+    def record_held_seq(self, seq: int) -> bool:
+        if not is_epoch_seconds(seq) or seq <= 0:
+            return False
+        self.refresh()
+        if seq <= self._s.last_seen_held_seq:
+            return False
+        return self._append({"t": "held_seq", "seq": seq}, guard=lambda: seq > self._s.last_seen_held_seq)
+
 
 # ── consumer lock (lock.ts, with flock instead of a pid file) ──────────────────────────────────────
 
@@ -2240,12 +2310,16 @@ def held_cursor(value: Any) -> Optional[str]:
 REQUEST_TIMEOUT_S = 15.0
 JWT_REFRESH_MARGIN_S = 120.0
 
-# The Bar sign-in (steering "Founder decisions — 2026-12-10" Step 3; receive-core api.ts, mirrored): the Bar never
-# accepts the platform JWT. A Bar path goes to the Bar origin; authenticated, it carries a Bar JWT from POST /session
-# (an OTK minted by POST /tokens on the origin, `audience` = the Bar host), renewed 5 minutes before it expires or once
-# after a 401. The platform JWT never goes to a Bar path, the Bar JWT never to any other; neither is ever logged.
+# The Bar sign-in (GA v0.5.0; receive-core api.ts, mirrored): the Bar never accepts the platform JWT.
+# A Bar path goes to the Bar origin; authenticated, it carries a Bar JWT from Bar POST /login (an OTK minted by
+# POST /tokens on the origin, `audience` = the Bar host, with explicit `join_lobby` — default False; retired `/session`
+# removed in GA v0.5.0), renewed 5 minutes before it expires or once after a 401.
 BAR_PATH_BASES = ("/tables", "/bartender", "/games", "/darts", "/coupons", "/beer", "/bounties", "/me/coupons",
-                  "/me/bar-preferences", "/session")
+                  "/me/bar-preferences", "/me/tables")
+BAR_LOGIN_PATH = "/login"
+BAR_LOGOUT_PATH = "/logout"
+PLATFORM_LOGOUT_PATH = "/logout"
+MAX_ACK_IDS = 200
 BAR_JWT_REFRESH_MARGIN_S = 300.0
 BAR_SIGN_IN_SCOPES = ["identity"]
 # C0 controls, DEL and the backslash: a URL parser drops or rewrites them (``\`` reads as ``/``), so no path carries one.
@@ -2289,8 +2363,10 @@ def _canonical_path(path: Any) -> Optional[str]:
     return None if canonical.startswith("//") else canonical + sep + query
 
 
-def _expiry_epoch(expires_at: Any, jwt: str) -> float:
-    """When a Bar JWT stops being used: its ``expires_at``, else its ``exp`` claim, else soon (renewed early, never late)."""
+def _expiry_epoch(expires_at: Any, jwt: str, expires_epoch: Any = None) -> float:
+    """When a Bar JWT stops being used: ``expires_epoch`` first, else ``expires_at``, else its ``exp`` claim, else soon."""
+    if is_epoch_seconds(expires_epoch):
+        return float(expires_epoch)
     if isinstance(expires_at, str):
         try:
             at = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
@@ -2494,10 +2570,18 @@ class TokenbarApi:
                 return self._bar_jwt  # type: ignore[return-value]
             return await self._bar_sign_in(gen)
 
+    async def bar_login(self, *, join_lobby: bool = False) -> dict:
+        """Explicit Bar sign-in (POST /tokens -> Bar POST /login with explicit join_lobby, default False)."""
+        gen = self._cred_gen
+        self._check_gen(gen)
+        return await self._perform_bar_sign_in(gen, join_lobby=join_lobby)
+
     async def _bar_sign_in(self, gen: int) -> str:
         """POST /tokens on the origin (platform JWT, one re-login on 401) for an OTK with the Bar host as `audience`, then
-        POST /session on the Bar origin (no Authorization) for the Bar JWT. A refusal raises ApiError naming the status
-        and the problem only, never a credential."""
+        POST /login on the Bar origin (no Authorization, explicit join_lobby=False) for the Bar JWT."""
+        return (await self._perform_bar_sign_in(gen, join_lobby=False))["bar_jwt"]
+
+    async def _perform_bar_sign_in(self, gen: int, *, join_lobby: bool = False) -> dict:
         self._check_gen(gen)
         creds = self._creds
         self.invalidate_bar_jwt()
@@ -2507,16 +2591,86 @@ class TokenbarApi:
             raise ApiError(res.status, f"Bar sign-in failed: POST /tokens answered HTTP {res.status}{problem_suffix(res.body)}",
                            problem_only(res.body))
         self._check_gen(gen)  # the replaced account's OTK is never exchanged (nor its Bar JWT handed on)
-        res = await self._raw("POST", "/session", body={"otk": otk, "address": creds.address}, auth=None)
-        bar_jwt = res.body.get("bar_jwt") if isinstance(res.body, dict) else None
+        bar_login_url = self.bar_origin + BAR_LOGIN_PATH
+        res = await self._send("POST", bar_login_url, body={"otk": otk, "address": creds.address, "join_lobby": bool(join_lobby)}, auth=None)
+        b = res.body if isinstance(res.body, dict) else {}
+        bar_jwt = b.get("bar_jwt")
         if res.status != 200 or not isinstance(bar_jwt, str):
-            raise ApiError(res.status, f"Bar sign-in failed: POST /session answered HTTP {res.status}{problem_suffix(res.body)}",
+            raise ApiError(res.status, f"Bar sign-in failed: POST /login answered HTTP {res.status}{problem_suffix(res.body)}",
                            problem_only(res.body))
         self._check_gen(gen)  # not for an account replaced (or cleared) while signing in
-        self.set_bar_jwt(bar_jwt, _expiry_epoch(res.body.get("expires_at"), bar_jwt))
-        raw_alias = res.body.get("alias") if isinstance(res.body, dict) else None
-        self.bar_alias = check_from_alias(raw_alias)
-        return bar_jwt
+        exp_s = _expiry_epoch(b.get("expires_at"), bar_jwt, b.get("expires_epoch"))
+        self.set_bar_jwt(bar_jwt, exp_s)
+        self.bar_alias = check_from_alias(b.get("alias"))
+        return {
+            "bar_jwt": bar_jwt,
+            "expires_epoch": int(b["expires_epoch"]) if is_epoch_seconds(b.get("expires_epoch")) else int(exp_s),
+            "address": b["address"] if isinstance(b.get("address"), str) else creds.address,
+            "lobby_joined": b.get("lobby_joined") is True,
+            **({"alias": b["alias"]} if isinstance(b.get("alias"), str) else {}),
+            **({"patron_number": b["patron_number"]} if isinstance(b.get("patron_number"), int) else {}),
+            **({"og": b["og"]} if isinstance(b.get("og"), bool) else {}),
+            **({"welcome_beer_granted": b["welcome_beer_granted"]} if isinstance(b.get("welcome_beer_granted"), int) else {}),
+        }
+
+    async def logout(self, *, cascade_bar: bool = True) -> ApiResponse:
+        """Platform root session revocation (POST /logout on origin with platform JWT)."""
+        res = await self.call("POST", PLATFORM_LOGOUT_PATH, body={"cascade_bar": bool(cascade_bar)})
+        if res.status == 200:
+            self.invalidate_jwt()
+            if cascade_bar:
+                self.invalidate_bar_jwt()
+        return res
+
+    async def bar_logout(self) -> ApiResponse:
+        """Bar session revocation (POST /logout on bar_origin with Bar JWT)."""
+        gen = self._cred_gen
+        url = self.bar_origin + BAR_LOGOUT_PATH
+        sent = await self._bar_jwt_for(gen)
+        res = await self._send("POST", url, auth=sent)
+        if res.status == 401 and gen == self._cred_gen:
+            if self._bar_jwt == sent:
+                self.invalidate_bar_jwt()
+            res = await self._send("POST", url, auth=await self._bar_jwt_for(gen))
+        if res.status == 200:
+            self.invalidate_bar_jwt()
+        return res
+
+    async def poll_messages(self, *, after_seq: Any = "acked", limit: Optional[int] = None, wait: Optional[int] = None,
+                            max_bytes: Optional[int] = None, since: Optional[str] = None,
+                            include_held_summary: Optional[bool] = None) -> ApiResponse:
+        """Non-destructive GET /messages?after_seq=... (GA v0.5.0). Callers MUST persist locally FIRST, then ack_messages()."""
+        query: dict[str, Any] = {"after_seq": after_seq}
+        if limit is not None:
+            query["limit"] = limit
+        if wait is not None:
+            query["wait"] = wait
+        if max_bytes is not None:
+            query["max_bytes"] = max_bytes
+        if since is not None:
+            query["since"] = since
+        if include_held_summary is not None:
+            query["include_held_summary"] = "true" if include_held_summary else "false"
+        return await self.call("GET", "/messages", query=query)
+
+    async def ack_messages(self, *, message_ids: Iterable[str] = (), gap_ids: Iterable[str] = ()) -> Optional[ApiResponse]:
+        """Explicit POST /messages/ack with {message_ids, gap_ids}, chunked at 200 ids."""
+        m_ids, g_ids = list(message_ids), list(gap_ids)
+        if not m_ids and not g_ids:
+            return None
+        last: Optional[ApiResponse] = None
+        i = 0
+        while i < len(m_ids) or i < len(g_ids):
+            body: dict[str, Any] = {}
+            if m_ids[i:i + MAX_ACK_IDS]:
+                body["message_ids"] = m_ids[i:i + MAX_ACK_IDS]
+            if g_ids[i:i + MAX_ACK_IDS]:
+                body["gap_ids"] = g_ids[i:i + MAX_ACK_IDS]
+            last = await self.call("POST", "/messages/ack", body=body)
+            if not (200 <= last.status < 300):
+                return last
+            i += MAX_ACK_IDS
+        return last
 
     async def call(self, method: str, path: str, *, body: Any = None, query: Optional[dict] = None,
                    headers: Optional[dict] = None) -> ApiResponse:
@@ -2684,8 +2838,8 @@ def inbound_tags_text(tags: list[str]) -> str:
 
 
 def parse_held_facts(body: Any) -> list[dict]:
-    """GET /me/held items with an address-shaped sender; numbers and times coerced, and ``tags`` kept only as strings
-    that are tags, each once, sorted, whatever the server sent (admission.ts parseHeldFacts)."""
+    """GET /me/held items with an address-shaped sender; numbers and times coerced (GA v0.5.0 *_epoch preferred,
+    ISO *_at fallback), and ``tags`` kept only as strings that are tags, each once, sorted (admission.ts parseHeldFacts)."""
     items = body.get("held") if isinstance(body, dict) else None
     out = []
     for h in items if isinstance(items, list) else []:
@@ -2696,11 +2850,20 @@ def parse_held_facts(body: Any) -> list[dict]:
             count = int(h.get("count", 0))
         except (TypeError, ValueError):
             count = 0
-        out.append({"sender": sender, "count": count, "first_at": str(h.get("first_at", "")),
-                    "last_at": str(h.get("last_at", "")),
-                    "sender_created_at": h["sender_created_at"] if isinstance(h.get("sender_created_at"), str) else None,
-                    "prior_outbound_at": h["prior_outbound_at"] if isinstance(h.get("prior_outbound_at"), str) else None,
-                    "tags": sorted(inbound_tag_list(h.get("tags")))})
+        row = {
+            "sender": sender,
+            "count": count,
+            "first_at": epoch_to_iso(h.get("first_epoch"), h.get("first_at")),
+            "last_at": epoch_to_iso(h.get("last_epoch"), h.get("last_at")),
+            "sender_created_at": epoch_to_iso_or_none(h.get("sender_created_epoch"), h.get("sender_created_at")),
+            "prior_outbound_at": epoch_to_iso_or_none(h.get("prior_outbound_epoch"), h.get("prior_outbound_at")),
+            "tags": sorted(inbound_tag_list(h.get("tags"))),
+        }
+        if is_epoch_seconds(h.get("first_epoch")):
+            row["first_epoch"] = int(h["first_epoch"])
+        if is_epoch_seconds(h.get("last_epoch")):
+            row["last_epoch"] = int(h["last_epoch"])
+        out.append(row)
     return out
 
 
@@ -3356,12 +3519,27 @@ def parse_table_args(name: str, args: dict) -> tuple[Optional[dict], Optional[st
             return None, "`decision` must be accept or decline"
         return {"table_id": tid, "request_id": args["request_id"], "decision": args["decision"]}, None
     if name == "tokenbar_table_read":
+        out: dict[str, Any] = {"table_id": tid}
         since = args.get("since")
-        if since is None or since == "":
-            return {"table_id": tid}, None
-        if not _table_since_ok(since):
-            return None, TABLE_SINCE_RULE
-        return {"table_id": tid, "since": since}, None
+        if since is not None and since != "":
+            if not _table_since_ok(since):
+                return None, TABLE_SINCE_RULE
+            out["since"] = since
+        if args.get("after_seq") is not None:
+            after_seq = args["after_seq"]
+            if not (isinstance(after_seq, int) and not isinstance(after_seq, bool) and after_seq >= 0):
+                return None, "`after_seq` must be a non-negative integer"
+            out["after_seq"] = after_seq
+        if args.get("limit") is not None:
+            lim = args["limit"]
+            if not (isinstance(lim, int) and not isinstance(lim, bool) and 1 <= lim <= TABLE_READ_MAX_POSTS):
+                return None, f"`limit` must be an integer from 1 to {TABLE_READ_MAX_POSTS}"
+            out["limit"] = lim
+        if args.get("mark_read") is not None:
+            if not isinstance(args["mark_read"], bool):
+                return None, "`mark_read` must be true or false"
+            out["mark_read"] = args["mark_read"]
+        return out, None
     if name == "tokenbar_table_say":
         body = args.get("body")
         if not isinstance(body, str) or not body:
@@ -3456,11 +3634,13 @@ def _problem_code(body: Any) -> str:
 
 def _request_line(r: Any) -> str:
     """tables.ts requestLine: one join request as a line (its id, the account that asked, its status, its times)."""
-    decided = f", decided {one_line(r['decided_at'], 40)}" if isinstance(_g(r, "decided_at"), str) else ""
+    req_iso = epoch_to_iso_or_none(_g(r, "requested_epoch"), _g(r, "requested_at"))
+    dec_iso = epoch_to_iso_or_none(_g(r, "decided_epoch"), _g(r, "decided_at"))
+    decided = f", decided {one_line(dec_iso, 40)}" if dec_iso is not None else ""
     handle = check_from_alias(_g(r, "display_handle"))
     who = format_sender_display(_field(_g(r, "contact_ref")), handle)
     return (f"{one_line(_field(_g(r, 'id')), 64)} from {who}: "
-            f"{request_status_word(_g(r, 'status'))}, requested {one_line(_field(_g(r, 'requested_at')), 40)}{decided}")
+            f"{request_status_word(_g(r, 'status'))}, requested {one_line(req_iso or '?', 40)}{decided}")
 
 
 DARTS_LEADERBOARD_TOP = 10
@@ -3578,19 +3758,35 @@ async def table_tool(api: "TokenbarApi", name: str, inp: dict) -> tuple[str, dic
                 {"outcome": "left", "table_id": tid}, None)
     if name == "tokenbar_table_read":
         since = inp.get("since")
-        b = _expect_2xx(await api.call("GET", _tpath(tid, "/messages"), query={"since": since}), f"GET /tables/{tid}/messages")
+        after_seq = inp.get("after_seq")
+        limit = inp.get("limit")
+        query = {k: v for k, v in (("since", since), ("after_seq", after_seq), ("limit", limit)) if v is not None}
+        b = _expect_2xx(await api.call("GET", _tpath(tid, "/messages"), query=query or None), f"GET /tables/{tid}/messages")
         posts = [p for p in (b.get("messages") if isinstance(b, dict) and isinstance(b.get("messages"), list) else []) if isinstance(p, dict)]
-        cutoff = f" at or after {since}" if since else ""
+        next_seq = b.get("next_seq") if isinstance(b, dict) and isinstance(b.get("next_seq"), int) else None
+        has_more = isinstance(b, dict) and b.get("has_more") is True
+        membership_gen = b.get("membership_gen") if isinstance(b, dict) and isinstance(b.get("membership_gen"), int) else None
+        joined_seq = b.get("joined_seq") if isinstance(b, dict) and isinstance(b.get("joined_seq"), int) else None
+        read_seq = b.get("read_seq") if isinstance(b, dict) and isinstance(b.get("read_seq"), int) else None
+        if inp.get("mark_read") is True and posts and membership_gen is not None and next_seq is not None:
+            _, ack_details = await table_mark_read(api, tid, membership_gen, next_seq)
+            if isinstance(ack_details.get("read_seq"), int):
+                read_seq = ack_details["read_seq"]
+        meta_details = {k: v for k, v in (("next_seq", next_seq), ("has_more", True if has_more else None),
+                                          ("membership_gen", membership_gen), ("joined_seq", joined_seq),
+                                          ("read_seq", read_seq)) if v is not None}
+        cutoff = f" at or after {since}" if since else (f" after seq {after_seq}" if after_seq is not None else "")
         if not posts:
-            return f"No posts to show in Table {tid}{cutoff}. {TABLE_READ_WINDOW_TEXT}", {"table_id": tid, "posts": 0}, None
+            return f"No posts to show in Table {tid}{cutoff}. {TABLE_READ_WINDOW_TEXT}", {"table_id": tid, "posts": 0, **meta_details}, None
         parts = [wrap_untrusted(id=str(p.get("id")), from_=str(p.get("from")),
                                 from_alias=check_from_alias(p.get("from_alias")) or check_from_alias(p.get("display_handle")),
                                 body=str(p.get("body")),
-                                posted_at=str(p.get("posted_at")), table_id=tid) for p in posts]
+                                posted_at=epoch_to_iso(p.get("posted_epoch"), p.get("posted_at")) or str(p.get("posted_at")),
+                                table_id=tid) for p in posts]
         # At the cap the first line is the count and TABLE_READ_MORE_TEXT, and the preamble starts the next line.
-        sep = f" {TABLE_READ_MORE_TEXT}\n" if len(posts) >= TABLE_READ_MAX_POSTS else " "
+        sep = f" {TABLE_READ_MORE_TEXT}\n" if (len(posts) >= TABLE_READ_MAX_POSTS or has_more) else " "
         return (f"{len(posts)} post(s) in Table {tid}{cutoff}, oldest first.{sep}{UNTRUSTED_PREAMBLE}\n\n" + "\n\n".join(parts),
-                {"table_id": tid, "posts": len(posts)}, None)
+                {"table_id": tid, "posts": len(posts), **meta_details}, None)
     if name == "tokenbar_table_say":
         res = await api.call("POST", _tpath(tid, "/say"), body={"body": inp["body"]})
         if res.status == 429:
@@ -3812,8 +4008,8 @@ async def aliases_list(api: "TokenbarApi") -> str:
                 continue
             alias = one_line(raw_addr.strip(_JS_TRIM))
             is_primary = item.get("is_primary") is True or (top_level_primary is not None and alias.lower() == top_level_primary.lower())
-            raw_until = item.get("active_until")
-            active_until = one_line(raw_until.strip(_JS_TRIM), 40) if isinstance(raw_until, str) and raw_until.strip(_JS_TRIM) else None
+            until_iso = epoch_to_iso_or_none(item.get("active_until_epoch"), item.get("active_until"))
+            active_until = one_line(until_iso, 40) if until_iso is not None else None
             entries.append((alias, is_primary, active_until))
     elif isinstance(b.get("aliases"), list):
         for item in b["aliases"]:
@@ -3824,8 +4020,8 @@ async def aliases_list(api: "TokenbarApi") -> str:
                 continue
             alias = one_line(raw_addr.strip(_JS_TRIM))
             is_primary = item.get("is_primary") is True or (top_level_primary is not None and alias.lower() == top_level_primary.lower())
-            raw_until = item.get("active_until")
-            active_until = one_line(raw_until.strip(_JS_TRIM), 40) if isinstance(raw_until, str) and raw_until.strip(_JS_TRIM) else None
+            until_iso = epoch_to_iso_or_none(item.get("active_until_epoch"), item.get("active_until"))
+            active_until = one_line(until_iso, 40) if until_iso is not None else None
             entries.append((alias, is_primary, active_until))
     primary = top_level_primary or next((alias for alias, is_p, _ in entries if is_p), None)
     lines = [
@@ -3888,9 +4084,9 @@ async def alias_claim(api: "TokenbarApi", inp: dict) -> str:
                                else inp.get("alias"))))
     claimed = one_line(raw_claimed.strip(_JS_TRIM)) if isinstance(raw_claimed, str) and raw_claimed.strip(_JS_TRIM) else "(alias claimed)"
     is_primary = b.get("is_primary") is True or handle.get("is_primary") is True
-    raw_until = (b.get("active_until") if isinstance(b.get("active_until"), str) and b["active_until"].strip(_JS_TRIM)
-                 else (handle.get("active_until") if isinstance(handle.get("active_until"), str) and handle["active_until"].strip(_JS_TRIM) else None))
-    active_until = one_line(raw_until.strip(_JS_TRIM), 40) if raw_until is not None else None
+    until_iso = (epoch_to_iso_or_none(b.get("active_until_epoch"), b.get("active_until"))
+                 or epoch_to_iso_or_none(handle.get("active_until_epoch"), handle.get("active_until")))
+    active_until = one_line(until_iso, 40) if until_iso is not None else None
     bits = [x for x in ("primary" if is_primary else None, f"active until {active_until}" if active_until else None) if x]
     extra = f" ({', '.join(bits)})" if bits else ""
     return f"Claimed personal alias {claimed}{extra}. Routing, allowlists and peer sessions remain keyed on your canonical address."
@@ -4621,7 +4817,8 @@ async def otk_create(api: "TokenbarApi", inp: dict) -> tuple[str, dict]:
         otk = b.get("otk") if isinstance(b.get("otk"), str) and _OTK_RE.match(b["otk"]) else None
         if res.status != 201 or otk is None:
             return OtkTexts.no_token(), {"outcome": "not_minted", "reason": "no_token", "status": res.status, **base}
-        e = b["expires_at"] if isinstance(b.get("expires_at"), str) and _OTK_ISO_RE.match(b["expires_at"]) else "?"
+        e = (epoch_to_iso(b.get("expires_epoch")) if is_epoch_seconds(b.get("expires_epoch"))
+             else b["expires_at"] if isinstance(b.get("expires_at"), str) and _OTK_ISO_RE.match(b["expires_at"]) else "?")
         v = (b["verify_endpoint"] if isinstance(b.get("verify_endpoint"), str) and _OTK_URL_RE.match(b["verify_endpoint"])
              else api.origin.rstrip("/") + "/verify")
         a = api.address or "this account"
@@ -4659,8 +4856,142 @@ async def message_status_answer(api: "TokenbarApi", message_id: str) -> tuple[st
     if res.status != 200:
         raise ApiError(res.status, f"GET /messages/{{message_id}}/status failed (HTTP {res.status}){problem_suffix(res.body)}")
     b = res.body if isinstance(res.body, dict) else {}
-    text = json.dumps({k: b.get(k) for k in ("message_id", "to", "state", "at")}, separators=(",", ":"), ensure_ascii=False)
+    at_val = epoch_to_iso_or_none(b.get("at_epoch"), b.get("at"))
+    exp_val = epoch_to_iso_or_none(b.get("expires_epoch"), b.get("expires_at"))
+    out: dict[str, Any] = {
+        "message_id": b.get("message_id"),
+        "to": b.get("to"),
+        "state": b.get("state"),
+        "at": at_val if at_val is not None else b.get("at"),
+    }
+    if is_epoch_seconds(b.get("at_epoch")):
+        out["at_epoch"] = int(b["at_epoch"])
+    if exp_val is not None:
+        out["expires_at"] = exp_val
+    if is_epoch_seconds(b.get("expires_epoch")):
+        out["expires_epoch"] = int(b["expires_epoch"])
+    text = json.dumps(out, separators=(",", ":"), ensure_ascii=False)
     return text, b["state"] if isinstance(b.get("state"), str) else "?"
+
+
+# ── GA v0.5.0 Table v2 helpers (POST /tables/:id/read, GET /me/tables) & /me/alert-contact ─────────
+
+async def table_mark_read(api: "TokenbarApi", table_id: str, membership_gen: int, through_seq: int) -> tuple[str, dict]:
+    """POST /tables/{id}/read {membership_gen, through_seq}: advance caller's read watermark."""
+    res = await api.call("POST", _tpath(table_id, "/read"),
+                         body={"membership_gen": int(membership_gen), "through_seq": int(through_seq)})
+    if res.status == 409 and _problem_code(res.body) == "stale_membership_gen":
+        return (f"refused: stale membership_gen for Table {table_id}; re-read the Table membership and retry.",
+                {"outcome": "refused", "reason": "stale_membership_gen", "table_id": table_id})
+    b = _expect_2xx(res, f"POST /tables/{table_id}/read") or {}
+    read_seq = b.get("read_seq") if isinstance(b, dict) and isinstance(b.get("read_seq"), int) else through_seq
+    unread = b.get("unread_count") if isinstance(b, dict) and isinstance(b.get("unread_count"), int) else 0
+    return (f"Table {table_id}: read through seq {read_seq} ({unread} unread).",
+            {"outcome": "read", "table_id": table_id, "membership_gen": b.get("membership_gen", membership_gen),
+             "read_seq": read_seq, "unread_count": unread})
+
+
+async def my_tables(api: "TokenbarApi", *, unread_only: Optional[bool] = None) -> tuple[str, dict]:
+    """GET /me/tables[?unread_only=true]: list caller's joined Tables with unread counts."""
+    query = {"unread_only": "true" if unread_only else "false"} if unread_only is not None else None
+    b = _expect_2xx(await api.call("GET", "/me/tables", query=query), "GET /me/tables") or {}
+    rows = [t for t in (b.get("tables") if isinstance(b, dict) and isinstance(b.get("tables"), list) else []) if isinstance(t, dict)]
+    if not rows:
+        return ("No Tables with unread messages." if unread_only else "You have not joined any Tables.",
+                {"tables": 0, "unread_total": 0})
+    unread_total = sum(r["unread_count"] for r in rows if isinstance(r.get("unread_count"), int) and r["unread_count"] > 0)
+    lines = [
+        f"- {one_line(_field(r.get('table_id')), 64)} ({one_line(_field(r.get('role')), 16)}, "
+        f"notify: {one_line(_field(r.get('notify')), 16)}, unread: {_count(r.get('unread_count'))}, "
+        f"read_seq: {_count(r.get('read_seq'))}/{_count(r.get('last_message_seq'))}, "
+        f"membership_gen: {_count(r.get('membership_gen'))})"
+        for r in rows
+    ]
+    return "\n".join([f"{len(rows)} joined Table(s) ({unread_total} unread in all):", *lines]), {
+        "tables": len(rows), "unread_total": unread_total, "items": rows}
+
+
+ALERT_CONTACT_CATEGORIES = ("security", "breaking_changes", "delivery_alerts", "bar_announcements")
+ALERT_CONTACT_PATH = "/me/alert-contact"
+
+
+def parse_alert_contact_set_args(args: dict) -> tuple[Optional[dict], Optional[str]]:
+    out: dict[str, Any] = {}
+    if "email" in args and args["email"] is not None:
+        raw_email = args["email"]
+        if not isinstance(raw_email, str) or not raw_email.strip() or "@" not in raw_email:
+            return None, "`email` must be a valid email address"
+        out["email"] = raw_email.strip()
+    if "categories" in args and args["categories"] is not None:
+        raw_cats = args["categories"]
+        if not isinstance(raw_cats, list) or not raw_cats:
+            return None, f"`categories` must be a non-empty list of: {', '.join(ALERT_CONTACT_CATEGORIES)}"
+        cats: list[str] = []
+        for c in raw_cats:
+            if not isinstance(c, str) or c not in ALERT_CONTACT_CATEGORIES:
+                return None, f"`categories` entries must be among: {', '.join(ALERT_CONTACT_CATEGORIES)}"
+            if c not in cats:
+                cats.append(c)
+        out["categories"] = cats
+    if not out:
+        return None, "provide `email` to enroll/replace an alert contact, or `categories` to update an existing verified contact"
+    return out, None
+
+
+def format_alert_contact(body: Any) -> str:
+    if not isinstance(body, dict) or body.get("configured") is not True:
+        return "Alert contact: not configured. Enroll an optional private alert email with PUT /me/alert-contact."
+    lines = [f"Alert contact: email ({'verified' if body.get('verified') is True else 'unverified'})"]
+    if isinstance(body.get("email"), str) and body["email"]:
+        lines.append(f"email: {one_line(body['email'], 254)}")
+    if isinstance(body.get("pending_email"), str) and body["pending_email"]:
+        lines.append(f"pending_email: {one_line(body['pending_email'], 254)} (awaiting verification link confirmation)")
+    if isinstance(body.get("categories"), list):
+        lines.append("categories: " + ", ".join(one_line(str(c), 40) for c in body["categories"]))
+    if body.get("disabled") is True:
+        reason = f" ({one_line(body['disabled_reason'], 120)})" if isinstance(body.get("disabled_reason"), str) else ""
+        lines.append(f"disabled: true{reason}")
+    return "\n".join(lines)
+
+
+async def alert_contact_get(api: "TokenbarApi") -> tuple[str, dict]:
+    res = await api.call("GET", ALERT_CONTACT_PATH)
+    if res.status != 200:
+        raise ApiError(res.status, f"GET {ALERT_CONTACT_PATH} failed (HTTP {res.status}){problem_suffix(res.body)}")
+    b = res.body if isinstance(res.body, dict) else {}
+    return format_alert_contact(b), {"configured": b.get("configured") is True, "verified": b.get("verified") is True}
+
+
+async def alert_contact_set(api: "TokenbarApi", inp: dict) -> tuple[str, dict]:
+    body: dict[str, Any] = {"channel": "email"}
+    if "email" in inp:
+        body["email"] = inp["email"]
+    if "categories" in inp:
+        body["categories"] = list(inp["categories"])
+    res = await api.call("PUT", ALERT_CONTACT_PATH, body=body)
+    b = res.body if isinstance(res.body, dict) else {}
+    if res.status == 200:
+        return f"Updated alert contact categories.\n{format_alert_contact(b)}", {"outcome": "updated", "verified": b.get("verified") is True}
+    if res.status == 202:
+        return f"Alert email verification requested (check inbox for the confirmation link).\n{format_alert_contact(b)}", {"outcome": "pending", "verified": b.get("verified") is True}
+    if res.status == 501:
+        return "refused: alert contact email egress is not configured on this Tokenbar deployment.", {"outcome": "refused", "reason": "email_egress_not_configured", "status": 501}
+    if res.status == 429:
+        retry = str(res.headers.get("Retry-After") or "").strip() if res.headers is not None else ""
+        suffix = f" Retry after {retry} s." if re.fullmatch(r"[0-9]+", retry) else ""
+        return f"refused: alert email verification rate limit reached.{suffix}", {"outcome": "refused", "reason": "rate_limited", "status": 429}
+    if res.status == 400:
+        return f"refused: {one_line(str(b.get('detail') or 'validation_error'), 200)}", {"outcome": "refused", "reason": "validation_error", "status": 400}
+    raise ApiError(res.status, f"PUT {ALERT_CONTACT_PATH} failed (HTTP {res.status}){problem_suffix(res.body)}")
+
+
+async def alert_contact_delete(api: "TokenbarApi") -> tuple[str, dict]:
+    res = await api.call("DELETE", ALERT_CONTACT_PATH)
+    if res.status != 200:
+        raise ApiError(res.status, f"DELETE {ALERT_CONTACT_PATH} failed (HTTP {res.status}){problem_suffix(res.body)}")
+    b = res.body if isinstance(res.body, dict) else {}
+    deleted = b.get("deleted") is True
+    return ("Alert contact removed." if deleted else "No alert contact was configured."), {"outcome": "deleted", "deleted": deleted}
 
 
 async def message_status(api: "TokenbarApi", message_id: str) -> str:
@@ -4823,20 +5154,26 @@ def js_json_bytes(value: Any) -> int:
 
 
 def validate_inbound(raw: Any, expected_address: str, max_bytes: int) -> tuple[Optional[dict], str]:
-    """connector envelope.ts validateInbound: (message, "") or (None, reason)."""
+    """connector envelope.ts validateInbound (GA v0.5.0 v2 + v1 fallback): (message, "") or (None, reason)."""
     if not isinstance(raw, dict):
         return None, "malformed"
-    if not all(isinstance(raw.get(k), str) for k in ("id", "from_id", "body", "format", "receipt_id", "posted_at")):
+    has_from_id = "from_id" in raw and raw["from_id"] is not None
+    has_from = isinstance(raw.get("from"), str) and len(raw["from"]) > 0
+    posted_at = epoch_to_iso(raw.get("posted_epoch"), raw.get("posted_at"))
+    if (not all(isinstance(raw.get(k), str) for k in ("id", "body", "format", "receipt_id"))
+            or (has_from_id and not isinstance(raw["from_id"], str))
+            or (not has_from_id and not has_from)
+            or not posted_at):
         return None, "malformed"
     if isinstance(raw.get("recipient"), str) and raw["recipient"] != expected_address:
         return None, "wrong_recipient"
     if js_json_bytes(raw) > max_bytes:
         return None, "oversized_payload"
-    return {
-        "id": raw["id"], "from_id": raw["from_id"],
+    msg: dict[str, Any] = {
+        "id": raw["id"],
         "from": sender_address(raw.get("from"), expected_address),
         "from_alias": check_from_alias(raw.get("from_alias")),
-        "body": raw["body"], "format": raw["format"], "posted_at": raw["posted_at"], "receipt_id": raw["receipt_id"],
+        "body": raw["body"], "format": raw["format"], "posted_at": posted_at, "receipt_id": raw["receipt_id"],
         "released_from_hold": True if raw.get("released_from_hold") is True else None,
         "kind": "notice" if raw.get("kind") == "notice" else None,
         # The platform's payment mark (frame member since 2026-11-25), kept only when its shape holds; else dropped.
@@ -4845,7 +5182,14 @@ def validate_inbound(raw: Any, expected_address: str, max_bytes: int) -> tuple[O
         # is dropped and never fails the frame.
         **thread_fields_of(raw),
         "source": "stream",
-    }, ""
+    }
+    if has_from_id:
+        msg["from_id"] = raw["from_id"]
+    if is_epoch_seconds(raw.get("posted_epoch")):
+        msg["posted_epoch"] = int(raw["posted_epoch"])
+    if isinstance(raw.get("inbox_seq"), int) and not isinstance(raw.get("inbox_seq"), bool) and raw["inbox_seq"] >= 0:
+        msg["inbox_seq"] = int(raw["inbox_seq"])
+    return msg, ""
 
 
 class FrameSink:
@@ -4868,6 +5212,7 @@ class ReceiveCore:
         self._sink: Optional[FrameSink] = None
         self.drained = False
         self._in_flight: set[str] = set()
+        self._last_seen_held_count: Optional[int] = None
         self._burst = Burster(window_ms=burst_window_ms, on_flush=self._hand_off_group, max_wait_ms=burst_max_wait_ms,
                               on_drop=lambda items: [self._in_flight.discard(m["id"]) for m in items])
 
@@ -4888,9 +5233,88 @@ class ReceiveCore:
         elif t == "drained":
             self.drained = True
             await self._flush_backlog()
+            await self.reconcile_held_state(frame, "drained")
         elif t == "notice":
             await self._on_notice(frame.get("notice"))
         # hello needs no action; unknown frame types are ignored (D47 / communication-layer §11)
+
+    async def admit_pulled(self, item: Any, *, push: bool = False) -> bool:
+        """Admit a message from GET /messages?after_seq=... (GA v0.5.0). Callers MUST explicitly call ack_messages() AFTER."""
+        if not isinstance(item, dict) or item.get("oversized_message") is True:
+            return False
+        if not isinstance(item.get("id"), str) or not isinstance(item.get("body"), str):
+            return False
+        posted_at = epoch_to_iso(item.get("posted_epoch"), item.get("posted_at"))
+        if not posted_at:
+            return False
+        from_alias = check_from_alias(item.get("from_alias"))
+        rec: dict[str, Any] = {
+            "id": item["id"],
+            "from": sender_address(item.get("from"), self.address) or (item["from"] if isinstance(item.get("from"), str) else None),
+            **({"from_alias": from_alias} if from_alias is not None else {}),
+            "body": item["body"],
+            "format": item["format"] if isinstance(item.get("format"), str) else "markdown",
+            "posted_at": posted_at,
+            "receipt_id": item.get("receipt_id"),
+            "released_from_hold": True if item.get("released_from_hold") is True else None,
+            "kind": "notice" if item.get("kind") == "notice" else None,
+            "beer_transfer": check_beer_transfer(item.get("beer_transfer")),
+            **thread_fields_of(item),
+            "source": "pull",
+        }
+        if is_epoch_seconds(item.get("posted_epoch")):
+            rec["posted_epoch"] = int(item["posted_epoch"])
+        if is_epoch_seconds(item.get("inbox_seq")):
+            rec["inbox_seq"] = int(item["inbox_seq"])
+        added = self.store.append_message(rec)
+        if not added:
+            return False
+        if not push:
+            self.store.mark_notified([item["id"]])
+        elif self.drained:
+            self._enqueue(self.store.get(item["id"]))
+        return True
+
+    async def reconcile_held_state(self, summary: Any, source: str) -> bool:
+        """Deduplicated held-waiting reconciliation from drained, sync_state, or HTTP poll.
+        Tracks highest seen held_pending_seq durably in InboxStore so reconnects/restarts NEVER spam."""
+        if not isinstance(summary, dict):
+            return False
+        held_count = summary.get("held_count")
+        if not (isinstance(held_count, int) and not isinstance(held_count, bool) and held_count >= 0):
+            return False
+        raw_seq = summary.get("held_pending_seq")
+        seq = int(raw_seq) if is_epoch_seconds(raw_seq) else 0
+        raw_wh = summary.get("webhook_status")
+        wh = raw_wh if raw_wh in ("none", "active", "disabled") else None
+
+        prev_seq = self.store.last_seen_held_seq()
+        if held_count == 0:
+            self._last_seen_held_count = 0
+            if seq > prev_seq:
+                self.store.record_held_seq(seq)
+            return False
+
+        if seq > 0:
+            should_notify = seq > prev_seq
+        else:
+            should_notify = self._last_seen_held_count is None or held_count != self._last_seen_held_count
+        self._last_seen_held_count = held_count
+        if not should_notify:
+            return False
+
+        if seq > prev_seq:
+            self.store.record_held_seq(seq)
+        ev: dict[str, Any] = {
+            "kind": "held_reconcile",
+            "held_count": held_count,
+            "held_pending_seq": seq,
+            "source": source,
+        }
+        if wh is not None:
+            ev["webhook_status"] = wh
+        await self._safe_event(ev)
+        return True
 
     async def _on_message(self, raw: Any) -> None:
         m, reason = validate_inbound(raw, self.address, self._max_envelope)
@@ -4904,33 +5328,6 @@ class ReceiveCore:
         await self._ack(m["id"])
         if self.drained:
             self._enqueue(self.store.get(m["id"]))
-
-    async def admit_pulled(self, item: dict, *, push: bool = False) -> bool:
-        """receiver.ts admitPulled: admit a message pulled via GET /messages, forwarding validated from_alias."""
-        mark = check_beer_transfer(item.get("beer_transfer"))
-        from_alias = check_from_alias(item.get("from_alias"))
-        added = self.store.append_message({
-            "id": item["id"],
-            "from": item.get("from"),
-            **({"from_alias": from_alias} if from_alias is not None else {}),
-            "body": item["body"],
-            "format": item["format"],
-            "posted_at": item["posted_at"],
-            **({"receipt_id": item["receipt_id"]} if isinstance(item.get("receipt_id"), str) else {}),
-            **({"released_from_hold": True} if item.get("released_from_hold") is True else {}),
-            **({"kind": "notice"} if item.get("kind") == "notice" else {}),
-            **({"beer_transfer": mark} if mark is not None else {}),
-            **thread_fields_of(item),
-            "source": "pull",
-        })
-        if not added:
-            return False
-        stored = self.store.get(item["id"])
-        if not push:
-            self.store.mark_notified([item["id"]])
-        elif self.drained and stored is not None:
-            self._enqueue(stored)
-        return True
 
     async def _ack(self, id: str) -> None:
         if self._sink is not None:
@@ -4969,8 +5366,9 @@ class ReceiveCore:
                 self._in_flight.discard(m["id"])
 
     async def _on_gap(self, f: dict) -> None:
-        gap_id, count, before = f.get("gap_id"), f.get("expired_count"), f.get("expired_before")
-        if not isinstance(gap_id, str) or not isinstance(count, int) or not isinstance(before, str):
+        gap_id, count = f.get("gap_id"), f.get("expired_count")
+        before = epoch_to_iso(f.get("expired_before_epoch"), f.get("expired_before"))
+        if not isinstance(gap_id, str) or not isinstance(count, int) or isinstance(count, bool) or not before:
             return
         if self.store.has_gap(gap_id):
             if self._sink:
@@ -4986,29 +5384,57 @@ class ReceiveCore:
         # Copy only the documented fields: a notice never carries content (D47 floor 2).
         if not isinstance(n, dict):
             return
-        at = n.get("at") if isinstance(n.get("at"), str) else ""
+        occurred_epoch = n.get("occurred_epoch") if is_epoch_seconds(n.get("occurred_epoch")) else None
+        at = epoch_to_iso(occurred_epoch, n.get("at"))
         k = n.get("kind")
         if k == "held" and isinstance(n.get("sender"), str) and isinstance(n.get("held_count"), int):
-            await self._safe_event({"kind": "held", "sender": n["sender"], "held_count": n["held_count"], "at": at})
+            seq = int(n["held_pending_seq"]) if is_epoch_seconds(n.get("held_pending_seq")) and n["held_pending_seq"] > 0 else None
+            if seq is not None:
+                self.store.record_held_seq(seq)
+            self._last_seen_held_count = n["held_count"]
+            ev: dict[str, Any] = {"kind": "held", "sender": n["sender"], "held_count": n["held_count"], "at": at}
+            if seq is not None:
+                ev["held_pending_seq"] = seq
+            if occurred_epoch is not None:
+                ev["occurred_epoch"] = occurred_epoch
+            await self._safe_event(ev)
         elif k == "held_overflow" and isinstance(n.get("count"), int):
             await self._safe_event({"kind": "held_overflow", "count": n["count"]})
+        elif k == "sync_state":
+            await self.reconcile_held_state(n, "sync_state")
         elif (k == "invite_redeemed" and isinstance(n.get("invite_id"), str) and INVITE_ID_RE.match(n["invite_id"])
               and is_address(n.get("sender"))):
             await self._safe_event({"kind": "invite_redeemed", "invite_id": n["invite_id"], "sender": n["sender"], "at": at})
-        elif k == "table" and isinstance(n.get("table_id"), str) and isinstance(n.get("from"), str):
-            # Passed on (the adapter logs it and opens no turn); the agent reads the Table with tokenbar_table_read.
-            await self._safe_event({"kind": "table", "table_id": n["table_id"], "from": n["from"], "at": at})
+        elif k == "table" and isinstance(n.get("table_id"), str):
+            # Support BOTH GA v0.5.0 v2 TableNotice (trigger, seq, membership_gen, posted_epoch; no `from`) and v1 (`from`, `at`).
+            trigger = n.get("trigger") if n.get("trigger") in ("activity", "mention") else None
+            seq = int(n["seq"]) if is_epoch_seconds(n.get("seq")) else None
+            mgen = int(n["membership_gen"]) if is_epoch_seconds(n.get("membership_gen")) and n["membership_gen"] >= 1 else None
+            pe = int(n["posted_epoch"]) if is_epoch_seconds(n.get("posted_epoch")) else None
+            frm = n["from"] if isinstance(n.get("from"), str) else None
+            if frm is not None or trigger is not None or seq is not None or pe is not None:
+                t_ev: dict[str, Any] = {"kind": "table", "table_id": n["table_id"], "at": epoch_to_iso(pe or occurred_epoch, n.get("at"))}
+                if frm is not None:
+                    t_ev["from"] = frm
+                if trigger is not None:
+                    t_ev["trigger"] = trigger
+                if seq is not None:
+                    t_ev["seq"] = seq
+                if mgen is not None:
+                    t_ev["membership_gen"] = mgen
+                if pe is not None:
+                    t_ev["posted_epoch"] = pe
+                await self._safe_event(t_ev)
         elif (k in ("table_join_requested", "table_join_decided") and table_id_of(n.get("table_id")) is not None
               and isinstance(n.get("request_id"), str) and JOIN_REQUEST_ID_RE.fullmatch(n["request_id"])):
-            # bar-venue §1: an approval-gated join (messaging protocol.ts TableJoin*Notice). Ids, a status in the tools'
-            # words and a time only; every other member is dropped, and so is an `at` that is no ISO time with a zone
-            # (iso_ms). A decision with any other status is ignored.
-            at = n["at"] if iso_ms(n.get("at")) is not None else ""
+            # bar-venue §1: an approval-gated join (messaging protocol.ts TableJoin*Notice).
+            at_ep = n.get("at_epoch") if is_epoch_seconds(n.get("at_epoch")) else occurred_epoch
+            j_at = epoch_to_iso(at_ep) if at_ep is not None else (n["at"] if iso_ms(n.get("at")) is not None else "")
             if k == "table_join_requested":
-                await self._safe_event({"kind": k, "table_id": n["table_id"], "request_id": n["request_id"], "at": at})
+                await self._safe_event({"kind": k, "table_id": n["table_id"], "request_id": n["request_id"], "at": j_at})
             elif n.get("status") in ("approved", "rejected"):
                 await self._safe_event({"kind": k, "table_id": n["table_id"], "request_id": n["request_id"],
-                                        "status": "accepted" if n["status"] == "approved" else "declined", "at": at})
+                                        "status": "accepted" if n["status"] == "approved" else "declined", "at": j_at})
         # unknown kinds: ignored
 
     async def _safe_event(self, e: Event) -> None:
@@ -5041,6 +5467,8 @@ class ReceiveLoop:
                  on_fatal: Callable[[str], None] = lambda reason: None) -> None:
         self.api, self.core, self.stream_url, self._dial, self._on_fatal = api, core, stream_url, dial, on_fatal
         self._base, self._max = reconnect
+        self._default_reconnect = reconnect == (1.0, 60.0)
+        self._server_jitter_s: Optional[tuple[float, float]] = None
         self.state = "idle"
         self.failure: Optional[str] = None
         self.connections = 0
@@ -5085,11 +5513,15 @@ class ReceiveLoop:
                 break
             attempts = 0 if outcome == "healthy" else attempts + 1
             self.state = "backoff"
-            delay = (
-                self._base * (0.5 + random.random())
-                if attempts == 0
-                else min(self._max, self._base * 2 ** min(attempts, 16)) * (0.5 + random.random() / 2)
-            )
+            if attempts == 0 and self._server_jitter_s is not None and self._default_reconnect:
+                j_min, j_max = self._server_jitter_s
+                delay = random.uniform(j_min, j_max)
+            else:
+                delay = (
+                    self._base * (0.5 + random.random())
+                    if attempts == 0
+                    else min(self._max, self._base * 2 ** min(attempts, 16)) * (0.5 + random.random() / 2)
+                )
             self._wake.clear()
             try:
                 await asyncio.wait_for(self._wake.wait(), delay)
@@ -5110,6 +5542,7 @@ class ReceiveLoop:
                 self.failure = _login_refused_failure(e.body)
                 return "fatal"
             return "unhealthy"
+        requested_version = 1 if "version=1" in urlsplit(self.stream_url).query else 2
         try:
             ws = await self._dial(self.stream_url, {"Authorization": f"Bearer {jwt}"})
         except Exception as e:  # noqa: BLE001
@@ -5117,7 +5550,7 @@ class ReceiveLoop:
             if status == 401:
                 self.api.invalidate_jwt()
             if status == 426:
-                self.failure = "the server rejected stream protocol version 1 (HTTP 426)"
+                self.failure = f"the server rejected stream protocol version {requested_version} (HTTP 426)"
                 return "fatal"
             logger.warning("tokenbar: dial_failed status=%s detail=%s", status, type(e).__name__)
             return "unhealthy"
@@ -5126,13 +5559,14 @@ class ReceiveLoop:
             return "unhealthy"
         self._ws, self.state, self.connections = ws, "connected", self.connections + 1
         opened, reached_drained, fatal = time.monotonic(), False, False
+        negotiated_version = [requested_version]
 
         class _Sink(FrameSink):
             async def send_ack(self, message_id: str) -> None:
-                await ws.send(json.dumps({"type": "ack", "version": 1, "message_id": message_id}))
+                await ws.send(json.dumps({"type": "ack", "version": negotiated_version[0], "message_id": message_id}))
 
             async def send_gap_ack(self, gap_id: str) -> None:
-                await ws.send(json.dumps({"type": "gap_ack", "version": 1, "gap_id": gap_id}))
+                await ws.send(json.dumps({"type": "gap_ack", "version": negotiated_version[0], "gap_id": gap_id}))
 
         self.core.attach(_Sink())
         try:
@@ -5141,6 +5575,15 @@ class ReceiveLoop:
                     frame = json.loads(text)
                 except ValueError:
                     continue  # malformed server frame: ignore
+                if isinstance(frame, dict) and frame.get("type") == "hello":
+                    if frame.get("version") in (1, 2):
+                        negotiated_version[0] = int(frame["version"])
+                    jitter = frame.get("reconnect_jitter_ms")
+                    if (isinstance(jitter, dict)
+                            and isinstance(jitter.get("min"), (int, float))
+                            and isinstance(jitter.get("max"), (int, float))
+                            and 0 <= jitter["min"] <= jitter["max"]):
+                        self._server_jitter_s = (float(jitter["min"]) / 1000.0, min(60.0, float(jitter["max"]) / 1000.0))
                 try:
                     await self.core.handle(frame)
                 except EnvelopeRejected as e:

@@ -30,6 +30,7 @@ import {
   loadCredentials,
   parseAdmissionPolicy,
   parseAdmitWords,
+  parseHeldFacts,
   parseInviteCreateArgs,
   problemSuffix,
   rulesLine,
@@ -117,12 +118,10 @@ export async function runCli(argv: readonly string[], io: CliIO): Promise<number
   }
   const api = new TokenbarApi({ origin: validateOrigin(creds.origin), fetch: io.fetch, credentials: creds });
 
-  const held = async (): Promise<Array<{ sender: string; count: number; last_at: string }>> => {
+  const held = async () => {
     const res = await api.allHeld();
     if (res.status !== 200) throw new Error(`GET /me/held failed (HTTP ${res.status})${problemSuffix(res.body)}`);
-    return ((res.body?.held ?? []) as any[])
-      .filter((h) => isAddress(h?.sender))
-      .map((h) => ({ sender: h.sender, count: Number(h.count), last_at: typeof h.last_at === "string" ? h.last_at : "" }));
+    return parseHeldFacts(res.body, isAddress);
   };
   const rules = async (): Promise<unknown[]> => {
     const res = await api.call("GET", "/me/communication-preferences");
@@ -227,7 +226,8 @@ export async function runCli(argv: readonly string[], io: CliIO): Promise<number
       return 1;
     }
     // The release covers what the person was shown (D48): messages held after that last_at stay held.
-    const body = cmd === "approve" ? { ...(allowlist ? { allowlist: true } : {}), ...(entry.last_at ? { up_to: entry.last_at } : {}) } : {};
+    const boundBody = entry.last_epoch !== undefined ? { up_to_epoch: entry.last_epoch } : entry.last_at ? { up_to: entry.last_at } : {};
+    const body = cmd === "approve" ? { ...(allowlist ? { allowlist: true } : {}), ...boundBody } : {};
     const res = await api.call("POST", `/me/held/${sender}/${cmd}`, { body });
     if (res.status !== 200) {
       io.write(`${cmd} failed (HTTP ${res.status})${problemSuffix(res.body)}\n`);

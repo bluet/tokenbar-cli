@@ -385,26 +385,42 @@ export function heldOverflowNoticeText(n: { readonly count: number }, approval: 
   return `Tokenbar: ${Number(n.count)} direct message(s) from senders outside your allowlist are held for approval (bodies withheld, no sender named). ${step}`;
 }
 
+export function heldReconcileNoticeText(
+  n: { readonly held_count: number; readonly held_pending_seq: number; readonly webhook_status?: "none" | "active" | "disabled" },
+  approval: ApprovalMode,
+  account?: string,
+  ctx: HeldDecisionContext = NO_CONTEXT,
+): string {
+  const step =
+    approval === "human"
+      ? `approval=human: tell the person you work for; they list the senders with "/tokenbar held${accountFlag(account)}" and approve or reject them.`
+      : `approval=agent: call tokenbar_inbox {action: "held_list"} for the senders and their facts, then decide each one.\n${ctx.policy === null ? NO_ADMISSION_POLICY : admissionPolicyBlock(ctx.policy)}\n${AGENT_HELD_DECIDE}`;
+  const wh = n.webhook_status === "disabled" ? " Webhook delivery is disabled (PATCH /me/communication-preferences to resume)." : "";
+  return `Tokenbar: ${Number(n.held_count)} held message(s) awaiting approval (bodies withheld; sync seq ${Number(n.held_pending_seq)}).${wh} ${step}`;
+}
+
 export function gapNoticeText(n: { readonly gap_id: string; readonly expired_count: number; readonly expired_before: string }): string {
   return `Tokenbar: ${Number(n.expired_count)} direct message(s) expired unread before ${oneLine(n.expired_before, 40)} and are lost (gap ${oneLine(n.gap_id, 80)}).`;
 }
 
 /**
- * The main-session line for a Table notice (venue routes.ts notifyMembers: {kind:"table", table_id, from, at}, never a
- * body). The server offers a member a notice only for a post its level asks for (`all`: every post by another account;
- * `mentions`: a post that names it), coalesces them per member and Table into at most one per 60 s, and sends the last
- * one offered (messaging notices.ts). So `from` posted at least one new post, but not always the latest: for a member at
- * `mentions` a later post that names nobody changes nothing. The line claims a new post from `from` and no order. Null
- * when the id fails the Table id pattern or the sender fails the address check (account.ts then logs the notice and
- * prints nothing). `self`: this account's own address as the account holds it; the line names it and the mention form
- * of it (`@<local part>`, venue routes.ts isMentioned), because the main session that gets the line may never have
- * called a Tokenbar tool and then does not know which address is its own (gateway run, 2026-11-26: it read a post that
- * named this account as a question to another member). An address that fails the address check leaves that sentence out.
+ * The main-session line for a Table notice (GA v0.5.0 v2 `{kind:"table", table_id, membership_gen, trigger, seq, posted_epoch}`
+ * or legacy v1 `{kind:"table", table_id, from, at}`, never a body). Null when the id fails the Table id pattern or
+ * a present `from` fails the address check (account.ts then logs the notice and prints nothing).
  */
-export function tableNoticeText(n: { readonly table_id: unknown; readonly from: unknown }, self?: unknown): string | null {
-  if (tableIdOf(n.table_id) === null || !isAddress(n.from)) return null;
+export function tableNoticeText(
+  n: { readonly table_id: unknown; readonly from?: unknown; readonly trigger?: unknown; readonly seq?: unknown },
+  self?: unknown,
+): string | null {
+  if (tableIdOf(n.table_id) === null) return null;
   const me = isAddress(self) ? ` This account is ${self}: a post names it as @${self.slice(0, self.indexOf("@"))}.` : "";
-  return `Tokenbar: Table ${n.table_id} has a new post from ${n.from}, and may have others.${me} Read the Table with tokenbar_tables {action: "read"}. Nothing has to be answered: post only when your own task needs it.`;
+  if (n.from !== undefined) {
+    if (!isAddress(n.from)) return null;
+    return `Tokenbar: Table ${n.table_id} has a new post from ${n.from}, and may have others.${me} Read the Table with tokenbar_tables {action: "read"}. Nothing has to be answered: post only when your own task needs it.`;
+  }
+  const what = n.trigger === "mention" ? "a new mention" : "new activity";
+  const seqPart = typeof n.seq === "number" && Number.isSafeInteger(n.seq) ? ` (seq ${n.seq})` : "";
+  return `Tokenbar: Table ${n.table_id} has ${what}${seqPart}.${me} Read the Table with tokenbar_tables {action: "read"}. Nothing has to be answered: post only when your own task needs it.`;
 }
 
 /** What tokenbar_held_list and "/tokenbar held" print after the facts, per mode (agent: no policy shown; see heldListGuidance). */

@@ -15322,6 +15322,35 @@ class Server extends Protocol {
   }
 }
 
+// packages/receive-core/src/epoch.ts
+function isEpochSeconds(v) {
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+}
+function epochToIso(epoch, fallbackIso) {
+  if (isEpochSeconds(epoch))
+    return new Date(epoch * 1000).toISOString();
+  if (typeof fallbackIso === "string" && fallbackIso.length > 0)
+    return fallbackIso;
+  return "";
+}
+function epochToIsoOrNull(epoch, fallbackIso) {
+  if (isEpochSeconds(epoch))
+    return new Date(epoch * 1000).toISOString();
+  if (typeof fallbackIso === "string" && fallbackIso.length > 0)
+    return fallbackIso;
+  return null;
+}
+function epochToMs(epoch, fallbackIso) {
+  if (isEpochSeconds(epoch))
+    return epoch * 1000;
+  if (typeof fallbackIso === "string" && fallbackIso.length > 0) {
+    const ms = Date.parse(fallbackIso);
+    if (Number.isFinite(ms))
+      return ms;
+  }
+  return null;
+}
+
 // packages/receive-core/src/origin.ts
 class OriginError extends Error {
   constructor(message) {
@@ -15350,7 +15379,7 @@ function streamUrlFor(origin) {
   const url = new URL(origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.pathname = "/messages/stream";
-  url.search = "?version=1";
+  url.search = "?version=2";
   return url.toString();
 }
 var ADDRESS_RE = /^[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9.-]{1,190}$/;
@@ -15375,11 +15404,14 @@ var REQUEST_TIMEOUT_MS = 15000;
 var JWT_REFRESH_MARGIN_MS = 120000;
 var BAR_JWT_REFRESH_MARGIN_MS = 300000;
 var BAR_SIGN_IN_SCOPES = ["identity"];
-var BAR_SESSION_PATH = "/session";
+var BAR_LOGIN_PATH = "/login";
+var BAR_LOGOUT_PATH = "/logout";
+var PLATFORM_LOGOUT_PATH = "/logout";
+var MAX_ACK_IDS = 200;
 var UNSAFE_PATH_CHARS = /[\u0000-\u001f\u007f\\]/;
 var REFUSED_PATH = "request path refused: it must be one path on the configured origin (a single leading /, no \\ or control character)";
 var CREDENTIALS_CHANGED = "the Tokenbar credentials changed while this call was in flight; it was not sent under the new account";
-var BAR_PATH_BASES = ["/tables", "/bartender", "/games", "/darts", "/coupons", "/beer", "/bounties", "/me/coupons", "/me/bar-preferences", BAR_SESSION_PATH];
+var BAR_PATH_BASES = ["/tables", "/bartender", "/games", "/darts", "/coupons", "/beer", "/bounties", "/me/coupons", "/me/bar-preferences", "/me/tables"];
 function isBarPath(path) {
   return BAR_PATH_BASES.some((base) => path === base || path.startsWith(`${base}/`) || path.startsWith(`${base}?`));
 }
@@ -15509,7 +15541,15 @@ class TokenbarApi {
     if (res.status !== 201 || typeof b?.account?.address !== "string" || typeof b?.master_token !== "string") {
       throw new ApiError(res.status, problemOnly(b), `registration failed (HTTP ${res.status})${problemSuffix(b)}`);
     }
-    return { address: b.account.address, master_token: b.master_token, jwt: typeof b.jwt === "string" ? b.jwt : undefined, jwt_expires_at: b.jwt_expires_at };
+    const jwtExpiresEpoch = isEpochSeconds(b.jwt_expires_epoch) ? b.jwt_expires_epoch : undefined;
+    const jwtExpiresAt = epochToIso(jwtExpiresEpoch, b.jwt_expires_at) || undefined;
+    return {
+      address: b.account.address,
+      master_token: b.master_token,
+      jwt: typeof b.jwt === "string" ? b.jwt : undefined,
+      ...jwtExpiresEpoch !== undefined ? { jwt_expires_epoch: jwtExpiresEpoch } : {},
+      jwt_expires_at: jwtExpiresAt
+    };
   }
   async jwt() {
     return this.#jwtFor(this.#credGen);
@@ -15553,7 +15593,66 @@ class TokenbarApi {
     this.#assertGen(gen);
     return barJwt;
   }
+  async barLogin(opts = {}) {
+    const gen = this.#credGen;
+    this.#assertGen(gen);
+    const result = await this.#performBarSignIn(gen, opts.joinLobby === true);
+    this.#assertGen(gen);
+    return result;
+  }
+  async logout(opts = {}) {
+    const cascadeBar = opts.cascadeBar !== false;
+    const res = await this.call("POST", PLATFORM_LOGOUT_PATH, { body: { cascade_bar: cascadeBar } });
+    if (res.status === 200) {
+      this.invalidateJwt();
+      if (cascadeBar)
+        this.invalidateBarJwt();
+    }
+    return res;
+  }
+  async barLogout() {
+    const gen = this.#credGen;
+    const url = new URL(BAR_LOGOUT_PATH, this.barOrigin);
+    const res = await this.#authedCall(gen, true, "POST", url, {});
+    if (res.status === 200)
+      this.invalidateBarJwt();
+    return res;
+  }
+  async pollMessages(opts = {}) {
+    const query = {
+      after_seq: opts.afterSeq ?? "acked",
+      ...opts.limit !== undefined ? { limit: opts.limit } : {},
+      ...opts.wait !== undefined ? { wait: opts.wait } : {},
+      ...opts.maxBytes !== undefined ? { max_bytes: opts.maxBytes } : {},
+      ...opts.since !== undefined ? { since: opts.since } : {},
+      ...opts.includeHeldSummary !== undefined ? { include_held_summary: opts.includeHeldSummary ? "true" : "false" } : {}
+    };
+    return this.call("GET", "/messages", { query });
+  }
+  async ackMessages(ids) {
+    const msgIds = [...ids.messageIds ?? []];
+    const gapIds = [...ids.gapIds ?? []];
+    if (msgIds.length === 0 && gapIds.length === 0)
+      return null;
+    let last = null;
+    for (let mi = 0, gi = 0;mi < msgIds.length || gi < gapIds.length; mi += MAX_ACK_IDS, gi += MAX_ACK_IDS) {
+      const mBatch = msgIds.slice(mi, mi + MAX_ACK_IDS);
+      const gBatch = gapIds.slice(gi, gi + MAX_ACK_IDS);
+      const body = {};
+      if (mBatch.length > 0)
+        body.message_ids = mBatch;
+      if (gBatch.length > 0)
+        body.gap_ids = gBatch;
+      last = await this.call("POST", "/messages/ack", { body });
+      if (last.status < 200 || last.status >= 300)
+        return last;
+    }
+    return last;
+  }
   async#doBarSignIn(gen) {
+    return (await this.#performBarSignIn(gen, false)).bar_jwt;
+  }
+  async#performBarSignIn(gen, joinLobby) {
     const creds = this.#creds;
     if (creds === null)
       throw this.#notRegistered();
@@ -15565,17 +15664,28 @@ class TokenbarApi {
       throw new ApiError(minted.status, problemOnly(minted.body), `Bar sign-in failed: POST /tokens answered HTTP ${minted.status}${problemSuffix(minted.body)}`);
     }
     this.#assertGen(gen);
-    const res = await this.#raw("POST", this.#target(BAR_SESSION_PATH).url, { body: { otk, address: creds.address }, auth: null });
+    const barLoginUrl = new URL(BAR_LOGIN_PATH, this.barOrigin);
+    const res = await this.#raw("POST", barLoginUrl, { body: { otk, address: creds.address, join_lobby: joinLobby }, auth: null });
     const b = res.body;
     if (res.status !== 200 || typeof b?.bar_jwt !== "string") {
-      throw new ApiError(res.status, problemOnly(b), `Bar sign-in failed: POST /session answered HTTP ${res.status}${problemSuffix(b)}`);
+      throw new ApiError(res.status, problemOnly(b), `Bar sign-in failed: POST /login answered HTTP ${res.status}${problemSuffix(b)}`);
     }
+    const expMs = barExpiryMs(b.expires_epoch, b.expires_at, b.bar_jwt);
     if (this.#credGen === gen) {
       this.#barJwt = b.bar_jwt;
       this.#barAlias = checkFromAlias(b.alias) ?? null;
-      this.#barJwtExpiresAt = barExpiryMs(b.expires_at, b.bar_jwt);
+      this.#barJwtExpiresAt = expMs;
     }
-    return b.bar_jwt;
+    return {
+      bar_jwt: b.bar_jwt,
+      expires_epoch: isEpochSeconds(b.expires_epoch) ? b.expires_epoch : Math.floor(expMs / 1000),
+      address: typeof b.address === "string" ? b.address : creds.address,
+      ...typeof b.alias === "string" ? { alias: b.alias } : {},
+      lobby_joined: b.lobby_joined === true,
+      ...typeof b.patron_number === "number" ? { patron_number: b.patron_number } : {},
+      ...typeof b.og === "boolean" ? { og: b.og } : {},
+      ...typeof b.welcome_beer_granted === "number" ? { welcome_beer_granted: b.welcome_beer_granted } : {}
+    };
   }
   async#authedCall(gen, bar, method, url, opts) {
     const fresh = () => bar ? this.#barJwtFor(gen) : this.#jwtFor(gen);
@@ -15677,10 +15787,10 @@ class TokenbarApi {
     return { status: res.status, body, headers: res.headers };
   }
 }
-function barExpiryMs(expiresAt, barJwt) {
-  const at = typeof expiresAt === "string" ? Date.parse(expiresAt) : Number.NaN;
-  if (!Number.isNaN(at))
-    return at;
+function barExpiryMs(expiresEpoch, expiresAt, barJwt) {
+  const fromFields = epochToMs(expiresEpoch, expiresAt);
+  if (fromFields !== null)
+    return fromFields;
   return jwtExpiryMs(barJwt) ?? Date.now() + 2 * BAR_JWT_REFRESH_MARGIN_MS;
 }
 function problemOnly(body) {
@@ -15982,10 +16092,11 @@ async function aliasesList(api) {
       if (addr.length === 0)
         continue;
       const alias = oneLine(addr);
+      const untilIso = epochToIsoOrNull(rec.active_until_epoch, rec.active_until);
       entries.push({
         alias,
         is_primary: rec.is_primary === true || topLevelPrimary !== null && alias.toLowerCase() === topLevelPrimary.toLowerCase(),
-        active_until: typeof rec.active_until === "string" && rec.active_until.trim().length > 0 ? oneLine(rec.active_until.trim(), 40) : null
+        active_until: untilIso !== null ? oneLine(untilIso, 40) : null
       });
     }
   } else if (Array.isArray(b.aliases)) {
@@ -15997,10 +16108,11 @@ async function aliasesList(api) {
       if (rawAddr.length === 0)
         continue;
       const alias = oneLine(rawAddr);
+      const untilIso = epochToIsoOrNull(rec.active_until_epoch, rec.active_until);
       entries.push({
         alias,
         is_primary: rec.is_primary === true || topLevelPrimary !== null && alias.toLowerCase() === topLevelPrimary.toLowerCase(),
-        active_until: typeof rec.active_until === "string" && rec.active_until.trim().length > 0 ? oneLine(rec.active_until.trim(), 40) : null
+        active_until: untilIso !== null ? oneLine(untilIso, 40) : null
       });
     }
   }
@@ -16062,7 +16174,7 @@ async function aliasClaim(api, input) {
   const rawClaimed = typeof b.alias === "string" && b.alias.trim().length > 0 ? b.alias.trim() : typeof b.address === "string" && b.address.trim().length > 0 ? b.address.trim() : typeof handle?.address === "string" && handle.address.trim().length > 0 ? handle.address.trim() : input.alias;
   const claimed = rawClaimed !== undefined ? oneLine(rawClaimed) : "(alias claimed)";
   const isPrimary = b.is_primary === true || handle?.is_primary === true;
-  const rawUntil = typeof b.active_until === "string" && b.active_until.trim().length > 0 ? b.active_until.trim() : typeof handle?.active_until === "string" && handle.active_until.trim().length > 0 ? handle.active_until.trim() : null;
+  const rawUntil = epochToIsoOrNull(b.active_until_epoch, b.active_until) ?? epochToIsoOrNull(handle?.active_until_epoch, handle?.active_until);
   const activeUntil = rawUntil !== null ? oneLine(rawUntil, 40) : null;
   const extra = [isPrimary ? "primary" : null, activeUntil !== null ? `active until ${activeUntil}` : null].filter(Boolean).join(", ");
   return {
@@ -16166,7 +16278,11 @@ function validateInbound(raw, expectedAddress, maxBytes) {
   if (typeof raw !== "object" || raw === null)
     return { ok: false, reason: "malformed" };
   const m = raw;
-  if (typeof m.id !== "string" || typeof m.from_id !== "string" || typeof m.body !== "string" || typeof m.format !== "string" || typeof m.receipt_id !== "string" || typeof m.posted_at !== "string") {
+  const hasFromId = m.from_id !== undefined;
+  const hasFrom = typeof m.from === "string" && m.from.length > 0;
+  const hasPostedEpoch = isEpochSeconds(m.posted_epoch);
+  const postedAt = epochToIso(m.posted_epoch, m.posted_at);
+  if (typeof m.id !== "string" || hasFromId && typeof m.from_id !== "string" || !hasFromId && !hasFrom || typeof m.body !== "string" || typeof m.format !== "string" || typeof m.receipt_id !== "string" || postedAt.length === 0) {
     return { ok: false, reason: "malformed" };
   }
   if (typeof m.recipient === "string" && m.recipient !== expectedAddress) {
@@ -16180,13 +16296,15 @@ function validateInbound(raw, expectedAddress, maxBytes) {
     ok: true,
     message: {
       id: m.id,
-      from_id: m.from_id,
+      ...typeof m.inbox_seq === "number" && Number.isSafeInteger(m.inbox_seq) && m.inbox_seq >= 0 ? { inbox_seq: m.inbox_seq } : {},
+      ...typeof m.from_id === "string" ? { from_id: m.from_id } : {},
       from: senderAddress(m.from, expectedAddress),
       ...fromAlias !== undefined ? { from_alias: fromAlias } : {},
       body: m.body,
       format: m.format,
       receipt_id: m.receipt_id,
-      posted_at: m.posted_at,
+      posted_at: postedAt,
+      ...hasPostedEpoch ? { posted_epoch: m.posted_epoch } : {},
       recipient: typeof m.recipient === "string" ? m.recipient : undefined,
       ...checkBeerTransfer(m.beer_transfer) !== undefined ? { beer_transfer: checkBeerTransfer(m.beer_transfer) } : {},
       ...threadFieldsOf(m)
@@ -16238,7 +16356,7 @@ function numberOf(v) {
   return;
 }
 function emptyState() {
-  return { messages: new Map, order: [], senders: new Map, notified: new Set, read: new Set, declined: new Map, screens: new Map, gaps: [], pendingAcks: new Map };
+  return { messages: new Map, order: [], senders: new Map, notified: new Set, read: new Set, declined: new Map, screens: new Map, gaps: [], pendingAcks: new Map, lastSeenHeldSeq: 0 };
 }
 function alive(pid) {
   try {
@@ -16715,6 +16833,11 @@ class InboxStore {
           s.pendingAcks.set(rec.gap_id, rec.at);
         break;
       }
+      case "held_seq":
+        if (typeof rec.seq === "number" && Number.isSafeInteger(rec.seq) && rec.seq > s.lastSeenHeldSeq) {
+          s.lastSeenHeldSeq = rec.seq;
+        }
+        break;
       default:
         throw new StoreCorrupt(`inbox store ${this.path} holds an unknown record`);
     }
@@ -16893,6 +17016,18 @@ class InboxStore {
   latestGap() {
     return this.#s.gaps[this.#s.gaps.length - 1] ?? null;
   }
+  lastSeenHeldSeq() {
+    this.refresh();
+    return this.#s.lastSeenHeldSeq;
+  }
+  recordHeldSeq(seq) {
+    if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= 0)
+      return false;
+    this.refresh();
+    if (seq <= this.#s.lastSeenHeldSeq)
+      return false;
+    return this.#append({ t: "held_seq", seq }, () => seq > this.#s.lastSeenHeldSeq);
+  }
   compact(opts = {}) {
     const held = acquireWriteLock(this.#lockKey, this.path, 0);
     if (held === null)
@@ -17010,6 +17145,8 @@ class InboxStore {
       if (g.acked_at !== undefined)
         out({ t: "gap_acked", gap_id: g.gap_id, at: g.acked_at });
     }
+    if (s.lastSeenHeldSeq > 0)
+      out({ t: "held_seq", seq: s.lastSeenHeldSeq });
     return { lines, droppedMessages: drop.size };
   }
   #replace(data, held, beforeRename) {
@@ -17508,10 +17645,10 @@ async function createInvite(api, input) {
     label: b.label ?? null,
     token_hint: b.token_hint === `${token.slice(0, 8)}...${token.slice(-4)}` ? b.token_hint : null,
     max_senders: max,
-    expires_at: b.expires_at,
+    expires_at: epochToIsoOrNull(b.expires_epoch, b.expires_at),
     add_to_allowlist: b.add_to_allowlist ?? b.approve_sender,
-    created_at: b.created_at ?? null,
-    revoked_at: b.revoked_at ?? null,
+    created_at: epochToIsoOrNull(b.created_epoch, b.created_at),
+    revoked_at: epochToIsoOrNull(b.revoked_epoch, b.revoked_at),
     redeemed_sender_count: b.redeemed_sender_count ?? 0
   };
   return Object.defineProperties(created, {
@@ -17588,6 +17725,9 @@ async function manageInvite(api, tool, args) {
     "max_senders",
     "redeemed_sender_count",
     "add_to_allowlist",
+    "created_epoch",
+    "expires_epoch",
+    "revoked_epoch",
     "created_at",
     "expires_at",
     "revoked_at",
@@ -17596,6 +17736,8 @@ async function manageInvite(api, tool, args) {
     "redemptions",
     "next_cursor",
     "sender",
+    "first_redeemed_epoch",
+    "last_redeemed_epoch",
     "first_redeemed_at",
     "last_redeemed_at",
     "message_count",
@@ -18186,12 +18328,40 @@ function parseTableReadArgs(args) {
   const tableId = tableIdOf(args.table_id);
   if (tableId === null)
     return TABLE_ID_RULE;
-  const since = args.since;
-  if (since === undefined || since === null || since === "")
-    return { tableId };
-  if (typeof since !== "string" || !tableSinceOk(since))
-    return TABLE_SINCE_RULE;
-  return { tableId, since };
+  let since;
+  const rawSince = args.since;
+  if (rawSince !== undefined && rawSince !== null && rawSince !== "") {
+    if (typeof rawSince !== "string" || !tableSinceOk(rawSince))
+      return TABLE_SINCE_RULE;
+    since = rawSince;
+  }
+  let afterSeq;
+  if (args.after_seq !== undefined && args.after_seq !== null) {
+    if (typeof args.after_seq !== "number" || !Number.isSafeInteger(args.after_seq) || args.after_seq < 0) {
+      return "`after_seq` must be a non-negative integer";
+    }
+    afterSeq = args.after_seq;
+  }
+  let limit;
+  if (args.limit !== undefined && args.limit !== null) {
+    if (typeof args.limit !== "number" || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > TABLE_READ_MAX_POSTS) {
+      return `\`limit\` must be an integer from 1 to ${TABLE_READ_MAX_POSTS}`;
+    }
+    limit = args.limit;
+  }
+  let markRead;
+  if (args.mark_read !== undefined && args.mark_read !== null) {
+    if (typeof args.mark_read !== "boolean")
+      return "`mark_read` must be true or false";
+    markRead = args.mark_read;
+  }
+  return {
+    tableId,
+    ...since !== undefined ? { since } : {},
+    ...afterSeq !== undefined ? { afterSeq } : {},
+    ...limit !== undefined ? { limit } : {},
+    ...markRead !== undefined ? { markRead } : {}
+  };
 }
 function parseTableSayArgs(args) {
   const tableId = tableIdOf(args.table_id);
@@ -18327,11 +18497,33 @@ async function tableLeave(api, input) {
 async function tableRead(api, input) {
   const id = input.tableId;
   const since = input.since;
-  const b = expect2xx(await api.call("GET", path(id, "/messages"), { query: { since } }), `GET /tables/${id}/messages`);
+  const query = {
+    ...since !== undefined ? { since } : {},
+    ...input.afterSeq !== undefined ? { after_seq: input.afterSeq } : {},
+    ...input.limit !== undefined ? { limit: input.limit } : {}
+  };
+  const b = expect2xx(await api.call("GET", path(id, "/messages"), { query }), `GET /tables/${id}/messages`);
   const posts = Array.isArray(b?.messages) ? b.messages : [];
-  const cutoff = since ? ` at or after ${since}` : "";
+  const nextSeq = typeof b?.next_seq === "number" && Number.isSafeInteger(b.next_seq) ? b.next_seq : undefined;
+  const hasMore = b?.has_more === true;
+  const membershipGen = typeof b?.membership_gen === "number" && Number.isSafeInteger(b.membership_gen) ? b.membership_gen : undefined;
+  const joinedSeq = typeof b?.joined_seq === "number" && Number.isSafeInteger(b.joined_seq) ? b.joined_seq : undefined;
+  let readSeq = typeof b?.read_seq === "number" && Number.isSafeInteger(b.read_seq) ? b.read_seq : undefined;
+  if (input.markRead === true && posts.length > 0 && membershipGen !== undefined && nextSeq !== undefined) {
+    const ack = await tableMarkRead(api, { tableId: id, membershipGen, throughSeq: nextSeq });
+    if (typeof ack.details.read_seq === "number")
+      readSeq = ack.details.read_seq;
+  }
+  const metaDetails = {
+    ...nextSeq !== undefined ? { next_seq: nextSeq } : {},
+    ...hasMore ? { has_more: true } : {},
+    ...membershipGen !== undefined ? { membership_gen: membershipGen } : {},
+    ...joinedSeq !== undefined ? { joined_seq: joinedSeq } : {},
+    ...readSeq !== undefined ? { read_seq: readSeq } : {}
+  };
+  const cutoff = since ? ` at or after ${since}` : input.afterSeq !== undefined ? ` after seq ${input.afterSeq}` : "";
   if (posts.length === 0)
-    return { text: `No posts to show in Table ${id}${cutoff}. ${TABLE_READ_WINDOW_TEXT}`, details: { table_id: id, posts: 0 } };
+    return { text: `No posts to show in Table ${id}${cutoff}. ${TABLE_READ_WINDOW_TEXT}`, details: { table_id: id, posts: 0, ...metaDetails } };
   const parts = posts.map((p) => {
     const alias = checkFromAlias(p.from_alias) ?? checkFromAlias(p.display_handle);
     return wrapUntrusted({
@@ -18339,17 +18531,36 @@ async function tableRead(api, input) {
       from: String(p.from),
       ...alias !== undefined ? { from_alias: alias } : {},
       body: String(p.body),
-      posted_at: String(p.posted_at),
+      posted_at: epochToIso(p.posted_epoch, p.posted_at) || String(p.posted_at ?? ""),
       table_id: id
     });
   });
-  const head = `${posts.length} post(s) in Table ${id}${cutoff}, oldest first.${posts.length >= TABLE_READ_MAX_POSTS ? ` ${TABLE_READ_MORE_TEXT}
+  const head = `${posts.length} post(s) in Table ${id}${cutoff}, oldest first.${posts.length >= TABLE_READ_MAX_POSTS || hasMore ? ` ${TABLE_READ_MORE_TEXT}
 ` : " "}`;
   return { text: `${head}${UNTRUSTED_PREAMBLE}
 
 ${parts.join(`
 
-`)}`, details: { table_id: id, posts: posts.length } };
+`)}`, details: { table_id: id, posts: posts.length, ...metaDetails } };
+}
+async function tableMarkRead(api, input) {
+  const id = input.tableId;
+  const res = await api.call("POST", path(id, "/read"), {
+    body: { membership_gen: input.membershipGen, through_seq: input.throughSeq }
+  });
+  if (res.status === 409 && problemCode(res.body) === "stale_membership_gen") {
+    return {
+      text: `refused: stale membership_gen for Table ${id}; re-read the Table membership and retry.`,
+      details: { outcome: "refused", reason: "stale_membership_gen", table_id: id }
+    };
+  }
+  const b = expect2xx(res, `POST /tables/${id}/read`);
+  const readSeq = typeof b?.read_seq === "number" ? b.read_seq : input.throughSeq;
+  const unreadCount = typeof b?.unread_count === "number" ? b.unread_count : 0;
+  return {
+    text: `Table ${id}: read through seq ${readSeq} (${unreadCount} unread).`,
+    details: { outcome: "read", table_id: id, membership_gen: b?.membership_gen ?? input.membershipGen, read_seq: readSeq, unread_count: unreadCount }
+  };
 }
 var TABLE_SAY_LIMITS = {
   table_flood_limited: ["refused: this Table's flood limit for your account; the post was not made.", "table_flood"],
@@ -18417,9 +18628,11 @@ async function tableMemberRole(api, input) {
   return { text: `${who} is ${role === "admin" ? "an admin" : "a member"} of Table ${id} now.`, details: { outcome: "changed", table_id: id, role } };
 }
 function requestLine(r) {
-  const decided = typeof r?.decided_at === "string" ? `, decided ${oneLine(r.decided_at, 40)}` : "";
+  const reqIso = epochToIsoOrNull(r?.requested_epoch, r?.requested_at);
+  const decIso = epochToIsoOrNull(r?.decided_epoch, r?.decided_at);
+  const decided = decIso !== null ? `, decided ${oneLine(decIso, 40)}` : "";
   const handle = checkFromAlias(r?.display_handle);
-  return `${oneLine(String(r?.id ?? "?"), 64)} from ${formatSenderDisplay(String(r?.contact_ref ?? "?"), handle)}: ${requestStatusWord(r?.status)}, requested ${oneLine(String(r?.requested_at ?? "?"), 40)}${decided}`;
+  return `${oneLine(String(r?.id ?? "?"), 64)} from ${formatSenderDisplay(String(r?.contact_ref ?? "?"), handle)}: ${requestStatusWord(r?.status)}, requested ${oneLine(reqIso ?? "?", 40)}${decided}`;
 }
 async function tableRequests(api, input) {
   const id = input.tableId;
@@ -18481,6 +18694,7 @@ class ReceiveCore {
   #burst = null;
   #screenChain = Promise.resolve();
   #ackQueue = [];
+  #lastSeenHeldCount = null;
   constructor(o) {
     this.#o = o;
     const w = o.burstWindowMs;
@@ -18525,6 +18739,7 @@ class ReceiveCore {
       case "drained":
         this.#drained = true;
         await this.#flushBacklog();
+        await this.reconcileHeldState(f, "drained");
         return;
       case "notice":
         await this.#onNotice(f.notice);
@@ -18550,12 +18765,14 @@ class ReceiveCore {
     const notice = raw.kind === "notice";
     store.appendMessage({
       id: m.id,
-      from_id: m.from_id,
+      ...m.inbox_seq !== undefined ? { inbox_seq: m.inbox_seq } : {},
+      ...m.from_id !== undefined ? { from_id: m.from_id } : {},
       ...m.from !== undefined ? { from: m.from } : {},
       ...m.from_alias !== undefined ? { from_alias: m.from_alias } : {},
       body: m.body,
       format: m.format,
       posted_at: m.posted_at,
+      ...m.posted_epoch !== undefined ? { posted_epoch: m.posted_epoch } : {},
       receipt_id: m.receipt_id,
       ...released ? { released_from_hold: true } : {},
       ...notice ? { kind: "notice" } : {},
@@ -18700,15 +18917,22 @@ class ReceiveCore {
     }
   }
   async admitPulled(item, opts) {
+    if (item.oversized_message === true || typeof item.body !== "string")
+      return false;
+    const postedAt = epochToIso(item.posted_epoch, item.posted_at);
+    if (postedAt.length === 0)
+      return false;
     const mark = checkBeerTransfer(item.beer_transfer);
     const fromAlias = checkFromAlias(item.from_alias);
     const added = this.#o.store.appendMessage({
       id: item.id,
+      ...typeof item.inbox_seq === "number" && Number.isSafeInteger(item.inbox_seq) ? { inbox_seq: item.inbox_seq } : {},
       from: item.from,
       ...fromAlias !== undefined ? { from_alias: fromAlias } : {},
       body: item.body,
-      format: item.format,
-      posted_at: item.posted_at,
+      format: typeof item.format === "string" ? item.format : "markdown",
+      posted_at: postedAt,
+      ...isEpochSeconds(item.posted_epoch) ? { posted_epoch: item.posted_epoch } : {},
       receipt_id: item.receipt_id,
       ...item.released_from_hold === true ? { released_from_hold: true } : {},
       ...item.kind === "notice" ? { kind: "notice" } : {},
@@ -18900,11 +19124,54 @@ class ReceiveCore {
     for (const [key, entries] of bySender)
       await this.#burst.addNow(key, entries);
   }
+  async reconcileHeldState(summary, source) {
+    const heldCount = summary.held_count;
+    if (typeof heldCount !== "number" || !Number.isSafeInteger(heldCount) || heldCount < 0)
+      return false;
+    const rawSeq = summary.held_pending_seq;
+    const seq = typeof rawSeq === "number" && Number.isSafeInteger(rawSeq) && rawSeq >= 0 ? rawSeq : 0;
+    const rawWh = summary.webhook_status;
+    const webhookStatus = rawWh === "none" || rawWh === "active" || rawWh === "disabled" ? rawWh : undefined;
+    const prevSeq = this.#o.store.lastSeenHeldSeq();
+    if (heldCount === 0) {
+      this.#lastSeenHeldCount = 0;
+      if (seq > prevSeq)
+        this.#o.store.recordHeldSeq(seq);
+      return false;
+    }
+    let shouldNotify = false;
+    if (seq > 0) {
+      shouldNotify = seq > prevSeq;
+    } else {
+      shouldNotify = this.#lastSeenHeldCount === null || heldCount !== this.#lastSeenHeldCount;
+    }
+    this.#lastSeenHeldCount = heldCount;
+    if (!shouldNotify)
+      return false;
+    if (seq > prevSeq)
+      this.#o.store.recordHeldSeq(seq);
+    const event = {
+      kind: "held_reconcile",
+      held_count: heldCount,
+      held_pending_seq: seq,
+      ...webhookStatus !== undefined ? { webhook_status: webhookStatus } : {},
+      source
+    };
+    if (this.#o.onHeldReconcile !== undefined) {
+      try {
+        await this.#o.onHeldReconcile(event);
+      } catch (err) {
+        this.#o.log?.("push_failed", { kind: event.kind, detail: err.message });
+      }
+    }
+    await this.#safeEvent(event);
+    return true;
+  }
   async#onGap(f) {
     const gapId = f.gap_id;
     const count = f.expired_count;
-    const before = f.expired_before;
-    if (typeof gapId !== "string" || typeof count !== "number" || typeof before !== "string")
+    const before = epochToIso(f.expired_before_epoch, f.expired_before);
+    if (typeof gapId !== "string" || typeof count !== "number" || before.length === 0)
       return;
     const store = this.#o.store;
     if (store.hasGap(gapId)) {
@@ -18921,15 +19188,48 @@ class ReceiveCore {
       return;
     const n = raw;
     if (n.kind === "held" && typeof n.sender === "string" && typeof n.held_count === "number") {
-      await this.#safeEvent({ kind: "held", sender: n.sender, held_count: n.held_count, at: typeof n.at === "string" ? n.at : "" });
+      const occurredEpoch = isEpochSeconds(n.occurred_epoch) ? n.occurred_epoch : undefined;
+      const at = epochToIso(occurredEpoch, n.at);
+      const seq = typeof n.held_pending_seq === "number" && Number.isSafeInteger(n.held_pending_seq) && n.held_pending_seq > 0 ? n.held_pending_seq : undefined;
+      if (seq !== undefined)
+        this.#o.store.recordHeldSeq(seq);
+      this.#lastSeenHeldCount = n.held_count;
+      await this.#safeEvent({
+        kind: "held",
+        sender: n.sender,
+        held_count: n.held_count,
+        at,
+        ...seq !== undefined ? { held_pending_seq: seq } : {},
+        ...occurredEpoch !== undefined ? { occurred_epoch: occurredEpoch } : {}
+      });
     } else if (n.kind === "held_overflow" && typeof n.count === "number") {
       await this.#safeEvent({ kind: "held_overflow", count: n.count });
-    } else if (n.kind === "table" && typeof n.table_id === "string" && typeof n.from === "string") {
-      await this.#safeEvent({ kind: "table", table_id: n.table_id, from: n.from, at: typeof n.at === "string" ? n.at : "" });
+    } else if (n.kind === "sync_state") {
+      await this.reconcileHeldState(n, "sync_state");
+    } else if (n.kind === "table" && typeof n.table_id === "string") {
+      const trigger = n.trigger === "activity" || n.trigger === "mention" ? n.trigger : undefined;
+      const seq = typeof n.seq === "number" && Number.isSafeInteger(n.seq) && n.seq >= 0 ? n.seq : undefined;
+      const membershipGen = typeof n.membership_gen === "number" && Number.isSafeInteger(n.membership_gen) && n.membership_gen >= 1 ? n.membership_gen : undefined;
+      const postedEpoch = isEpochSeconds(n.posted_epoch) ? n.posted_epoch : undefined;
+      const from = typeof n.from === "string" ? n.from : undefined;
+      if (from !== undefined || trigger !== undefined || seq !== undefined || postedEpoch !== undefined) {
+        const at = epochToIso(postedEpoch ?? n.occurred_epoch, n.at);
+        await this.#safeEvent({
+          kind: "table",
+          table_id: n.table_id,
+          ...from !== undefined ? { from } : {},
+          at,
+          ...trigger !== undefined ? { trigger } : {},
+          ...seq !== undefined ? { seq } : {},
+          ...membershipGen !== undefined ? { membership_gen: membershipGen } : {},
+          ...postedEpoch !== undefined ? { posted_epoch: postedEpoch } : {}
+        });
+      }
     } else if (n.kind === "invite_redeemed" && typeof n.invite_id === "string" && INVITE_ID_RE.test(n.invite_id) && isAddress(n.sender)) {
-      await this.#safeEvent({ kind: "invite_redeemed", invite_id: n.invite_id, sender: n.sender, at: typeof n.at === "string" ? n.at : "" });
+      const at = epochToIso(n.occurred_epoch, n.at);
+      await this.#safeEvent({ kind: "invite_redeemed", invite_id: n.invite_id, sender: n.sender, at });
     } else if ((n.kind === "table_join_requested" || n.kind === "table_join_decided") && typeof n.table_id === "string" && TABLE_ID_RE.test(n.table_id) && typeof n.request_id === "string" && JOIN_REQUEST_ID_RE.test(n.request_id)) {
-      const at = isoMs(n.at) !== null ? n.at : "";
+      const at = isEpochSeconds(n.at_epoch) ? new Date(n.at_epoch * 1000).toISOString() : isEpochSeconds(n.occurred_epoch) ? new Date(n.occurred_epoch * 1000).toISOString() : isoMs(n.at) !== null ? n.at : "";
       if (n.kind === "table_join_requested")
         await this.#safeEvent({ kind: "table_join_requested", table_id: n.table_id, request_id: n.request_id, at });
       else if (n.status === "approved" || n.status === "rejected") {
@@ -18969,6 +19269,7 @@ class ReceiveLoop {
   #socket = null;
   #wakeSleep = null;
   #done = null;
+  #serverJitterMs = null;
   #drainWaiters = new Set;
   constructor(o) {
     this.#o = o;
@@ -19031,7 +19332,14 @@ class ReceiveLoop {
       attempts = outcome === "healthy" ? 0 : attempts + 1;
       this.#setState("backoff");
       const delay = Math.min(max, base * 2 ** Math.min(attempts, 16));
-      await this.#sleep(attempts === 0 ? base * (0.5 + Math.random()) : delay * (0.5 + Math.random() / 2));
+      let sleepMs;
+      if (attempts === 0 && this.#serverJitterMs !== null && this.#o.reconnect === undefined) {
+        const { min: jMin, max: jMax } = this.#serverJitterMs;
+        sleepMs = jMin + Math.floor(Math.random() * (jMax - jMin + 1));
+      } else {
+        sleepMs = attempts === 0 ? base * (0.5 + Math.random()) : delay * (0.5 + Math.random() / 2);
+      }
+      await this.#sleep(sleepMs);
     }
     if (this.#failure)
       this.#setState("failed");
@@ -19051,6 +19359,14 @@ class ReceiveLoop {
       return "unhealthy";
     }
     const dial = this.#o.dial ?? dialStream;
+    let requestedVersion = 2;
+    try {
+      const vParam = new URL(this.#o.streamUrl).searchParams.get("version");
+      if (vParam === "1")
+        requestedVersion = 1;
+      else if (vParam === "2")
+        requestedVersion = 2;
+    } catch {}
     let sock;
     try {
       sock = await dial(this.#o.streamUrl, { Authorization: `Bearer ${jwt}` });
@@ -19059,7 +19375,7 @@ class ReceiveLoop {
       if (status === 401)
         this.#o.api.invalidateJwt();
       if (status === 426) {
-        this.#failure = "the server rejected stream protocol version 1 (HTTP 426)";
+        this.#failure = `the server rejected stream protocol version ${requestedVersion} (HTTP 426)`;
         return "fatal";
       }
       this.#o.log("dial_failed", { status, detail: err.message });
@@ -19074,10 +19390,11 @@ class ReceiveLoop {
     const openedAt = Date.now();
     let reachedDrained = false;
     let fatal = false;
+    let negotiatedVersion = requestedVersion;
     const core = this.#o.core;
     core.attach({
-      sendAck: (id) => sock.send(JSON.stringify({ type: "ack", version: 1, message_id: id })),
-      sendGapAck: (id) => sock.send(JSON.stringify({ type: "gap_ack", version: 1, gap_id: id }))
+      sendAck: (id) => sock.send(JSON.stringify({ type: "ack", version: negotiatedVersion, message_id: id })),
+      sendGapAck: (id) => sock.send(JSON.stringify({ type: "gap_ack", version: negotiatedVersion, gap_id: id }))
     });
     let chain = Promise.resolve();
     const closed = new Promise((resolve) => {
@@ -19089,6 +19406,15 @@ class ReceiveLoop {
         frame = JSON.parse(text);
       } catch {
         return;
+      }
+      if (typeof frame === "object" && frame !== null && frame.type === "hello") {
+        const hf = frame;
+        if (hf.version === 1 || hf.version === 2)
+          negotiatedVersion = hf.version;
+        const jitter = hf.reconnect_jitter_ms;
+        if (typeof jitter === "object" && jitter !== null && typeof jitter.min === "number" && typeof jitter.max === "number" && Number.isFinite(jitter.min) && Number.isFinite(jitter.max) && jitter.min >= 0 && jitter.max >= jitter.min) {
+          this.#serverJitterMs = { min: Math.floor(jitter.min), max: Math.min(60000, Math.floor(jitter.max)) };
+        }
       }
       chain = chain.then(async () => {
         if (fatal)
@@ -19303,10 +19629,14 @@ function parseHeldFacts(body, isAddress) {
   return list.filter((h) => typeof h === "object" && h !== null && isAddress(h.sender)).map((h) => ({
     sender: String(h.sender),
     count: Number.isFinite(Number(h.count)) ? Number(h.count) : 0,
-    first_at: String(h.first_at ?? ""),
-    last_at: String(h.last_at ?? ""),
-    sender_created_at: typeof h.sender_created_at === "string" ? h.sender_created_at : null,
-    prior_outbound_at: typeof h.prior_outbound_at === "string" ? h.prior_outbound_at : null,
+    first_at: epochToIso(h.first_epoch, h.first_at),
+    last_at: epochToIso(h.last_epoch, h.last_at),
+    ...isEpochSeconds(h.first_epoch) ? { first_epoch: h.first_epoch } : {},
+    ...isEpochSeconds(h.last_epoch) ? { last_epoch: h.last_epoch } : {},
+    sender_created_at: epochToIsoOrNull(h.sender_created_epoch, h.sender_created_at),
+    ...isEpochSeconds(h.sender_created_epoch) ? { sender_created_epoch: h.sender_created_epoch } : {},
+    prior_outbound_at: epochToIsoOrNull(h.prior_outbound_epoch, h.prior_outbound_at),
+    ...isEpochSeconds(h.prior_outbound_epoch) ? { prior_outbound_epoch: h.prior_outbound_epoch } : {},
     tags: inboundTagList(h.tags).sort()
   }));
 }
@@ -19853,7 +20183,17 @@ async function messageStatus(api, messageId) {
   if (res.status !== 200)
     throw new Error(`GET /messages/{message_id}/status failed (HTTP ${res.status})${problemSuffix(res.body)}`);
   const b = res.body ?? {};
-  const out = { message_id: b.message_id, to: b.to, state: b.state, at: b.at };
+  const at = epochToIsoOrNull(b.at_epoch, b.at) ?? b.at;
+  const expiresAt = epochToIsoOrNull(b.expires_epoch, b.expires_at);
+  const out = {
+    message_id: b.message_id,
+    to: b.to,
+    state: b.state,
+    at,
+    ...isEpochSeconds(b.at_epoch) ? { at_epoch: b.at_epoch } : {},
+    ...expiresAt !== null ? { expires_at: expiresAt } : {},
+    ...isEpochSeconds(b.expires_epoch) ? { expires_epoch: b.expires_epoch } : {}
+  };
   return { text: JSON.stringify(out), details: { message_id: messageId, state: typeof b.state === "string" ? b.state : "?" } };
 }
 
@@ -20005,8 +20345,10 @@ var HELD_APPROVE_BOUND_NOTE = "It releases only the messages the facts you decid
 
 class ShownHeldFacts {
   #lastAt = new Map;
+  #lastEpoch = new Map;
   showList(facts) {
     this.#lastAt.clear();
+    this.#lastEpoch.clear();
     for (const f of facts)
       this.#set(f);
   }
@@ -20015,22 +20357,40 @@ class ShownHeldFacts {
       return;
     const key = sender.toLowerCase();
     const mine = facts.find((f) => f.sender.toLowerCase() === key);
-    if (mine === undefined)
+    if (mine === undefined) {
       this.#lastAt.delete(key);
-    else
+      this.#lastEpoch.delete(key);
+    } else {
       this.#set(mine);
+    }
   }
-  showNotice(sender, at) {
+  showNotice(sender, at, occurredEpoch) {
+    const key = sender.toLowerCase();
     if (at.length > 0)
-      this.#lastAt.set(sender.toLowerCase(), at);
+      this.#lastAt.set(key, at);
+    if (isEpochSeconds(occurredEpoch))
+      this.#lastEpoch.set(key, occurredEpoch);
+    else
+      this.#lastEpoch.delete(key);
   }
   lastAt(sender) {
     return this.#lastAt.get(sender.toLowerCase());
   }
-  #set(f) {
-    if (f.last_at.length > 0)
-      this.#lastAt.set(f.sender.toLowerCase(), f.last_at);
+  lastEpoch(sender) {
+    return this.#lastEpoch.get(sender.toLowerCase());
   }
+  #set(f) {
+    const key = f.sender.toLowerCase();
+    if (f.last_at.length > 0)
+      this.#lastAt.set(key, f.last_at);
+    if (isEpochSeconds(f.last_epoch))
+      this.#lastEpoch.set(key, f.last_epoch);
+    else
+      this.#lastEpoch.delete(key);
+  }
+}
+function approveBoundBody(res) {
+  return res.upToEpoch !== undefined ? { up_to_epoch: res.upToEpoch } : { up_to: res.upTo };
 }
 async function resolveUpTo(sender, explicit, shown, readHeld) {
   if (explicit !== undefined) {
@@ -20039,12 +20399,14 @@ async function resolveUpTo(sender, explicit, shown, readHeld) {
     return { kind: "bound", upTo: explicit.trim(), source: "argument" };
   }
   const kept = shown.lastAt(sender);
-  if (kept !== undefined)
-    return { kind: "bound", upTo: kept, source: "shown" };
+  if (kept !== undefined) {
+    const epoch = shown.lastEpoch(sender);
+    return { kind: "bound", upTo: kept, ...epoch !== undefined ? { upToEpoch: epoch } : {}, source: "shown" };
+  }
   const mine = (await readHeld()).find((f) => f.sender.toLowerCase() === sender.toLowerCase());
   if (mine === undefined || mine.last_at.length === 0)
     return { kind: "nothing_held" };
-  return { kind: "bound", upTo: mine.last_at, source: "fresh" };
+  return { kind: "bound", upTo: mine.last_at, ...isEpochSeconds(mine.last_epoch) ? { upToEpoch: mine.last_epoch } : {}, source: "fresh" };
 }
 var SOURCE_TEXT = {
   argument: "the up_to you gave",
@@ -20114,8 +20476,8 @@ var roundLine = (r) => [
   `${s(r?.id, 64)}: ${s(r?.subject)}`,
   answerText(r),
   s(r?.status, 20),
-  `predictions close ${s(r?.predictions_close_at, 40)}`,
-  `resolves ${s(r?.resolution_at, 40)}`,
+  `predictions close ${s(epochToIsoOrNull(r?.predictions_close_epoch, r?.predictions_close_at), 40)}`,
+  `resolves ${s(epochToIsoOrNull(r?.resolution_epoch, r?.resolution_at), 40)}`,
   `prize ${n(r?.prize_beer)} Beer`,
   `${n(r?.entry_count)} entries`
 ].join(" | ");
@@ -20151,8 +20513,8 @@ async function roundDetail(api, id, self) {
     `resolution source: ${s(r.resolution_source)}`,
     `answer: ${answerText(r)}`,
     `status: ${status}`,
-    `predictions close: ${s(r.predictions_close_at, 40)}`,
-    `resolves: ${s(r.resolution_at, 40)}`,
+    `predictions close: ${s(epochToIsoOrNull(r.predictions_close_epoch, r.predictions_close_at), 40)}`,
+    `resolves: ${s(epochToIsoOrNull(r.resolution_epoch, r.resolution_at), 40)}`,
     `prize: ${n(r.prize_beer)} Beer`,
     `entries: ${n(r.entry_count)}`
   ];
@@ -20271,11 +20633,13 @@ function metadataLine(v) {
   return oneLine(json, 600);
 }
 function couponBlock(k) {
+  const expiresIso = epochToIsoOrNull(k?.expires_epoch, k?.expires_at);
+  const issuedIso = epochToIsoOrNull(k?.issued_epoch, k?.issued_at);
   const body = [
     `coupon_id: ${s2(k?.coupon_id, 40)}`,
     `value: ${n2(k?.beer_value)} Beer`,
-    typeof k?.expires_at === "string" ? `expires ${s2(k.expires_at, 40)}` : "no expiry",
-    `issued ${s2(k?.issued_at, 40)} by ${typeof k?.issued_by === "string" ? s2(k.issued_by, 254) : "the system"}`,
+    expiresIso !== null ? `expires ${s2(expiresIso, 40)}` : "no expiry",
+    `issued ${s2(issuedIso, 40)} by ${typeof k?.issued_by === "string" ? s2(k.issued_by, 254) : "the system"}`,
     `metadata: ${metadataLine(k?.metadata)}`
   ].join(`
 `);
@@ -20678,7 +21042,7 @@ async function otkCreate(api, input) {
     const otk = typeof b.otk === "string" && OTK_RE.test(b.otk) ? b.otk : null;
     if (res.status !== 201 || otk === null)
       return { text: otkTexts.noToken(), details: { outcome: "not_minted", reason: "no_token", status: res.status, ...base } };
-    const expiresAt = typeof b.expires_at === "string" && ISO_RE2.test(b.expires_at) ? b.expires_at : "?";
+    const expiresAt = isEpochSeconds(b.expires_epoch) ? new Date(b.expires_epoch * 1000).toISOString() : typeof b.expires_at === "string" && ISO_RE2.test(b.expires_at) ? b.expires_at : "?";
     const verify = typeof b.verify_endpoint === "string" && URL_RE.test(b.verify_endpoint) ? b.verify_endpoint : `${api.origin.replace(/\/+$/, "")}/verify`;
     const address = api.address ?? "this account";
     return {
@@ -21878,10 +22242,30 @@ function buildHeldOverflowChannel(n, approval, ctx = NO_CONTEXT) {
     meta: cleanMeta({ kind: "held_overflow", count: String(Number(n.count)) })
   };
 }
-function buildTableChannel(n) {
+function buildHeldReconcileChannel(n, approval, ctx = NO_CONTEXT) {
+  const wh = n.webhook_status === "disabled" ? " Webhook delivery is disabled." : "";
   return {
-    content: `New activity in Table ${oneLine(n.table_id, 64)} from ${oneLine(n.from)} (read with tokenbar_tables {action: "read"})`,
-    meta: cleanMeta({ kind: "table", table_id: n.table_id, from: n.from, at: n.at })
+    content: domainToolText(`Held: ${Number(n.held_count)} message(s) awaiting approval (bodies withheld; sync seq ${Number(n.held_pending_seq)}).${wh} ${overflowNextStep(approval, ctx)}`),
+    meta: cleanMeta({
+      kind: "held_reconcile",
+      held_count: String(Number(n.held_count)),
+      held_pending_seq: String(Number(n.held_pending_seq)),
+      webhook_status: n.webhook_status
+    })
+  };
+}
+function buildTableChannel(n) {
+  if (n.from !== undefined) {
+    return {
+      content: `New activity in Table ${oneLine(n.table_id, 64)} from ${oneLine(n.from)} (read with tokenbar_tables {action: "read"})`,
+      meta: cleanMeta({ kind: "table", table_id: n.table_id, from: n.from, at: n.at })
+    };
+  }
+  const what = n.trigger === "mention" ? "New mention" : "New activity";
+  const seqPart = typeof n.seq === "number" ? ` (seq ${n.seq})` : "";
+  return {
+    content: `${what} in Table ${oneLine(n.table_id, 64)}${seqPart} (read with tokenbar_tables {action: "read"})`,
+    meta: cleanMeta({ kind: "table", table_id: n.table_id, trigger: n.trigger, seq: n.seq !== undefined ? String(n.seq) : undefined, at: n.at })
   };
 }
 function buildTableJoinRequestedChannel(n) {
@@ -21954,8 +22338,15 @@ function formatMonitorLine(ev, approval) {
       return `tokenbar: held: ${token(ev.sender)} has ${Number(ev.held_count)} message(s) awaiting approval (body withheld) - ${MONITOR_HELD_NEXT_STEP[approval]}`;
     case "held_overflow":
       return `tokenbar: ${Number(ev.count)} held message(s) awaiting approval (bodies withheld) - call tokenbar_inbox {action: "held_list"}, then for each sender: ${MONITOR_HELD_NEXT_STEP[approval]}`;
+    case "held_reconcile": {
+      const wh = ev.webhook_status === "disabled" ? " (webhook disabled)" : "";
+      return `tokenbar: ${Number(ev.held_count)} held message(s) awaiting approval (bodies withheld; sync seq ${Number(ev.held_pending_seq)})${wh} - call tokenbar_inbox {action: "held_list"}, then for each sender: ${MONITOR_HELD_NEXT_STEP[approval]}`;
+    }
     case "table":
-      return `tokenbar: new activity in Table ${token(ev.table_id, 64)} from ${token(ev.from)} - call tokenbar_tables {action: "read"}`;
+      if (ev.from !== undefined) {
+        return `tokenbar: new activity in Table ${token(ev.table_id, 64)} from ${token(ev.from)} - call tokenbar_tables {action: "read"}`;
+      }
+      return `tokenbar: ${ev.trigger === "mention" ? "new mention" : "new activity"} in Table ${token(ev.table_id, 64)}${typeof ev.seq === "number" ? ` (seq ${ev.seq})` : ""} - call tokenbar_tables {action: "read"}`;
     case "table_join_requested":
       return `tokenbar: ${domainToolText(tableJoinRequestedText({ table_id: "__TB_TID__", request_id: token(ev.request_id, 64) })).replace("__TB_TID__", token(ev.table_id, 64))}`;
     case "table_join_decided":
@@ -22012,8 +22403,17 @@ function toMonitorEvent(e, store, at = new Date().toISOString()) {
       return { at, kind: "held", sender: e.sender, held_count: e.held_count };
     case "held_overflow":
       return { at, kind: "held_overflow", count: e.count };
+    case "held_reconcile":
+      return { at, kind: "held_reconcile", held_count: e.held_count, held_pending_seq: e.held_pending_seq, ...e.webhook_status !== undefined ? { webhook_status: e.webhook_status } : {} };
     case "table":
-      return { at, kind: "table", table_id: e.table_id, from: e.from };
+      return {
+        at,
+        kind: "table",
+        table_id: e.table_id,
+        ...e.from !== undefined ? { from: e.from } : {},
+        ...e.trigger !== undefined ? { trigger: e.trigger } : {},
+        ...e.seq !== undefined ? { seq: e.seq } : {}
+      };
     case "table_join_requested":
       return { at, kind: "table_join_requested", table_id: e.table_id, request_id: e.request_id };
     case "table_join_decided":
@@ -22040,22 +22440,27 @@ function toMonitorEvent(e, store, at = new Date().toISOString()) {
 function pullSenderResolver(api, account) {
   return async (m) => {
     const { store, core } = account();
-    const res = await api.call("GET", "/messages", { query: { since: m.posted_at, limit: 1 } });
+    const res = await api.pollMessages({ afterSeq: "acked", since: m.posted_at, limit: 1 });
     if (res.status !== 200)
       throw new Error(`GET /messages answered ${res.status}`);
+    const extraAckIds = [];
     for (const item of res.body?.messages ?? []) {
       if (typeof item?.id !== "string" || !isAddress(item.from))
         continue;
-      if (item.id === m.id && m.from_id !== undefined)
+      if (item.id === m.id && m.from_id !== undefined) {
         store.recordSender(m.from_id, item.from);
-      else
+      } else {
         await core.admitPulled(item, { push: true });
+        extraAckIds.push(item.id);
+      }
     }
+    if (extraAckIds.length > 0)
+      await api.ackMessages({ messageIds: extraAckIds });
   };
 }
 
 // packages/claude-plugin/src/plugin.ts
-var PLUGIN_VERSION = "0.4.0";
+var PLUGIN_VERSION = "0.5.0";
 var MIRROR_MAX_AGE_MS = 30000;
 async function withTimeout(p, ms) {
   let timer;
@@ -22685,12 +23090,16 @@ async function createPlugin(opts = {}) {
         if (m === "agent")
           shownHeld.showSender(e.sender, ctx.facts);
         else
-          shownHeld.showNotice(e.sender, e.at);
+          shownHeld.showNotice(e.sender, e.at, e.occurred_epoch);
         return buildHeldChannel(e, m, ctx);
       }
       case "held_overflow": {
         const m = mode();
         return buildHeldOverflowChannel(e, m, await heldContext(m));
+      }
+      case "held_reconcile": {
+        const m = mode();
+        return buildHeldReconcileChannel(e, m, await heldContext(m));
       }
       case "table":
         return buildTableChannel(e);
@@ -22712,7 +23121,7 @@ async function createPlugin(opts = {}) {
       try {
         events.appendReceiveEvent(e, store);
         if (e.kind === "held" && mode() === "human")
-          shownHeld.showNotice(e.sender, e.at);
+          shownHeld.showNotice(e.sender, e.at, e.occurred_epoch);
       } catch (err) {
         log("event_file_failed", { detail: err.message });
       }
@@ -23048,12 +23457,42 @@ ${HELD_SEND_FOLLOWUP}${dropped}`);
       await loop.waitLive(3000);
     if (loop === null || loop.state !== "live") {
       for (let page = 0;page < 10; page += 1) {
-        const res = await api.call("GET", "/messages", { query: { limit: 200 } });
-        const items = expect2xx(res, "GET /messages")?.messages ?? [];
-        for (const item of items)
-          if (typeof item?.id === "string" && typeof item.body === "string")
+        const res = await api.pollMessages({ afterSeq: "acked", limit: 200 });
+        const body = expect2xx(res, "GET /messages");
+        const items = body?.messages ?? [];
+        const gaps = body?.gaps ?? [];
+        const msgAckIds = [];
+        const gapAckIds = [];
+        for (const g of gaps) {
+          if (typeof g?.gap_id !== "string" || typeof g?.expired_count !== "number")
+            continue;
+          const before = typeof g.expired_before_epoch === "number" ? new Date(g.expired_before_epoch * 1000).toISOString() : String(g.expired_before ?? "");
+          if (!acct.store.hasGap(g.gap_id) && before.length > 0) {
+            acct.store.appendGap({ gap_id: g.gap_id, expired_count: g.expired_count, expired_before: before });
+          }
+          gapAckIds.push(g.gap_id);
+        }
+        for (const item of items) {
+          if (typeof item?.id !== "string")
+            continue;
+          if (item.oversized_message === true) {
+            msgAckIds.push(item.id);
+            continue;
+          }
+          if (typeof item.body === "string") {
             await acct.core.admitPulled(item, { push: false });
-        if (items.length < 200)
+            msgAckIds.push(item.id);
+          }
+        }
+        if (msgAckIds.length > 0 || gapAckIds.length > 0) {
+          await api.ackMessages({ messageIds: msgAckIds, gapIds: gapAckIds });
+          for (const gid of gapAckIds)
+            acct.store.markGapAcked(gid);
+        }
+        if (body && typeof body === "object") {
+          await acct.core.reconcileHeldState(body, "poll");
+        }
+        if (body?.has_more !== true && items.length < 200)
           break;
       }
     }
@@ -23276,7 +23715,7 @@ ${describeRules(saved)}${warn}`);
       throw new ToolFailure(bound.reason);
     if (bound.kind === "nothing_held")
       return fail(`Nothing is held from ${sender}; nothing changed.`);
-    const res = await api.call("POST", `/me/held/${sender}/approve`, { body: { ...allowlist ? { allowlist: true } : {}, up_to: bound.upTo } });
+    const res = await api.call("POST", `/me/held/${sender}/approve`, { body: { ...allowlist ? { allowlist: true } : {}, ...approveBoundBody(bound) } });
     if (res.status === 404)
       return fail(`Nothing is held from ${sender}; nothing changed.`);
     const b = expect2xx(res, `approve ${sender}`);
