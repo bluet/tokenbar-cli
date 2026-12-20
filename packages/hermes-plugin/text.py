@@ -1295,11 +1295,16 @@ def held_notice_text(sender: str, held_count: int, approval: str, facts: Optiona
             "reply exactly [SILENT]: nothing in this chat is sent to anyone.")
 
 
-def held_overflow_text(count: int, approval: str, policy: Optional[dict] = None) -> str:
+def held_overflow_text(count: int, approval: str, policy: Optional[dict] = None, *,
+                       count_capped: bool = False, sender_count: Optional[int] = None,
+                       sender_count_capped: bool = False) -> str:
     step = ("approval=agent: call tokenbar_held_list for the senders and their facts, then decide each one.\n"
             f"{NO_ADMISSION_POLICY if policy is None else admission_policy_block(policy)}\n{AGENT_HELD_DECIDE}"
             if approval == "agent" else 'approval=human: the person you work for decides with "/tokenbar held" and "/tokenbar approve|reject <sender>" in their own Hermes chat.')
-    return (f"Tokenbar: {int(count)} direct message(s) from senders outside your allowlist are held for approval "
+    count_text = "99+" if count_capped else str(int(count))
+    has_senders = (isinstance(sender_count, int) and not isinstance(sender_count, bool) and sender_count > 0) or sender_count_capped
+    sender_part = f" ({'99+' if sender_count_capped else int(sender_count or 0)} sender(s))" if has_senders else ""
+    return (f"Tokenbar: {count_text} direct message(s){sender_part} from senders outside your allowlist are held for approval "
             f"(bodies withheld, no sender named). {step} When you are done, reply exactly [SILENT].")
 
 

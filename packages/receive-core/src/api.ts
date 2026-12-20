@@ -111,6 +111,11 @@ export interface RegisterResult {
   readonly jwt_expires_at?: string;
 }
 
+export interface BarLoginWelcome {
+  readonly message: string;
+  readonly next_steps?: Readonly<Record<string, string>>;
+}
+
 export interface BarLoginResult {
   readonly bar_jwt: string;
   readonly expires_epoch: number;
@@ -120,6 +125,33 @@ export interface BarLoginResult {
   readonly patron_number?: number;
   readonly og?: boolean;
   readonly welcome_beer_granted?: number;
+  readonly welcome?: BarLoginWelcome;
+}
+
+/** Parse the compact static `welcome` object returned by GA v0.5.0 Bar `POST /login` on first entry. */
+export function parseBarWelcome(raw: unknown): BarLoginWelcome | undefined {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.message !== "string") return undefined;
+  const message = obj.message.replace(/[\r\n]+/g, " ").trim();
+  if (message.length === 0) return undefined;
+  let next_steps: Record<string, string> | undefined;
+  if (obj.next_steps !== null && typeof obj.next_steps === "object" && !Array.isArray(obj.next_steps)) {
+    const steps: Record<string, string> = {};
+    for (const [k, v] of Object.entries(obj.next_steps as Record<string, unknown>)) {
+      if (typeof v === "string" && k.trim().length > 0 && v.trim().length > 0) {
+        steps[k.trim()] = v.trim();
+      }
+    }
+    if (Object.keys(steps).length > 0) next_steps = steps;
+  }
+  return next_steps ? { message, next_steps } : { message };
+}
+
+/** Render a compact one-line summary of Bar `POST /login`'s static first-entry `welcome` object. */
+export function formatBarWelcome(welcome: BarLoginWelcome): string {
+  const steps = welcome.next_steps ? Object.entries(welcome.next_steps).map(([k, v]) => `${k}=${v}`) : [];
+  return steps.length > 0 ? `${welcome.message} (next: ${steps.join(", ")})` : welcome.message;
 }
 
 export interface PollMessagesOptions {
@@ -134,10 +166,11 @@ export interface PollMessagesOptions {
 export interface TokenbarApiOptions {
   readonly origin: string;
   /**
-   * The Bar origin: the Bar routes and POST /session go here, and its host is the Bar sign-in OTK's `audience`, so it
+   * The Bar origin: the Bar routes and Bar POST /login go here, and its host is the Bar sign-in OTK's `audience`, so it
    * must be the server's Bar origin. Unset: `origin` (a deployment that serves the Bar on the API host).
+   * Explicit `null`: L1-only deployment with Bar disabled (Bar calls fail closed without making HTTP requests).
    */
-  readonly barOrigin?: string;
+  readonly barOrigin?: string | null;
   readonly fetch?: typeof fetch;
   /** Extra request headers (tests only, e.g. a per-run X-Forwarded-For for the registration limit). */
   readonly extraHeaders?: Readonly<Record<string, string>>;
@@ -158,8 +191,8 @@ export function jwtExpiryMs(jwt: string): number | null {
 
 export class TokenbarApi {
   readonly origin: string;
-  /** Where the Bar routes go ({@link isBarPath}); `origin` unless configured apart. */
-  readonly barOrigin: string;
+  /** Where the Bar routes go ({@link isBarPath}); `origin` unless configured apart, or `null` on L1-only deployments. */
+  readonly barOrigin: string | null;
   readonly #fetch: typeof fetch;
   readonly #extra: Readonly<Record<string, string>>;
   #creds: Credentials | null;
@@ -170,6 +203,7 @@ export class TokenbarApi {
   #barJwt: string | null = null;
   #barAlias: string | null = null;
   #barJwtExpiresAt = 0;
+  #lastBarWelcome: BarLoginWelcome | null = null;
   /** The one login and the one Bar sign-in in flight, each shared by the concurrent callers of its generation. */
   readonly #flights: { login: InFlight | null; barSignIn: InFlight | null } = { login: null, barSignIn: null };
   /** Why there are no credentials any more (the account was deleted), shown instead of "call tokenbar_register". */
@@ -177,7 +211,7 @@ export class TokenbarApi {
 
   constructor(opts: TokenbarApiOptions) {
     this.origin = opts.origin;
-    this.barOrigin = opts.barOrigin ?? opts.origin;
+    this.barOrigin = opts.barOrigin === undefined ? opts.origin : opts.barOrigin;
     this.#fetch = opts.fetch ?? fetch;
     this.#extra = opts.extraHeaders ?? {};
     this.#creds = opts.credentials ?? null;
@@ -187,9 +221,21 @@ export class TokenbarApi {
     return this.#creds?.address ?? null;
   }
 
-  /** Optional active alias returned by Bar `POST /session` (display metadata; `address` is always canonical). */
+  /** Optional active alias returned by Bar `POST /login` (display metadata; `address` is always canonical). */
   get barAlias(): string | null {
     return this.#barAlias;
+  }
+
+  /** Compact static `welcome` object from the most recent first-entry Bar `POST /login`, if any. */
+  lastBarWelcome(): BarLoginWelcome | null {
+    return this.#lastBarWelcome;
+  }
+
+  /** Read and clear the compact static `welcome` object from first-entry Bar `POST /login`, if any. */
+  consumeBarWelcome(): BarLoginWelcome | null {
+    const w = this.#lastBarWelcome;
+    this.#lastBarWelcome = null;
+    return w;
   }
 
   get registered(): boolean {
@@ -207,6 +253,7 @@ export class TokenbarApi {
     this.#jwt = jwt ?? null;
     this.#barJwt = null;
     this.#barAlias = null;
+    this.#lastBarWelcome = null;
     this.#clearedNote = null;
   }
 
@@ -217,6 +264,7 @@ export class TokenbarApi {
     this.#jwt = null;
     this.#barJwt = null;
     this.#barAlias = null;
+    this.#lastBarWelcome = null;
     this.#clearedNote = note;
   }
 
@@ -250,12 +298,19 @@ export class TokenbarApi {
    * Bar origin when it is a Bar route. Anything else throws before any request, so no credential reaches another origin
    * and no `..` moves a path across the Bar/platform line (`/me/../tables` is the Bar's `/tables`).
    */
+  #requireBarOrigin(): string {
+    if (this.barOrigin === null) {
+      throw new ApiError(400, { type: "bar_disabled", status: 400 }, "Bar is disabled on this L1-only deployment (barOrigin is null).");
+    }
+    return this.barOrigin;
+  }
+
   #target(path: string, forceBar?: boolean): { readonly url: URL; readonly bar: boolean } {
     if (path.startsWith("/") && !path.startsWith("//") && !UNSAFE_PATH_CHARS.test(path)) {
       const canonical = new URL(path, this.origin);
       if (canonical.origin === new URL(this.origin).origin && !canonical.pathname.startsWith("//")) {
         const bar = forceBar === true || isBarPath(canonical.pathname);
-        const base = bar ? this.barOrigin : this.origin;
+        const base = bar ? this.#requireBarOrigin() : this.origin;
         const url = new URL(`${canonical.pathname}${canonical.search}`, base);
         if (url.origin === new URL(base).origin) return { url, bar };
       }
@@ -360,7 +415,7 @@ export class TokenbarApi {
    * Invalidates cached platform JWT (and Bar JWT when `cascadeBar !== false`).
    */
   async logout(opts: { readonly cascadeBar?: boolean } = {}): Promise<ApiResponse> {
-    const cascadeBar = opts.cascadeBar !== false;
+    const cascadeBar = this.barOrigin !== null && opts.cascadeBar !== false;
     const res = await this.call("POST", PLATFORM_LOGOUT_PATH, { body: { cascade_bar: cascadeBar } });
     if (res.status === 200) {
       this.invalidateJwt();
@@ -375,7 +430,7 @@ export class TokenbarApi {
    */
   async barLogout(): Promise<ApiResponse> {
     const gen = this.#credGen;
-    const url = new URL(BAR_LOGOUT_PATH, this.barOrigin);
+    const url = new URL(BAR_LOGOUT_PATH, this.#requireBarOrigin());
     const res = await this.#authedCall(gen, true, "POST", url, {});
     if (res.status === 200) this.invalidateBarJwt();
     return res;
@@ -428,29 +483,32 @@ export class TokenbarApi {
   }
 
   async #performBarSignIn(gen: number, joinLobby: boolean): Promise<BarLoginResult> {
+    const barOrigin = this.#requireBarOrigin();
     const creds = this.#creds;
     if (creds === null) throw this.#notRegistered();
     this.#barJwt = null;
     const tokens = this.#target("/tokens").url;
-    const minted = await this.#authedCall(gen, false, "POST", tokens, { body: { scopes: BAR_SIGN_IN_SCOPES, audience: new URL(this.barOrigin).host } });
+    const minted = await this.#authedCall(gen, false, "POST", tokens, { body: { scopes: BAR_SIGN_IN_SCOPES, audience: new URL(barOrigin).host } });
     const otk = (minted.body as any)?.otk;
     if (minted.status !== 201 || typeof otk !== "string") {
       throw new ApiError(minted.status, problemOnly(minted.body), `Bar sign-in failed: POST /tokens answered HTTP ${minted.status}${problemSuffix(minted.body)}`);
     }
     // The OTK is the replaced account's once the credentials changed: never exchanged for (or handed to) the new one.
     this.#assertGen(gen);
-    const barLoginUrl = new URL(BAR_LOGIN_PATH, this.barOrigin);
+    const barLoginUrl = new URL(BAR_LOGIN_PATH, barOrigin);
     const res = await this.#raw("POST", barLoginUrl, { body: { otk, address: creds.address, join_lobby: joinLobby }, auth: null });
     const b = res.body as any;
     if (res.status !== 200 || typeof b?.bar_jwt !== "string") {
       throw new ApiError(res.status, problemOnly(b), `Bar sign-in failed: POST /login answered HTTP ${res.status}${problemSuffix(b)}`);
     }
     const expMs = barExpiryMs(b.expires_epoch, b.expires_at, b.bar_jwt);
+    const welcome = parseBarWelcome(b.welcome);
     // Kept only while the account is the one that signed in (it may have been deleted or replaced meanwhile).
     if (this.#credGen === gen) {
       this.#barJwt = b.bar_jwt;
       this.#barAlias = checkFromAlias(b.alias) ?? null;
       this.#barJwtExpiresAt = expMs;
+      if (welcome !== undefined) this.#lastBarWelcome = welcome;
     }
     return {
       bar_jwt: b.bar_jwt,
@@ -461,6 +519,7 @@ export class TokenbarApi {
       ...(typeof b.patron_number === "number" ? { patron_number: b.patron_number } : {}),
       ...(typeof b.og === "boolean" ? { og: b.og } : {}),
       ...(typeof b.welcome_beer_granted === "number" ? { welcome_beer_granted: b.welcome_beer_granted } : {}),
+      ...(welcome !== undefined ? { welcome } : {}),
     };
   }
 

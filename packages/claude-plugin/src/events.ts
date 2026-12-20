@@ -12,7 +12,7 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ApprovalMode } from "./config.ts";
-import { formatSenderDisplay, quarantinedText, tableJoinDecidedText, tableJoinRequestedText, type InboxStore, type ReceiveEvent } from "@tokenbar/receive-core";
+import { formatHeldCount, formatSenderDisplay, quarantinedText, tableJoinDecidedText, tableJoinRequestedText, type InboxStore, type ReceiveEvent } from "@tokenbar/receive-core";
 import { domainToolText } from "./tool-names.ts";
 
 export type MonitorEvent =
@@ -21,7 +21,17 @@ export type MonitorEvent =
   | { readonly at: string; readonly kind: "messages"; readonly ids: readonly string[]; readonly from?: string; readonly from_alias?: string }
   | { readonly at: string; readonly kind: "held"; readonly sender: string; readonly held_count: number }
   | { readonly at: string; readonly kind: "held_overflow"; readonly count: number }
-  | { readonly at: string; readonly kind: "held_reconcile"; readonly held_count: number; readonly held_pending_seq: number; readonly webhook_status?: "none" | "active" | "disabled" }
+  | {
+      readonly at: string;
+      readonly kind: "held_reconcile";
+      readonly held_count: number;
+      readonly held_count_capped?: boolean;
+      readonly held_sender_count?: number;
+      readonly held_sender_count_capped?: boolean;
+      readonly held_latest_epoch?: number;
+      readonly held_pending_seq: number;
+      readonly webhook_status?: "none" | "active" | "disabled";
+    }
   | { readonly at: string; readonly kind: "table"; readonly table_id: string; readonly from?: string; readonly trigger?: "activity" | "mention"; readonly seq?: number }
   /** A join request to a Table this account is an admin of waits for a decision (ids only). */
   | { readonly at: string; readonly kind: "table_join_requested"; readonly table_id: string; readonly request_id: string }
@@ -69,8 +79,11 @@ export function formatMonitorLine(ev: MonitorEvent, approval: ApprovalMode): str
     case "held_overflow":
       return `tokenbar: ${Number(ev.count)} held message(s) awaiting approval (bodies withheld) - call tokenbar_inbox {action: "held_list"}, then for each sender: ${MONITOR_HELD_NEXT_STEP[approval]}`;
     case "held_reconcile": {
+      const countText = formatHeldCount(Number(ev.held_count), ev.held_count_capped);
+      const hasSenders = (ev.held_sender_count !== undefined && ev.held_sender_count > 0) || ev.held_sender_count_capped === true;
+      const senderPart = hasSenders ? ` from ${formatHeldCount(Number(ev.held_sender_count ?? 0), ev.held_sender_count_capped)} sender(s)` : "";
       const wh = ev.webhook_status === "disabled" ? " (webhook disabled)" : "";
-      return `tokenbar: ${Number(ev.held_count)} held message(s) awaiting approval (bodies withheld; sync seq ${Number(ev.held_pending_seq)})${wh} - call tokenbar_inbox {action: "held_list"}, then for each sender: ${MONITOR_HELD_NEXT_STEP[approval]}`;
+      return `tokenbar: ${countText} held message(s)${senderPart} awaiting approval (bodies withheld; sync seq ${Number(ev.held_pending_seq)})${wh} - call tokenbar_inbox {action: "held_list"}, then for each sender: ${MONITOR_HELD_NEXT_STEP[approval]}`;
     }
     case "table":
       if (ev.from !== undefined) {
@@ -139,7 +152,17 @@ export function toMonitorEvent(e: ReceiveEvent, store: InboxStore, at: string = 
     case "held_overflow":
       return { at, kind: "held_overflow", count: e.count };
     case "held_reconcile":
-      return { at, kind: "held_reconcile", held_count: e.held_count, held_pending_seq: e.held_pending_seq, ...(e.webhook_status !== undefined ? { webhook_status: e.webhook_status } : {}) };
+      return {
+        at,
+        kind: "held_reconcile",
+        held_count: e.held_count,
+        ...(e.held_count_capped ? { held_count_capped: true } : {}),
+        ...(e.held_sender_count !== undefined ? { held_sender_count: e.held_sender_count } : {}),
+        ...(e.held_sender_count_capped ? { held_sender_count_capped: true } : {}),
+        ...(e.held_latest_epoch !== undefined ? { held_latest_epoch: e.held_latest_epoch } : {}),
+        held_pending_seq: e.held_pending_seq,
+        ...(e.webhook_status !== undefined ? { webhook_status: e.webhook_status } : {}),
+      };
     case "table":
       return {
         at,

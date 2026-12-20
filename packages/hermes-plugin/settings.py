@@ -162,6 +162,8 @@ class Settings:
             burst = 1500
         work_raw = str(get("work_offer", "TOKENBAR_WORK_OFFER") or "").strip()
         work_too_long = len(work_raw) > WORK_OFFER_MAX_CHARS
+        raw_bar = (extra or {}).get("bar_origin") if isinstance(extra, dict) and "bar_origin" in extra else None
+        bar_origin_val = "none" if (isinstance(extra, dict) and "bar_origin" in extra and raw_bar is None) else str(get("bar_origin", "TOKENBAR_BAR_ORIGIN") or "").strip()
         return cls(
             origin_raw=str(get("origin", "TOKENBAR_ORIGIN", DEFAULT_ORIGIN) or DEFAULT_ORIGIN).strip(),
             credentials_path=Path(cred).expanduser() if cred else default_credentials_path(),
@@ -180,7 +182,7 @@ class Settings:
             peer_self_learning=_truthy(get("peer_self_learning", "TOKENBAR_PEER_SELF_LEARNING", False)),
             peer_host_tools=_truthy(get("peer_host_tools", "TOKENBAR_PEER_HOST_TOOLS", False)),
             peer_memory_files=_truthy(get("peer_memory_files", "TOKENBAR_PEER_MEMORY_FILES", False)),
-            bar_origin_raw=str(get("bar_origin", "TOKENBAR_BAR_ORIGIN") or "").strip(),
+            bar_origin_raw=bar_origin_val,
             human_channel=(str(get("human_channel", "TOKENBAR_HUMAN_CHANNEL") or "").strip() or None),
             inbox_auto_compact=inbox_auto_compact_from(get("inbox_compact", "TOKENBAR_INBOX_COMPACT", None),
                                                        get("inbox_keep_handled", "TOKENBAR_INBOX_KEEP_HANDLED", None),

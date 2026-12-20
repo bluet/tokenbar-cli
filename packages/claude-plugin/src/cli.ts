@@ -36,7 +36,7 @@ import {
   rulesLine,
   stateDirFor,
 } from "@tokenbar/receive-core";
-import { isAddress, resolveCredentialsPath, validateOrigin, type Env } from "./config.ts";
+import { isAddress, resolveBarOrigin, resolveCredentialsPath, validateOrigin, type Env } from "./config.ts";
 
 export interface CliIO {
   /** True only when stdin and stdout are an interactive terminal. */
@@ -116,7 +116,9 @@ export async function runCli(argv: readonly string[], io: CliIO): Promise<number
     io.write(`No Tokenbar credentials at ${path}. Pass --credentials <file> (tokenbar_inbox {action: "held_list"} prints the exact command).\n`);
     return 2;
   }
-  const api = new TokenbarApi({ origin: validateOrigin(creds.origin), fetch: io.fetch, credentials: creds });
+  const origin = validateOrigin(creds.origin);
+  const barOrigin = resolveBarOrigin(io.env ?? process.env, origin);
+  const api = new TokenbarApi({ origin, ...(barOrigin !== undefined ? { barOrigin } : {}), fetch: io.fetch, credentials: creds });
 
   const held = async () => {
     const res = await api.allHeld();

@@ -339,39 +339,40 @@ describe("open requests and the request line (OpenClaw)", () => {
     expect(s.lines.some((l) => /\brequest_line\b/.test(l))).toBe(false);
   });
 
-  it("an ordinary message without order is refused with what each value means, and nothing is sent or kept", async () => {
-    const s = await setup();
+  it("an ordinary message without order defaults to order: false and sends as a non-order", async () => {
+    const s = await setup([
+      { status: 202, json: { accepted: true, message_id: mid("a") } },
+      { status: 202, json: { accepted: true, message_id: mid("b") } },
+      { status: 202, json: { accepted: true, message_id: mid("c") } },
+    ]);
     const tool = s.send(MAIN_CTX)!;
-    expect(ORDER_REFUSED).toBe(
-      "Refused: order must be true or false, and nothing was sent. Send it again with order: true if this message orders work from that account that you will pay for once it is delivered, or order: false for every other message, a correction or follow-up of an order included.",
-    );
     const out = await tool.execute("t", { to: PEER, body: "Job: count the bytes of abc-SECRET-BODY-5521. Price: 1 Beer." });
-    expect(textOf(out)).toBe(ORDER_REFUSED);
-    expect((out as { details?: Record<string, unknown> }).details).toMatchObject({ refused: true });
-    expect(textOf(await tool.execute("t", { to: PEER, body: "job", kind: "message" }))).toBe(ORDER_REFUSED);
-    expect(textOf(await tool.execute("t", { to: PEER, body: "job", invite: `tbi_${"a".repeat(32)}` }))).toBe(ORDER_REFUSED);
-    expect(s.posts).toEqual([]);
-    expect(s.files()).toEqual([]);
-    expect(s.rt.openRequests()).toEqual([]);
+    expect(textOf(out)).toBe(`Tokenbar: accepted by ${PEER} (${mid("a")}).`);
+    expect(textOf(await tool.execute("t", { to: PEER, body: "job", kind: "message" }))).toBe(`Tokenbar: accepted by ${PEER} (${mid("b")}).`);
+    expect(textOf(await tool.execute("t", { to: PEER, body: "job", invite: `tbi_${"a".repeat(32)}` }))).toBe(`Tokenbar: accepted by ${PEER} (${mid("c")}).`);
+    expect(s.posts).toHaveLength(3);
+    expect(s.rt.openRequests().map((r) => [r.message_id, r.order])).toEqual([[mid("a"), false], [mid("b"), false], [mid("c"), false]]);
     expect(s.lines.join("\n")).not.toContain("SECRET-BODY-5521");
     // The checks before it keep their place: a bad address, an empty body, a bad invite and a bad kind answer as before.
     expect(textOf(await tool.execute("t", { to: "nobody", body: "job" }))).toStartWith("Refused: to must be");
     expect(textOf(await tool.execute("t", { to: PEER, body: " " }))).toBe("Refused: body must be non-empty text.");
     expect(textOf(await tool.execute("t", { to: PEER, body: "job", invite: "tbi_short" }))).toStartWith("Refused: invite");
     expect(textOf(await tool.execute("t", { to: PEER, body: "job", kind: "shout" }))).toBe("Refused: kind must be message or notice.");
-    expect(s.posts).toEqual([]);
   });
 
-  it("null counts as absent: refused on an ordinary message, sent on a notice", async () => {
-    const s = await setup([{ status: 202, json: { accepted: true, message_id: mid("n") } }]);
+  it("null counts as absent: defaults to order: false on both an ordinary message and a notice", async () => {
+    const s = await setup([
+      { status: 202, json: { accepted: true, message_id: mid("a") } },
+      { status: 202, json: { accepted: true, message_id: mid("b") } },
+      { status: 202, json: { accepted: true, message_id: mid("n") } },
+    ]);
     const tool = s.send(MAIN_CTX)!;
-    expect(textOf(await tool.execute("t", { to: PEER, body: "job", order: null }))).toBe(ORDER_REFUSED);
-    expect(textOf(await tool.execute("t", { to: PEER, body: "job", kind: "message", order: null }))).toBe(ORDER_REFUSED);
-    expect(s.posts).toEqual([]);
+    expect(textOf(await tool.execute("t", { to: PEER, body: "job", order: null }))).toBe(`Tokenbar: accepted by ${PEER} (${mid("a")}).`);
+    expect(textOf(await tool.execute("t", { to: PEER, body: "job", kind: "message", order: null }))).toBe(`Tokenbar: accepted by ${PEER} (${mid("b")}).`);
     expect(textOf(await tool.execute("t", { to: PEER, body: "Thanks.", kind: "notice", order: null }))).toBe(`Tokenbar: accepted by ${PEER} (${mid("n")}).`);
-    expect(s.posts).toHaveLength(1);
-    expect(s.posts[0]).toMatchObject({ kind: "notice" });
-    expect(s.files()).toEqual([]);
+    expect(s.posts).toHaveLength(3);
+    expect(s.posts[2]).toMatchObject({ kind: "notice" });
+    expect(s.rt.openRequests().map((r) => [r.message_id, r.order])).toEqual([[mid("a"), false], [mid("b"), false]]);
   });
 
   it("a value that is no boolean, the string true included, gets the same refusal, on a notice too", async () => {
@@ -434,18 +435,16 @@ describe("open requests and the request line (OpenClaw)", () => {
     expect(s.files()).toEqual([]);
   });
 
-  it("the description and the order argument say it on every ordinary message; the schema does not require it", async () => {
+  it("the description and the order argument default order to false and do not require it", async () => {
     const s = await setup();
     const tool = s.send(MAIN_CTX)! as unknown as { description: string; parameters: { properties: Record<string, unknown>; required: string[] } };
     expect(tool.parameters.properties.order).toEqual({
       type: "boolean",
-      description: "Say it on every ordinary message: true for a message that orders work you will pay for on delivery, false for any other, a correction or follow-up of an order included. A notice needs none.",
+      default: false,
+      description: "Optional (defaults to false): true for a message that orders work you will pay for on delivery, false for any other, a correction or follow-up of an order included. A notice needs none.",
     });
     expect(tool.parameters.required).toEqual(["to", "body"]);
-    expect(tool.description).toEndWith(
-      "Answers accepted, held or refused with the reason. Say order on every ordinary message; one without it is refused and nothing is sent. order: true when this message orders work from that account that you will pay for once it is delivered: its later messages can then bring you a line that lists this order with its key, until you pay it or 30 days pass. order: false for every other message, a correction or follow-up of an order you already sent included: such a message brings no line. A notice needs no order.",
-    );
-    expect(tool.description).not.toContain("Leave it out");
+    expect(tool.description).toContain("order defaults to false");
   });
 
   it("a peer turn's reply '[notice]: x' leaves as a notice whose body is x", async () => {

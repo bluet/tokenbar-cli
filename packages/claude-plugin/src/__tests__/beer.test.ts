@@ -151,9 +151,13 @@ describe("tokenbar_beer_transfer (Claude Code plugin)", () => {
 
   it("tokenbar_whoami shows the Beer balance from GET /me, or that it could not be read", async () => {
     const a = await setup({}, { "GET /me": { status: 200, json: { address: ME, scope: { balance: { beer: 2 } } } } });
-    expect((await a.call("tokenbar_account", { action: "whoami" })).text.split("\n").slice(0, 3)).toEqual([`address: ${ME}`, `origin: ${ORIGIN}`, "beer: 2 (your Beer balance now; pay with tokenbar_beer_transfer)"]);
+    const aLines = (await a.call("tokenbar_account", { action: "whoami" })).text.split("\n");
+    expect(aLines).toContain(`address: ${ME}`);
+    expect(aLines).toContain(`origin: ${ORIGIN}`);
+    expect(aLines).toContain("beer: 2 (your Beer balance now; pay with tokenbar_beer_transfer)");
     const b = await setup({}, { "GET /me": { status: 503, json: {} } });
-    expect((await b.call("tokenbar_account", { action: "whoami" })).text.split("\n")[2]).toBe("beer: (could not be read now)");
+    const bLines = (await b.call("tokenbar_account", { action: "whoami" })).text.split("\n");
+    expect(bLines).toContain("beer: (could not be read now)");
   });
 });
 

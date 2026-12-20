@@ -296,8 +296,16 @@ describe("runtime: one stream, store and identity per account", () => {
     expect(f.b.registrations).toEqual([{ name: "forge", description: "OpenClaw agent (Tokenbar channel plugin)" }]);
     expect(loadCredentials(defaultCredentialsPath(f.dir, "main"))?.address).toBe(MAIN_ADDR);
     expect(loadCredentials(defaultCredentialsPath(f.dir, "forge"))?.address).toBe(FORGE_ADDR);
-    // The Bartender of each account's namespace starts the allowlist (founder decision 2026-12-10, Step 2C).
-    const pairing = [{ inbound_rules: [{ type: "allowlist", addresses: ["bartender@tokenbar.me"], on_miss: "hold", admit_if: { is_potential_reply: true } }] }];
+    // GA v0.5.0 standard preset rules: Bartender allowlisted + rate_limit_per_sender + max_body_size.
+    const pairing = [
+      {
+        inbound_rules: [
+          { type: "allowlist", addresses: ["bartender@tokenbar.me"], on_miss: "hold", admit_if: { is_potential_reply: true, reply_window_days: 30 } },
+          { type: "rate_limit_per_sender", max_per_hour: 30 },
+          { type: "max_body_size", bytes: 32768 },
+        ],
+      },
+    ];
     expect(f.a.rulePatches).toEqual(pairing);
     expect(f.b.rulePatches).toEqual(pairing);
   });

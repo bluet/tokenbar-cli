@@ -129,6 +129,8 @@ import {
   turnAdmission,
   whoOffersAnonymous,
   defaultHoldRules,
+  DEFAULT_BAR_ORIGIN,
+  DEFAULT_ORIGIN,
   DEFAULT_MAX_ENVELOPE_BYTES,
   commandScreen,
   InboxStore,
@@ -147,8 +149,11 @@ import {
   aliasesList,
   primaryAliasSet,
   aliasClaim,
+  whoamiAliasesLine,
   type AliasAnswer,
   type AliasClaimInput,
+  type BarLoginWelcome,
+  type HeldSummary,
   type PrimaryAliasSetInput,
   coupons,
   createInvite,
@@ -698,8 +703,10 @@ export class AccountRuntime {
       creds = await this.#register(a.origin);
     }
     const origin = validateOrigin(creds.origin);
-    // The Bar routes go to `barOrigin` with a Bar JWT (receive-core api.ts Bar sign-in); unset: the account's origin.
-    this.#api = new TokenbarApi({ origin, barOrigin: a.barOrigin, fetch: this.#o.fetch, credentials: { ...creds, origin } });
+    // The Bar routes go to `barOrigin` with a Bar JWT (receive-core api.ts Bar sign-in);
+    // explicit null = L1-only (Bar disabled); unset = DEFAULT_BAR_ORIGIN on production origin, else origin.
+    const effectiveBarOrigin = a.barOrigin === undefined ? (origin === DEFAULT_ORIGIN ? DEFAULT_BAR_ORIGIN : origin) : a.barOrigin;
+    this.#api = new TokenbarApi({ origin, barOrigin: effectiveBarOrigin, fetch: this.#o.fetch, credentials: { ...creds, origin } });
     const stateDir = stateDirFor(path);
     // The account's stream consumer keeps its log compacted (config.ts inboxCompactOf: on by default).
     this.#store = new InboxStore(stateDir, { autoCompact: inboxCompactOf(this.#o.config(), a.accountId) });
@@ -783,7 +790,7 @@ export class AccountRuntime {
   // ── registration ────────────────────────────────────────────────────────────────────────────────
 
   async #register(origin: string): Promise<Credentials> {
-    const api = new TokenbarApi({ origin, fetch: this.#o.fetch });
+    const api = new TokenbarApi({ origin, ...(this.#o.account.barOrigin !== undefined ? { barOrigin: this.#o.account.barOrigin } : {}), fetch: this.#o.fetch });
     // A named account (accounts mode) registers under its name; the top-level account sends no name, as before.
     const name = this.#o.account.name;
     const r = await api.register({ ...(name !== undefined ? { name } : {}), description: "OpenClaw agent (Tokenbar channel plugin)" });
@@ -1909,7 +1916,27 @@ export class AccountRuntime {
     return this.#api?.origin ?? null;
   }
 
-  /** Where the account's Bar calls go (`barOrigin`, else its origin), once started. */
+  /** Best-effort compact `aliases: ...` line for `tokenbar_whoami` (null if `/me/aliases` is unavailable). */
+  async whoamiAliasesLine(): Promise<string | null> {
+    return this.#api === null ? null : whoamiAliasesLine(this.#api);
+  }
+
+  /** Latest bounded GA v0.5.0 held summary observed via drained / sync_state / poll, if any. */
+  latestHeldSummary(): HeldSummary | null {
+    return this.#core?.latestHeldSummary() ?? null;
+  }
+
+  /** Read and clear the compact static first-entry Bar `welcome` object, if any. */
+  consumeBarWelcome(): BarLoginWelcome | null {
+    return this.#api?.consumeBarWelcome() ?? null;
+  }
+
+  /** True when the account was configured as L1-only (`barOrigin: null`). */
+  get barDisabled(): boolean {
+    return this.#api !== null && this.#api.barOrigin === null;
+  }
+
+  /** Where the account's Bar calls go (`barOrigin`, else its origin), once started; null if stopped or L1-only. */
   get barOrigin(): string | null {
     return this.#api?.barOrigin ?? null;
   }

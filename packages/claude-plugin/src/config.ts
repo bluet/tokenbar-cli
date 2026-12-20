@@ -16,10 +16,13 @@ import {
   approvalWarning,
   autoCompactFrom,
   DEFAULT_APPROVAL,
+  DEFAULT_BAR_ORIGIN,
   OriginError,
   parseApproval,
   parseHookConfig,
+  resolveBarOrigin as resolveBarOriginCore,
   UNRECOGNIZED_APPROVAL,
+  validateBarOrigin,
   validateOrigin,
   type ApprovalMode,
   type ApprovalWarning,
@@ -72,19 +75,23 @@ export function resolveOrigin(env: Env): string {
 }
 
 /**
- * The Bar origin from TOKENBAR_BAR_ORIGIN, or undefined when unset (the account's origin serves the Bar too). Set it
- * where the deployment serves the Bar apart (the `BAR=` line of its /llms/discovery.md): its host is the `audience` of
- * the Bar sign-in OTK, so it must be the server's own Bar origin. Never saved in the credentials file.
+ * The Bar origin from TOKENBAR_BAR_ORIGIN:
+ * - `"none"` / `"off"` / `"disabled"` / `"null"` -> `null` (L1-only deployment: Bar disabled).
+ * - Unset: when `origin` is passed and equals `DEFAULT_ORIGIN` (`https://tokenbar.me`), defaults to
+ *   `DEFAULT_BAR_ORIGIN` (`https://bar.tokenbar.io`); otherwise `undefined` (single-host / test origin).
+ * - Any other non-empty string -> validated https (or loopback http) origin.
+ * Never saved in the credentials file.
  * @throws {OriginError} When the value is not an https origin (or http to a loopback host)
  */
-export function resolveBarOrigin(env: Env): string | undefined {
+export function resolveBarOrigin(env: Env, origin?: string): string | null | undefined {
   const raw = envValue(env, "TOKENBAR_BAR_ORIGIN");
-  if (raw === undefined) return undefined;
-  try {
-    return validateOrigin(raw);
-  } catch (err) {
-    throw new OriginError((err as Error).message.replace("TOKENBAR_ORIGIN", "TOKENBAR_BAR_ORIGIN"));
+  if (raw === undefined) {
+    return origin === DEFAULT_ORIGIN ? DEFAULT_BAR_ORIGIN : undefined;
   }
+  if (origin !== undefined) return resolveBarOriginCore(raw, origin);
+  const trimmed = raw.trim();
+  if (["none", "off", "disabled", "null"].includes(trimmed.toLowerCase())) return null;
+  return validateBarOrigin(trimmed);
 }
 
 /**

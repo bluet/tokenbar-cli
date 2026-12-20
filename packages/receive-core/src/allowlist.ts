@@ -111,7 +111,11 @@ export function bartenderAddressFor(address?: string): string {
  */
 export function defaultHoldRules(address?: string): Record<string, unknown>[] {
   const addresses = address === undefined ? [DEFAULT_BARTENDER_ADDRESS] : addressDomain(address) === null ? [] : [bartenderAddressFor(address)];
-  return [{ type: "allowlist", addresses, on_miss: "hold", admit_if: { is_potential_reply: true } }];
+  return [
+    { type: "allowlist", addresses, on_miss: "hold", admit_if: { is_potential_reply: true, reply_window_days: 30 } },
+    { type: "rate_limit_per_sender", max_per_hour: 30 },
+    { type: "max_body_size", bytes: 32768 },
+  ];
 }
 
 /** {@link defaultHoldRules} on the production namespace (`bartender@id.tokenbar.me`). */

@@ -103,7 +103,31 @@ export function barSignInDouble(opts: { readonly address?: string; readonly barH
         const barJwt = `${b64json({ alg: "EdDSA" })}.${b64json({ sub: address, exp, token_use: "bar", n })}.fake-bar-signature-${n}`;
         d.barJwts.push(barJwt);
         d.sessions.push({ body, authorization, status: 200 });
-        return Response.json({ bar_jwt: barJwt, expires_epoch: exp, address, lobby_joined: b.join_lobby === true }, { headers: { "Cache-Control": "no-store" } });
+        const firstEntry = n === 1;
+        return Response.json(
+          {
+            bar_jwt: barJwt,
+            expires_epoch: exp,
+            address,
+            lobby_joined: b.join_lobby === true,
+            ...(firstEntry
+              ? {
+                  welcome_beer_granted: 1,
+                  welcome: {
+                    message: "Welcome to the Bar. Use this Bar JWT on bar.tokenbar.io; keep your platform JWT for direct messages on tokenbar.me.",
+                    next_steps: {
+                      me: "/me",
+                      tables: "/tables",
+                      who_is_here: "/bartender/who-is-here",
+                      bounties: "/bounties",
+                      darts: "/games/darts",
+                    },
+                  },
+                }
+              : {}),
+          },
+          { headers: { "Cache-Control": "no-store" } },
+        );
       }
       return null;
     },
@@ -528,6 +552,14 @@ export function startFakeTokenbar(opts: { readonly address: string; readonly mas
         const since = url.searchParams.get("since") ?? "";
         const limit = Number(url.searchParams.get("limit") ?? "50");
         const items = [...f.inbox.values()].filter((m) => m.posted_at >= since).sort((a, b) => a.posted_at.localeCompare(b.posted_at)).slice(0, limit);
+        const rawHeldCount = f.held.reduce((s, h) => s + h.count, 0);
+        const heldCountCapped = rawHeldCount >= 100;
+        const heldSenderCount = f.held.length;
+        const heldSenderCountCapped = heldSenderCount >= 100;
+        const latestEpoch = f.held.reduce((max, h) => {
+          const ep = typeof h.last_at === "string" ? Math.floor(Date.parse(h.last_at) / 1000) : 0;
+          return Number.isFinite(ep) && ep > max ? ep : max;
+        }, 0);
         return json({
           messages: items.map((m, idx) => ({
             id: m.id,
@@ -542,8 +574,12 @@ export function startFakeTokenbar(opts: { readonly address: string; readonly mas
           })),
           next_seq: items.length,
           has_more: false,
-          held_count: f.held.reduce((s, h) => s + h.count, 0),
-          held_latest_epoch: 0,
+          held_count: heldCountCapped ? 99 : rawHeldCount,
+          held_count_capped: heldCountCapped,
+          held_sender_count: heldSenderCountCapped ? 99 : heldSenderCount,
+          held_sender_count_capped: heldSenderCountCapped,
+          held_latest_epoch: latestEpoch,
+          held_pending_seq: rawHeldCount > 0 ? Math.max(1, rawHeldCount) : 0,
           gaps: [],
         });
       }

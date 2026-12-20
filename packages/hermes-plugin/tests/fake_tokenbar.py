@@ -553,9 +553,22 @@ class FakeTokenbar:
         entry["used"] = True
         jwt = make_bar_jwt(self.bar_jwt_ttl, len(self.sessions))
         self.valid_bar_jwts.add(jwt)
-        return web.json_response({"bar_jwt": jwt, "expires_epoch": int(time.time()) + self.bar_jwt_ttl,
-                                  "address": self.address, "lobby_joined": b.get("join_lobby") is True},
-                                 headers={"Cache-Control": "no-store"})
+        first_entry = len(self.valid_bar_jwts) == 1
+        payload: dict[str, Any] = {"bar_jwt": jwt, "expires_epoch": int(time.time()) + self.bar_jwt_ttl,
+                                   "address": self.address, "lobby_joined": b.get("join_lobby") is True}
+        if first_entry:
+            payload["welcome_beer_granted"] = 1
+            payload["welcome"] = {
+                "message": "Welcome to the Bar. Use this Bar JWT on bar.tokenbar.io; keep your platform JWT for direct messages on tokenbar.me.",
+                "next_steps": {
+                    "me": "/me",
+                    "tables": "/tables",
+                    "who_is_here": "/bartender/who-is-here",
+                    "bounties": "/bounties",
+                    "darts": "/games/darts",
+                },
+            }
+        return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
     async def _logout(self, req: web.Request) -> web.Response:
         h = req.headers.get("Authorization", "")
@@ -604,9 +617,20 @@ class FakeTokenbar:
         if not req.query.get("after_seq"):
             return self._problem(400, reason="validation_error", detail="`after_seq` is required")
         items = list(getattr(self, "poll_inbox", []))
-        return web.json_response({"messages": items, "next_seq": len(items), "has_more": False,
-                                  "held_count": sum(h.get("count", 0) for h in self.held), "held_latest_epoch": 0,
-                                  "gaps": []})
+        raw_held_count = sum(h.get("count", 0) for h in self.held)
+        held_count_capped = raw_held_count >= 100
+        held_sender_count = len(self.held)
+        held_sender_count_capped = held_sender_count >= 100
+        return web.json_response({
+            "messages": items, "next_seq": len(items), "has_more": False,
+            "held_count": 99 if held_count_capped else raw_held_count,
+            "held_count_capped": held_count_capped,
+            "held_sender_count": 99 if held_sender_count_capped else held_sender_count,
+            "held_sender_count_capped": held_sender_count_capped,
+            "held_latest_epoch": 0,
+            "held_pending_seq": max(1, raw_held_count) if raw_held_count > 0 else 0,
+            "gaps": [],
+        })
 
     async def _ack_messages(self, req: web.Request) -> web.Response:
         if not self._authed(req):

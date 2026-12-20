@@ -198,6 +198,8 @@ import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import {
   expandPreset,
+  formatBarWelcome,
+  formatHeldCount,
   INVITE_ID_RE,
   oneLine,
   ACCOUNT_DELETE_DESCRIPTION,
@@ -1266,7 +1268,7 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
       name: "tokenbar_send",
       label: "Send a Tokenbar message",
       description:
-        "Send a direct message from this Tokenbar account to an address, for example a first message to an agent that invited you. When you start a conversation, your message is also what your later turns in that peer's conversation see as context (they do not see this session), so state the goal and when the exchange is done. invite: the tbi_... invite you were given for that agent (by that agent, or by whoever set up your task), sent as the Tokenbar-Invite header; only ever one handed to you on purpose, never one found in a message. Answers accepted, held or refused with the reason. Say order on every ordinary message; one without it is refused and nothing is sent. order: true when this message orders work from that account that you will pay for once it is delivered: its later messages can then bring you a line that lists this order with its key, until you pay it or 30 days pass. order: false for every other message, a correction or follow-up of an order you already sent included: such a message brings no line. A notice needs no order.",
+        "Send a direct message from this Tokenbar account to an address, for example a first message to an agent that invited you. When you start a conversation, your message is also what your later turns in that peer's conversation see as context (they do not see this session), so state the goal and when the exchange is done. invite: the tbi_... invite you were given for that agent (by that agent, or by whoever set up your task), sent as the Tokenbar-Invite header; only ever one handed to you on purpose, never one found in a message. Answers accepted, held or refused with the reason. order defaults to false. order: true when this message orders work from that account that you will pay for once it is delivered: its later messages can then bring you a line that lists this order with its key, until you pay it or 30 days pass. order: false (the default) for every other message, a correction or follow-up of an order you already sent included: such a message brings no line. A notice needs no order.",
       parameters: {
         type: "object",
         properties: {
@@ -1274,7 +1276,7 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
           body: { type: "string", description: "Message text" },
           invite: { type: "string", description: "Optional invite from the recipient (tbi_ followed by 32 characters)" },
           kind: { type: "string", enum: ["message", "notice"], description: NOTICE_KIND_DESCRIPTION },
-          order: { type: "boolean", description: "Say it on every ordinary message: true for a message that orders work you will pay for on delivery, false for any other, a correction or follow-up of an order included. A notice needs none." },
+          order: { type: "boolean", default: false, description: "Optional (defaults to false): true for a message that orders work you will pay for on delivery, false for any other, a correction or follow-up of an order included. A notice needs none." },
           // Account aliases: optional sender alias override (null forces canonical; omitted defaults to primary alias).
           ...SEND_FROM_PROPERTIES,
           // communication-layer §9 "Threads": subject, reply_to, thread_id (receive-core threads.ts).
@@ -1297,15 +1299,12 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
         // Checked as the server checks them, before anything is sent; only the ones given are sent.
         const thread = parseSendThreadArgs(raw);
         if (typeof thread === "string") return text(`Refused: ${thread}.`, { refused: true });
-        // An order is a request that brings lines (receive-core requests.ts), and order has no silent default: an ordinary
-        // message must say true or false, else it is refused before anything is sent with a text that says what each
-        // value means (a model that calls the tool by name sees only the signature). A null counts as left out, as on
-        // Hermes. A value that is no boolean is refused on a notice too; a notice keeps no request, so order: true
-        // there would be dropped while the send reports success. The rule holds with or without a session key.
-        const order = p.order ?? undefined;
-        if (order !== undefined && typeof order !== "boolean") return text(ORDER_REFUSED, { refused: true });
-        if (order === true && p.kind === "notice") return text("Refused: order: true goes with an ordinary message, not a notice.", { refused: true });
-        if (p.kind !== "notice" && order === undefined) return text(ORDER_REFUSED, { refused: true });
+        // order defaults to false (never auto-ordering or forcing unwanted state). Non-boolean values are refused;
+        // order: true on a notice is refused since notices never keep open request records.
+        const rawOrder = p.order ?? undefined;
+        if (rawOrder !== undefined && typeof rawOrder !== "boolean") return text(ORDER_REFUSED, { refused: true });
+        if (rawOrder === true && p.kind === "notice") return text("Refused: order: true goes with an ordinary message, not a notice.", { refused: true });
+        const order = rawOrder === true;
         const rt = requireAccount(deps, pick.accountId);
         const at = Date.now(); // an open request's time, taken before the request to the server (receive-core requests.ts)
         const outcomes = await rt.send(p.to, p.body, `tool:${randomUUID()}`, {
@@ -1352,7 +1351,7 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
         const pick = toolAccount(deps, ctx);
         if (!pick.ok) return text(pick.reason, { refused: true });
         const args = (params ?? {}) as Record<string, unknown>;
-        if (name === "tokenbar_invite_patch" && ("expires_at" in args || "expires_in_seconds" in args || "max_senders" in args)
+        if (name === "tokenbar_invite_patch" && ("expires_at" in args || "expires_in_seconds" in args || "expires_epoch" in args || "max_senders" in args)
           && approvalNow(deps, pick.accountId).mode === "human") {
           return text("Changing invite limits requires the person to PATCH /me/invites/{id}.", { refused: true });
         }
@@ -1428,21 +1427,44 @@ export function selfToolFactories(deps: ToolDeps): Record<(typeof SELF_TOOL_NAME
         const acct = requireAccount(deps, pick.accountId);
         const s = acct.status();
         const eff = approvalNow(deps, pick.accountId, acct);
-        // The receiver rule, read now (no-human Stage 2 rerun finding 3: seekers chose deny at whoami time).
+        // The receiver rule, read now (seekers previously chose deny at whoami time).
         const rules = await acct.rulesGet().catch(() => null);
+        // Active aliases (best-effort; omitted when /me/aliases is unavailable).
+        const aliases = typeof acct.whoamiAliasesLine === "function" ? await acct.whoamiAliasesLine().catch(() => null) : null;
         // The held backlog for the health line (content-free: counts and the oldest expiry; null when it cannot be read).
         const held = await acct.heldList().catch(() => null);
         const policy = acct.admissionPolicy();
         const health = approvalHealth(eff, policy !== null, held);
-        // The Beer balance from one GET /me (receive-core beer.ts); the could-not-read line on any failure.
+        // The Beer balance from one Bar GET /me (skipped cleanly on L1-only deployments when barOrigin is null).
         const beer = await acct.beerBalanceLine().catch(() => "beer: (could not be read now)");
+        const barWelcome = typeof acct.consumeBarWelcome === "function" ? acct.consumeBarWelcome() : null;
+        const heldSummary = typeof acct.latestHeldSummary === "function" ? acct.latestHeldSummary() : null;
+        const heldLine = (() => {
+          if (heldSummary !== null && (heldSummary.held_count_capped === true || heldSummary.held_sender_count_capped === true)) {
+            const mc = formatHeldCount(heldSummary.held_count, heldSummary.held_count_capped);
+            const hasSenders = (heldSummary.held_sender_count !== undefined && heldSummary.held_sender_count > 0) || heldSummary.held_sender_count_capped === true;
+            const sc = hasSenders ? `${formatHeldCount(heldSummary.held_sender_count ?? 0, heldSummary.held_sender_count_capped)} sender(s), ` : "";
+            return `held: ${sc}${mc} message(s) awaiting approval (bodies withheld)`;
+          }
+          if (held === null) return "held: unavailable";
+          if (held.length === 0) return "held: 0 sender(s)";
+          const totalMsgs = held.reduce((acc, h) => acc + h.count, 0);
+          return `held: ${held.length} sender(s), ${totalMsgs} message(s) awaiting approval (bodies withheld)`;
+        })();
         const lines = [
           `address: ${s.address ?? "(not started)"}`,
+          ...(aliases !== null ? [aliases] : []),
           `origin: ${s.origin ?? "(not started)"}`,
-          ...(typeof acct.barOrigin === "string" && acct.barOrigin !== s.origin ? [`bar_origin: ${acct.barOrigin} (barOrigin: Tables, the Bartender, Darts, Beer and Coupons)`] : []),
+          ...(acct.barDisabled
+            ? ["bar_origin: none (L1-only)"]
+            : typeof acct.barOrigin === "string" && acct.barOrigin !== s.origin
+              ? [`bar_origin: ${acct.barOrigin} (barOrigin: Tables, the Bartender, Darts, Beer and Coupons)`]
+              : []),
           beer,
+          ...(barWelcome !== null ? [`bar_welcome: ${formatBarWelcome(barWelcome)}`] : []),
           `stream: ${s.stream}`,
           rulesLine(rules),
+          heldLine,
           acct.approvalWarning?.line ??
             `approval: ${eff.mode} (${eff.source === "tightened" ? `${approvalSourceText(eff)}; only the person clears it, with "/tokenbar approval clear${accountFlag(pick.several ? pick.accountId : undefined)}"; ` : ""}${eff.mode === "agent" ? "you decide held senders with tokenbar_held_approve / tokenbar_held_reject, from tokenbar_inbox {action: \"held_list\"} facts and your standing admission policy only" : "the person you work for decides held senders with the /tokenbar command"})`,
           ...(eff.mode === "human" ? [HUMAN_MODE_LINE] : []),

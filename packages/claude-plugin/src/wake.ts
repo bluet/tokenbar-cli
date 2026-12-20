@@ -47,7 +47,7 @@ import {
   type dialStream,
 } from "@tokenbar/receive-core";
 import { nodeHookRunner } from "@tokenbar/receive-core/src/hook-runner.ts";
-import { explicitApproval, resolveWakerApproval, resolveBurstWindow, resolveCredentialsPath, resolveHook, resolveInboxCompact, stateDirFor, streamUrlFor, validateOrigin, type Env } from "./config.ts";
+import { explicitApproval, resolveBarOrigin, resolveWakerApproval, resolveBurstWindow, resolveCredentialsPath, resolveHook, resolveInboxCompact, stateDirFor, streamUrlFor, validateOrigin, type Env } from "./config.ts";
 import { formatMonitorLine, toMonitorEvent, type MonitorEvent } from "./events.ts";
 import { pullSenderResolver } from "./sender.ts";
 
@@ -470,7 +470,7 @@ export async function startWaker(args: readonly string[], o: WakerProcessOptions
   const address = creds.address;
   const stateDir = stateDirFor(credentialsPath);
   const logger = new RedactingLogger(o.log);
-  const api = new TokenbarApi({ origin, fetch: o.fetch, credentials: creds });
+  const api = new TokenbarApi({ origin, barOrigin: resolveBarOrigin(env, origin), fetch: o.fetch, credentials: creds });
   const known = new Set<string>();
   const log: Logger = (event, fields) => {
     for (const s of api.secrets()) {

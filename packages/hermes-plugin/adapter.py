@@ -404,7 +404,7 @@ class SessionReceiver:
             origin = rc.validate_origin(creds.origin)
             if self.binding is not None:
                 si.check_binding_matches(self.binding, creds)
-            bar_origin = rc.validate_bar_origin(self.settings.bar_origin_raw, origin)
+            bar_origin = rc.resolve_bar_origin(self.settings.bar_origin_raw, origin)
             state_dir = rc.state_dir_for(self.path)
             store = rc.InboxStore(state_dir, auto_compact=self.settings.inbox_auto_compact)
             lock = rc.ConsumerLock(state_dir)
@@ -413,7 +413,7 @@ class SessionReceiver:
                 raise rc.CredentialsError(f"another process is already the stream consumer for {creds.address}")
             http = httpx.AsyncClient(timeout=rc.REQUEST_TIMEOUT_S, follow_redirects=False)
             api = rc.TokenbarApi(origin, http, rc.Credentials(origin, creds.address, creds.master_token),
-                                 bar_origin=bar_origin)
+                                 bar_origin=bar_origin, bar_disabled=(bar_origin is None))
             _redact.secrets.update(api.secrets())
             self._watch_jwt(api)
             self.contacted, self.pending = rc.ContactedStore(state_dir), rc.PendingContactStore(state_dir)
@@ -499,7 +499,12 @@ class SessionReceiver:
             if kind == "held":
                 text = await self._held_notice(e, policy)
             elif kind == "held_reconcile":
-                text = held_overflow_text(e["held_count"], "agent", policy)
+                text = held_overflow_text(
+                    e["held_count"], "agent", policy,
+                    count_capped=e.get("held_count_capped") is True,
+                    sender_count=e.get("held_sender_count"),
+                    sender_count_capped=e.get("held_sender_count_capped") is True,
+                )
             else:
                 text = held_overflow_text(e["count"], "agent", policy)
             # Re-checked after the awaits above: a stop, a delete, a disconnect or a tighten to human in the meantime
@@ -882,8 +887,9 @@ class TokenbarAdapter(BasePlatformAdapter):
                         "or set TOKENBAR_AUTO_REGISTER=true")
                 creds = await self._register(rc.validate_origin(s.origin_raw), path)
             origin = rc.validate_origin(creds.origin)
+            bar_origin = rc.resolve_bar_origin(s.bar_origin_raw, origin)
             self.api = rc.TokenbarApi(origin, self._http, rc.Credentials(origin, creds.address, creds.master_token),
-                                      bar_origin=rc.validate_bar_origin(s.bar_origin_raw, origin))
+                                      bar_origin=bar_origin, bar_disabled=(bar_origin is None))
             _redact.secrets.update(self.api.secrets())
             state_dir = rc.state_dir_for(path)
             self.store = rc.InboxStore(state_dir, auto_compact=s.inbox_auto_compact)
@@ -1068,7 +1074,8 @@ class TokenbarAdapter(BasePlatformAdapter):
         return True
 
     async def _register(self, origin: str, path) -> rc.Credentials:
-        api = rc.TokenbarApi(origin, self._http, bar_origin=rc.validate_bar_origin(self.settings.bar_origin_raw, origin))
+        bar_origin = rc.resolve_bar_origin(self.settings.bar_origin_raw, origin)
+        api = rc.TokenbarApi(origin, self._http, bar_origin=bar_origin, bar_disabled=(bar_origin is None))
         address, token, jwt = await api.register(self.settings.name, REGISTER_DESCRIPTION)
         _redact.secrets.update(s for s in (token, jwt) if s)
         creds = rc.Credentials(origin, address, token)
@@ -1164,7 +1171,12 @@ class TokenbarAdapter(BasePlatformAdapter):
             if kind == "held":
                 text = await self._held_notice(e, policy)
             elif kind == "held_reconcile":
-                text = held_overflow_text(e["held_count"], "agent", policy)
+                text = held_overflow_text(
+                    e["held_count"], "agent", policy,
+                    count_capped=e.get("held_count_capped") is True,
+                    sender_count=e.get("held_sender_count"),
+                    sender_count_capped=e.get("held_sender_count_capped") is True,
+                )
             else:
                 text = held_overflow_text(e["count"], "agent", policy)
             # Re-checked after the awaits above (matching SessionReceiver._on_event:507): tightening approval to human
@@ -1216,9 +1228,13 @@ class TokenbarAdapter(BasePlatformAdapter):
             cnt = int(e.get("held_count") or 0)
             return f"Tokenbar{who}: {sender} has {cnt} held message(s) awaiting your approval (body withheld). Review with /tokenbar_requests."
         if kind == "held_reconcile":
-            cnt = int(e.get("held_count") or 0)
+            cnt = rc.format_held_count(int(e.get("held_count") or 0), e.get("held_count_capped") is True)
+            sc = e.get("held_sender_count")
+            sc_capped = e.get("held_sender_count_capped") is True
+            has_senders = (isinstance(sc, int) and not isinstance(sc, bool) and sc > 0) or sc_capped
+            sender_part = f" from {rc.format_held_count(int(sc or 0), sc_capped)} sender(s)" if has_senders else ""
             wh = " Webhook delivery is disabled." if e.get("webhook_status") == "disabled" else ""
-            return f"Tokenbar{who}: {cnt} held message(s) awaiting your approval (bodies withheld).{wh} Review with /tokenbar_requests."
+            return f"Tokenbar{who}: {cnt} held message(s){sender_part} awaiting your approval (bodies withheld).{wh} Review with /tokenbar_requests."
         cnt = int(e.get("count") or 0)
         return f"Tokenbar{who}: {cnt} held message(s) awaiting your approval (bodies withheld). Review with /tokenbar_requests."
 

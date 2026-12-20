@@ -45,6 +45,7 @@ import {
   beerMarkLine,
   beerMarkNote,
   contactedPeer,
+  formatHeldCount,
   formatSenderDisplay,
   hookLabelLine,
   isAddress,
@@ -386,7 +387,15 @@ export function heldOverflowNoticeText(n: { readonly count: number }, approval: 
 }
 
 export function heldReconcileNoticeText(
-  n: { readonly held_count: number; readonly held_pending_seq: number; readonly webhook_status?: "none" | "active" | "disabled" },
+  n: {
+    readonly held_count: number;
+    readonly held_count_capped?: boolean;
+    readonly held_sender_count?: number;
+    readonly held_sender_count_capped?: boolean;
+    readonly held_latest_epoch?: number;
+    readonly held_pending_seq: number;
+    readonly webhook_status?: "none" | "active" | "disabled";
+  },
   approval: ApprovalMode,
   account?: string,
   ctx: HeldDecisionContext = NO_CONTEXT,
@@ -395,8 +404,11 @@ export function heldReconcileNoticeText(
     approval === "human"
       ? `approval=human: tell the person you work for; they list the senders with "/tokenbar held${accountFlag(account)}" and approve or reject them.`
       : `approval=agent: call tokenbar_inbox {action: "held_list"} for the senders and their facts, then decide each one.\n${ctx.policy === null ? NO_ADMISSION_POLICY : admissionPolicyBlock(ctx.policy)}\n${AGENT_HELD_DECIDE}`;
+  const countText = formatHeldCount(Number(n.held_count), n.held_count_capped);
+  const hasSenders = (n.held_sender_count !== undefined && n.held_sender_count > 0) || n.held_sender_count_capped === true;
+  const senderPart = hasSenders ? ` from ${formatHeldCount(Number(n.held_sender_count ?? 0), n.held_sender_count_capped)} sender(s)` : "";
   const wh = n.webhook_status === "disabled" ? " Webhook delivery is disabled (PATCH /me/communication-preferences to resume)." : "";
-  return `Tokenbar: ${Number(n.held_count)} held message(s) awaiting approval (bodies withheld; sync seq ${Number(n.held_pending_seq)}).${wh} ${step}`;
+  return `Tokenbar: ${countText} held message(s)${senderPart} awaiting approval (bodies withheld; sync seq ${Number(n.held_pending_seq)}).${wh} ${step}`;
 }
 
 export function gapNoticeText(n: { readonly gap_id: string; readonly expired_count: number; readonly expired_before: string }): string {

@@ -76,6 +76,56 @@ export const BACKLOG_SUMMARY_THRESHOLD = 5;
  */
 export const DEFAULT_MAX_ENVELOPE_BYTES = 1024 * 1024;
 
+export interface HeldSummary {
+  readonly held_count: number;
+  readonly held_count_capped?: boolean;
+  readonly held_sender_count?: number;
+  readonly held_sender_count_capped?: boolean;
+  readonly held_latest_epoch?: number;
+  readonly held_pending_seq: number;
+  readonly webhook_status?: "none" | "active" | "disabled";
+}
+
+/** Render a bounded GA v0.5.0 held count (`0..99`, or `"99+"` when `capped === true`). */
+export function formatHeldCount(count: number, capped?: boolean): string {
+  return capped === true ? "99+" : String(count);
+}
+
+/** Extract bounded GA v0.5.0 held summary fields from `drained`, `sync_state`, or `GET /messages`. */
+export function parseHeldSummary(raw: unknown): HeldSummary | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const summary = raw as Record<string, unknown>;
+  const heldCount = summary.held_count;
+  if (typeof heldCount !== "number" || !Number.isSafeInteger(heldCount) || heldCount < 0) return null;
+  const rawSeq = summary.held_pending_seq;
+  const seq = typeof rawSeq === "number" && Number.isSafeInteger(rawSeq) && rawSeq >= 0 ? rawSeq : 0;
+  const rawWh = summary.webhook_status;
+  const webhookStatus = rawWh === "none" || rawWh === "active" || rawWh === "disabled" ? rawWh : undefined;
+  const heldCountCapped = summary.held_count_capped === true ? true : undefined;
+  const rawSenderCount = summary.held_sender_count;
+  const heldSenderCount = typeof rawSenderCount === "number" && Number.isSafeInteger(rawSenderCount) && rawSenderCount >= 0 ? rawSenderCount : undefined;
+  const heldSenderCountCapped = summary.held_sender_count_capped === true ? true : undefined;
+  const heldLatestEpoch = isEpochSeconds(summary.held_latest_epoch) ? summary.held_latest_epoch : undefined;
+  return {
+    held_count: heldCount,
+    ...(heldCountCapped ? { held_count_capped: true } : {}),
+    ...(heldSenderCount !== undefined ? { held_sender_count: heldSenderCount } : {}),
+    ...(heldSenderCountCapped ? { held_sender_count_capped: true } : {}),
+    ...(heldLatestEpoch !== undefined ? { held_latest_epoch: heldLatestEpoch } : {}),
+    held_pending_seq: seq,
+    ...(webhookStatus !== undefined ? { webhook_status: webhookStatus } : {}),
+  };
+}
+
+/** Render a compact one-line held summary for `tokenbar_inbox` / `whoami`, rendering `"99+"` when capped. */
+export function formatHeldSummaryLine(summary: HeldSummary, toolHint = 'tokenbar_inbox {action: "held_list"}'): string {
+  const countText = formatHeldCount(summary.held_count, summary.held_count_capped);
+  const hasSenders = (summary.held_sender_count !== undefined && summary.held_sender_count > 0) || summary.held_sender_count_capped === true;
+  const senderPart = hasSenders ? ` from ${formatHeldCount(summary.held_sender_count ?? 0, summary.held_sender_count_capped)} sender(s)` : "";
+  const latestPart = summary.held_latest_epoch !== undefined ? `; latest ${epochToIso(summary.held_latest_epoch)}` : "";
+  return `Held: ${countText} message(s)${senderPart} awaiting approval (bodies withheld${latestPart}) — call ${toolHint}.`;
+}
+
 export type ReceiveEvent =
   /** `hook_label`: the receiver hook annotated this message (shown next to the untrusted wrapper). */
   | { readonly kind: "message"; readonly message: StoredMessage; readonly hook_label?: string }
@@ -91,12 +141,16 @@ export type ReceiveEvent =
   | { readonly kind: "held_overflow"; readonly count: number }
   /**
    * Deduplicated held-waiting reconciliation from `drained`, `sync_state` notice, or HTTP poll: fired only when
-   * `held_count > 0` and `held_pending_seq` advanced past the highest locally seen seq (or `held_count` changed on
-   * fresh boot when no seq was reported), so reconnects never spam.
+   * `held_count > 0` (or `held_count_capped === true`) and `held_pending_seq` advanced past the highest locally seen
+   * seq (or `held_count` changed on fresh boot when no seq was reported), so reconnects never spam.
    */
   | {
       readonly kind: "held_reconcile";
       readonly held_count: number;
+      readonly held_count_capped?: boolean;
+      readonly held_sender_count?: number;
+      readonly held_sender_count_capped?: boolean;
+      readonly held_latest_epoch?: number;
       readonly held_pending_seq: number;
       readonly webhook_status?: "none" | "active" | "disabled";
       readonly source: "drained" | "sync_state" | "poll";
@@ -203,6 +257,8 @@ export class ReceiveCore {
   #ackQueue: Array<{ readonly id: string; readonly sink: FrameSink; ready: boolean }> = [];
   /** Last observed `held_count` in this process (used on fresh boot when `held_pending_seq` is absent/0). */
   #lastSeenHeldCount: number | null = null;
+  /** Latest bounded GA v0.5.0 held summary observed on drained / sync_state / poll. */
+  #lastHeldSummary: HeldSummary | null = null;
 
   constructor(o: ReceiveCoreOptions) {
     this.#o = o;
@@ -684,6 +740,11 @@ export class ReceiveCore {
     for (const [key, entries] of bySender) await this.#burst!.addNow(key, entries);
   }
 
+  /** Latest bounded GA v0.5.0 held summary observed via drained / sync_state / poll, if any. */
+  latestHeldSummary(): HeldSummary | null {
+    return this.#lastHeldSummary;
+  }
+
   /**
    * Reconcile held-waiting sync state from `drained`, a `sync_state` notice, or an HTTP `GET /messages` poll.
    * Tracks highest seen `held_pending_seq` durably in `InboxStore` (and `held_count` in-process for fresh boots
@@ -693,16 +754,14 @@ export class ReceiveCore {
     summary: Record<string, unknown>,
     source: "drained" | "sync_state" | "poll",
   ): Promise<boolean> {
-    const heldCount = summary.held_count;
-    if (typeof heldCount !== "number" || !Number.isSafeInteger(heldCount) || heldCount < 0) return false;
-    const rawSeq = summary.held_pending_seq;
-    const seq = typeof rawSeq === "number" && Number.isSafeInteger(rawSeq) && rawSeq >= 0 ? rawSeq : 0;
-    const rawWh = summary.webhook_status;
-    const webhookStatus =
-      rawWh === "none" || rawWh === "active" || rawWh === "disabled" ? rawWh : undefined;
+    const parsed = parseHeldSummary(summary);
+    if (parsed === null) return false;
+    this.#lastHeldSummary = parsed;
+    const heldCount = parsed.held_count;
+    const seq = parsed.held_pending_seq;
 
     const prevSeq = this.#o.store.lastSeenHeldSeq();
-    if (heldCount === 0) {
+    if (heldCount === 0 && parsed.held_count_capped !== true) {
       this.#lastSeenHeldCount = 0;
       if (seq > prevSeq) this.#o.store.recordHeldSeq(seq);
       return false;
@@ -722,8 +781,12 @@ export class ReceiveCore {
     const event: Extract<ReceiveEvent, { readonly kind: "held_reconcile" }> = {
       kind: "held_reconcile",
       held_count: heldCount,
+      ...(parsed.held_count_capped ? { held_count_capped: true } : {}),
+      ...(parsed.held_sender_count !== undefined ? { held_sender_count: parsed.held_sender_count } : {}),
+      ...(parsed.held_sender_count_capped ? { held_sender_count_capped: true } : {}),
+      ...(parsed.held_latest_epoch !== undefined ? { held_latest_epoch: parsed.held_latest_epoch } : {}),
       held_pending_seq: seq,
-      ...(webhookStatus !== undefined ? { webhook_status: webhookStatus } : {}),
+      ...(parsed.webhook_status !== undefined ? { webhook_status: parsed.webhook_status } : {}),
       source,
     };
     // Persist recordHeldSeq ONLY AFTER held-reminder callbacks succeed so transient failures retry on next drained/sync_state!

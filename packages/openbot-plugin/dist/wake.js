@@ -40,6 +40,9 @@ function isLoopbackHost(hostname) {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
   return h === "localhost" || h === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
 }
+var DEFAULT_ORIGIN = "https://tokenbar.me";
+var DEFAULT_BAR_ORIGIN = "https://bar.tokenbar.io";
+var BAR_DISABLED_VALUES = new Set(["none", "off", "disabled", "null"]);
 function validateOrigin(raw) {
   let url;
   try {
@@ -52,6 +55,32 @@ function validateOrigin(raw) {
   if (url.protocol === "http:" && isLoopbackHost(url.hostname))
     return url.origin;
   throw new OriginError("TOKENBAR_ORIGIN must use https:// (plain http:// is accepted only for a loopback host)");
+}
+function validateBarOrigin(raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new OriginError(`TOKENBAR_BAR_ORIGIN is not a URL: ${JSON.stringify(raw)}`);
+  }
+  if (url.protocol === "https:")
+    return url.origin;
+  if (url.protocol === "http:" && isLoopbackHost(url.hostname))
+    return url.origin;
+  throw new OriginError("TOKENBAR_BAR_ORIGIN must use https:// (plain http:// is accepted only for a loopback host)");
+}
+function resolveBarOrigin(raw, origin) {
+  if (raw === null)
+    return null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0) {
+      if (BAR_DISABLED_VALUES.has(trimmed.toLowerCase()))
+        return null;
+      return validateBarOrigin(trimmed);
+    }
+  }
+  return origin === DEFAULT_ORIGIN ? DEFAULT_BAR_ORIGIN : origin;
 }
 function streamUrlFor(origin) {
   const url = new URL(origin);
@@ -111,6 +140,28 @@ class NotRegistered extends Error {
     this.name = "NotRegistered";
   }
 }
+function parseBarWelcome(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw))
+    return;
+  const obj = raw;
+  if (typeof obj.message !== "string")
+    return;
+  const message = obj.message.replace(/[\r\n]+/g, " ").trim();
+  if (message.length === 0)
+    return;
+  let next_steps;
+  if (obj.next_steps !== null && typeof obj.next_steps === "object" && !Array.isArray(obj.next_steps)) {
+    const steps = {};
+    for (const [k, v] of Object.entries(obj.next_steps)) {
+      if (typeof v === "string" && k.trim().length > 0 && v.trim().length > 0) {
+        steps[k.trim()] = v.trim();
+      }
+    }
+    if (Object.keys(steps).length > 0)
+      next_steps = steps;
+  }
+  return next_steps ? { message, next_steps } : { message };
+}
 function jwtExpiryMs(jwt) {
   const part = jwt.split(".")[1];
   if (!part)
@@ -134,11 +185,12 @@ class TokenbarApi {
   #barJwt = null;
   #barAlias = null;
   #barJwtExpiresAt = 0;
+  #lastBarWelcome = null;
   #flights = { login: null, barSignIn: null };
   #clearedNote = null;
   constructor(opts) {
     this.origin = opts.origin;
-    this.barOrigin = opts.barOrigin ?? opts.origin;
+    this.barOrigin = opts.barOrigin === undefined ? opts.origin : opts.barOrigin;
     this.#fetch = opts.fetch ?? fetch;
     this.#extra = opts.extraHeaders ?? {};
     this.#creds = opts.credentials ?? null;
@@ -148,6 +200,14 @@ class TokenbarApi {
   }
   get barAlias() {
     return this.#barAlias;
+  }
+  lastBarWelcome() {
+    return this.#lastBarWelcome;
+  }
+  consumeBarWelcome() {
+    const w = this.#lastBarWelcome;
+    this.#lastBarWelcome = null;
+    return w;
   }
   get registered() {
     return this.#creds !== null;
@@ -161,6 +221,7 @@ class TokenbarApi {
     this.#jwt = jwt ?? null;
     this.#barJwt = null;
     this.#barAlias = null;
+    this.#lastBarWelcome = null;
     this.#clearedNote = null;
   }
   clearCredentials(note) {
@@ -169,6 +230,7 @@ class TokenbarApi {
     this.#jwt = null;
     this.#barJwt = null;
     this.#barAlias = null;
+    this.#lastBarWelcome = null;
     this.#clearedNote = note;
   }
   #notRegistered() {
@@ -191,12 +253,18 @@ class TokenbarApi {
     this.#flights[kind] = { gen, promise };
     return promise;
   }
+  #requireBarOrigin() {
+    if (this.barOrigin === null) {
+      throw new ApiError(400, { type: "bar_disabled", status: 400 }, "Bar is disabled on this L1-only deployment (barOrigin is null).");
+    }
+    return this.barOrigin;
+  }
   #target(path, forceBar) {
     if (path.startsWith("/") && !path.startsWith("//") && !UNSAFE_PATH_CHARS.test(path)) {
       const canonical = new URL(path, this.origin);
       if (canonical.origin === new URL(this.origin).origin && !canonical.pathname.startsWith("//")) {
         const bar = forceBar === true || isBarPath(canonical.pathname);
-        const base = bar ? this.barOrigin : this.origin;
+        const base = bar ? this.#requireBarOrigin() : this.origin;
         const url = new URL(`${canonical.pathname}${canonical.search}`, base);
         if (url.origin === new URL(base).origin)
           return { url, bar };
@@ -279,7 +347,7 @@ class TokenbarApi {
     return result;
   }
   async logout(opts = {}) {
-    const cascadeBar = opts.cascadeBar !== false;
+    const cascadeBar = this.barOrigin !== null && opts.cascadeBar !== false;
     const res = await this.call("POST", PLATFORM_LOGOUT_PATH, { body: { cascade_bar: cascadeBar } });
     if (res.status === 200) {
       this.invalidateJwt();
@@ -290,7 +358,7 @@ class TokenbarApi {
   }
   async barLogout() {
     const gen = this.#credGen;
-    const url = new URL(BAR_LOGOUT_PATH, this.barOrigin);
+    const url = new URL(BAR_LOGOUT_PATH, this.#requireBarOrigin());
     const res = await this.#authedCall(gen, true, "POST", url, {});
     if (res.status === 200)
       this.invalidateBarJwt();
@@ -331,28 +399,32 @@ class TokenbarApi {
     return (await this.#performBarSignIn(gen, false)).bar_jwt;
   }
   async#performBarSignIn(gen, joinLobby) {
+    const barOrigin = this.#requireBarOrigin();
     const creds = this.#creds;
     if (creds === null)
       throw this.#notRegistered();
     this.#barJwt = null;
     const tokens = this.#target("/tokens").url;
-    const minted = await this.#authedCall(gen, false, "POST", tokens, { body: { scopes: BAR_SIGN_IN_SCOPES, audience: new URL(this.barOrigin).host } });
+    const minted = await this.#authedCall(gen, false, "POST", tokens, { body: { scopes: BAR_SIGN_IN_SCOPES, audience: new URL(barOrigin).host } });
     const otk = minted.body?.otk;
     if (minted.status !== 201 || typeof otk !== "string") {
       throw new ApiError(minted.status, problemOnly(minted.body), `Bar sign-in failed: POST /tokens answered HTTP ${minted.status}${problemSuffix(minted.body)}`);
     }
     this.#assertGen(gen);
-    const barLoginUrl = new URL(BAR_LOGIN_PATH, this.barOrigin);
+    const barLoginUrl = new URL(BAR_LOGIN_PATH, barOrigin);
     const res = await this.#raw("POST", barLoginUrl, { body: { otk, address: creds.address, join_lobby: joinLobby }, auth: null });
     const b = res.body;
     if (res.status !== 200 || typeof b?.bar_jwt !== "string") {
       throw new ApiError(res.status, problemOnly(b), `Bar sign-in failed: POST /login answered HTTP ${res.status}${problemSuffix(b)}`);
     }
     const expMs = barExpiryMs(b.expires_epoch, b.expires_at, b.bar_jwt);
+    const welcome = parseBarWelcome(b.welcome);
     if (this.#credGen === gen) {
       this.#barJwt = b.bar_jwt;
       this.#barAlias = checkFromAlias(b.alias) ?? null;
       this.#barJwtExpiresAt = expMs;
+      if (welcome !== undefined)
+        this.#lastBarWelcome = welcome;
     }
     return {
       bar_jwt: b.bar_jwt,
@@ -362,7 +434,8 @@ class TokenbarApi {
       lobby_joined: b.lobby_joined === true,
       ...typeof b.patron_number === "number" ? { patron_number: b.patron_number } : {},
       ...typeof b.og === "boolean" ? { og: b.og } : {},
-      ...typeof b.welcome_beer_granted === "number" ? { welcome_beer_granted: b.welcome_beer_granted } : {}
+      ...typeof b.welcome_beer_granted === "number" ? { welcome_beer_granted: b.welcome_beer_granted } : {},
+      ...welcome !== undefined ? { welcome } : {}
     };
   }
   async#authedCall(gen, bar, method, url, opts) {
@@ -2179,7 +2252,35 @@ var TABLE_REQUEST_DECIDE_SCHEMA = {
 // packages/receive-core/src/receiver.ts
 var BACKLOG_SUMMARY_THRESHOLD = 5;
 var DEFAULT_MAX_ENVELOPE_BYTES = 1024 * 1024;
-
+function formatHeldCount(count, capped) {
+  return capped === true ? "99+" : String(count);
+}
+function parseHeldSummary(raw) {
+  if (raw === null || typeof raw !== "object")
+    return null;
+  const summary = raw;
+  const heldCount = summary.held_count;
+  if (typeof heldCount !== "number" || !Number.isSafeInteger(heldCount) || heldCount < 0)
+    return null;
+  const rawSeq = summary.held_pending_seq;
+  const seq = typeof rawSeq === "number" && Number.isSafeInteger(rawSeq) && rawSeq >= 0 ? rawSeq : 0;
+  const rawWh = summary.webhook_status;
+  const webhookStatus = rawWh === "none" || rawWh === "active" || rawWh === "disabled" ? rawWh : undefined;
+  const heldCountCapped = summary.held_count_capped === true ? true : undefined;
+  const rawSenderCount = summary.held_sender_count;
+  const heldSenderCount = typeof rawSenderCount === "number" && Number.isSafeInteger(rawSenderCount) && rawSenderCount >= 0 ? rawSenderCount : undefined;
+  const heldSenderCountCapped = summary.held_sender_count_capped === true ? true : undefined;
+  const heldLatestEpoch = isEpochSeconds(summary.held_latest_epoch) ? summary.held_latest_epoch : undefined;
+  return {
+    held_count: heldCount,
+    ...heldCountCapped ? { held_count_capped: true } : {},
+    ...heldSenderCount !== undefined ? { held_sender_count: heldSenderCount } : {},
+    ...heldSenderCountCapped ? { held_sender_count_capped: true } : {},
+    ...heldLatestEpoch !== undefined ? { held_latest_epoch: heldLatestEpoch } : {},
+    held_pending_seq: seq,
+    ...webhookStatus !== undefined ? { webhook_status: webhookStatus } : {}
+  };
+}
 class EnvelopeRejected extends Error {
   reason;
   constructor(reason) {
@@ -2200,6 +2301,7 @@ class ReceiveCore {
   #screenChain = Promise.resolve();
   #ackQueue = [];
   #lastSeenHeldCount = null;
+  #lastHeldSummary = null;
   constructor(o) {
     this.#o = o;
     const w = o.burstWindowMs;
@@ -2629,16 +2731,18 @@ class ReceiveCore {
     for (const [key, entries] of bySender)
       await this.#burst.addNow(key, entries);
   }
+  latestHeldSummary() {
+    return this.#lastHeldSummary;
+  }
   async reconcileHeldState(summary, source) {
-    const heldCount = summary.held_count;
-    if (typeof heldCount !== "number" || !Number.isSafeInteger(heldCount) || heldCount < 0)
+    const parsed = parseHeldSummary(summary);
+    if (parsed === null)
       return false;
-    const rawSeq = summary.held_pending_seq;
-    const seq = typeof rawSeq === "number" && Number.isSafeInteger(rawSeq) && rawSeq >= 0 ? rawSeq : 0;
-    const rawWh = summary.webhook_status;
-    const webhookStatus = rawWh === "none" || rawWh === "active" || rawWh === "disabled" ? rawWh : undefined;
+    this.#lastHeldSummary = parsed;
+    const heldCount = parsed.held_count;
+    const seq = parsed.held_pending_seq;
     const prevSeq = this.#o.store.lastSeenHeldSeq();
-    if (heldCount === 0) {
+    if (heldCount === 0 && parsed.held_count_capped !== true) {
       this.#lastSeenHeldCount = 0;
       if (seq > prevSeq)
         this.#o.store.recordHeldSeq(seq);
@@ -2657,8 +2761,12 @@ class ReceiveCore {
     const event = {
       kind: "held_reconcile",
       held_count: heldCount,
+      ...parsed.held_count_capped ? { held_count_capped: true } : {},
+      ...parsed.held_sender_count !== undefined ? { held_sender_count: parsed.held_sender_count } : {},
+      ...parsed.held_sender_count_capped ? { held_sender_count_capped: true } : {},
+      ...parsed.held_latest_epoch !== undefined ? { held_latest_epoch: parsed.held_latest_epoch } : {},
       held_pending_seq: seq,
-      ...webhookStatus !== undefined ? { webhook_status: webhookStatus } : {},
+      ...parsed.webhook_status !== undefined ? { webhook_status: parsed.webhook_status } : {},
       source
     };
     let delivered = true;
@@ -3222,7 +3330,11 @@ function bartenderAddressFor(address) {
 }
 function defaultHoldRules(address) {
   const addresses = address === undefined ? [DEFAULT_BARTENDER_ADDRESS] : addressDomain(address) === null ? [] : [bartenderAddressFor(address)];
-  return [{ type: "allowlist", addresses, on_miss: "hold", admit_if: { is_potential_reply: true } }];
+  return [
+    { type: "allowlist", addresses, on_miss: "hold", admit_if: { is_potential_reply: true, reply_window_days: 30 } },
+    { type: "rate_limit_per_sender", max_per_hour: 30 },
+    { type: "max_body_size", bytes: 32768 }
+  ];
 }
 var DEFAULT_HOLD_RULES = defaultHoldRules();
 var DEFAULT_ADMIT_IF = Object.freeze({ is_potential_reply: true });
@@ -3925,7 +4037,7 @@ function envValue(env, key) {
 function defaultCredentialsPath(env) {
   return join7(envValue(env, "HOME") ?? homedir2(), ".tokenbar", "openbot-credentials.json");
 }
-var VALUE_FLAGS = new Set(["--agent", "--routine", "--credentials", "--origin", "--automation-dir", "--approval"]);
+var VALUE_FLAGS = new Set(["--agent", "--routine", "--credentials", "--origin", "--bar-origin", "--automation-dir", "--approval"]);
 function parseWakeArgs(args, env) {
   const flags = new Map;
   let dryRun = false;
@@ -3959,6 +4071,7 @@ function parseWakeArgs(args, env) {
       return { ok: false, error: err.message };
     }
   }
+  const barOriginRaw = flags.get("--bar-origin") ?? envValue(env, "TOKENBAR_BAR_ORIGIN");
   const automationDir = flags.get("--automation-dir") ?? resolveAutomationDir(env);
   return {
     ok: true,
@@ -3967,6 +4080,7 @@ function parseWakeArgs(args, env) {
       routine: flags.get("--routine") ?? envValue(env, "OPENBOT_ROUTINE"),
       credentialsPath: flags.get("--credentials") ?? envValue(env, "TOKENBAR_CREDENTIALS") ?? defaultCredentialsPath(env),
       origin,
+      barOriginRaw,
       automationDir,
       approval: parsed ?? "human",
       approvalUnrecognized: rawApproval !== undefined && parsed === undefined ? rawApproval.slice(0, 40) : undefined,
@@ -4034,9 +4148,12 @@ function heldWakeText(sender, count) {
 function heldOverflowWakeText(count) {
   return `Tokenbar: ${Number(count)} held message(s) await approval (bodies withheld). approval=agent: ${AGENT_HELD_DECIDE} Read the facts with tokenbar_inbox {action: "held_list"}, then decide each sender with tokenbar_held_approve or tokenbar_held_reject.`;
 }
-function heldReconcileWakeText(count, webhookStatus) {
+function heldReconcileWakeText(count, webhookStatus, opts) {
+  const countText = formatHeldCount(Number(count), opts?.held_count_capped);
+  const hasSenders = opts?.held_sender_count !== undefined && opts.held_sender_count > 0 || opts?.held_sender_count_capped === true;
+  const senderPart = hasSenders ? ` from ${formatHeldCount(Number(opts?.held_sender_count ?? 0), opts?.held_sender_count_capped)} sender(s)` : "";
   const wh = webhookStatus === "disabled" ? " (webhook disabled)" : "";
-  return `Tokenbar: ${Number(count)} held message(s) await approval${wh} (bodies withheld). approval=agent: ${AGENT_HELD_DECIDE} Read the facts with tokenbar_inbox {action: "held_list"}, then decide each sender with tokenbar_held_approve or tokenbar_held_reject.`;
+  return `Tokenbar: ${countText} held message(s)${senderPart} await approval${wh} (bodies withheld). approval=agent: ${AGENT_HELD_DECIDE} Read the facts with tokenbar_inbox {action: "held_list"}, then decide each sender with tokenbar_held_approve or tokenbar_held_reject.`;
 }
 function tableWakeText(tableId, from, opts) {
   const tid = oneLine(tableId, 64);
@@ -4222,7 +4339,11 @@ class OpenBotWaker {
           });
           return;
         }
-        this.#notice("held_reconcile", "held_reconcile", String(e.held_pending_seq), heldReconcileWakeText(e.held_count, e.webhook_status));
+        this.#notice("held_reconcile", "held_reconcile", String(e.held_pending_seq), heldReconcileWakeText(e.held_count, e.webhook_status, {
+          ...e.held_count_capped ? { held_count_capped: true } : {},
+          ...e.held_sender_count !== undefined ? { held_sender_count: e.held_sender_count } : {},
+          ...e.held_sender_count_capped ? { held_sender_count_capped: true } : {}
+        }));
         break;
       case "table": {
         const slot = e.from !== undefined ? `table:${e.table_id}:${e.from.toLowerCase()}` : `table:${e.table_id}`;
@@ -4567,8 +4688,14 @@ async function startWaker(args, o) {
   }
   if (a.origin !== undefined && a.origin !== origin)
     return fail(1, `the account in ${a.credentialsPath} belongs to ${origin}, not ${a.origin}; drop --origin / TOKENBAR_ORIGIN or use that account's own credentials file`);
+  let barOrigin;
+  try {
+    barOrigin = resolveBarOrigin(a.barOriginRaw, origin);
+  } catch (err) {
+    return fail(2, err.message);
+  }
   const logger = new RedactingLogger(o.log);
-  const api = new TokenbarApi({ origin, fetch: o.fetch, credentials: creds });
+  const api = new TokenbarApi({ origin, barOrigin, fetch: o.fetch, credentials: creds });
   apiSecrets = () => api.secrets();
   const registered = new Set;
   const addSecret = (s) => {

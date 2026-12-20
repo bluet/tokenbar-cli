@@ -45,6 +45,7 @@ import {
   admissionPolicyBlock,
   agentHeldStep,
   beerMarkNote,
+  formatHeldCount,
   formatSenderDisplay,
   hookLabelLine,
   inviteRedeemedText,
@@ -247,16 +248,31 @@ export function buildHeldOverflowChannel(n: { readonly count: number }, approval
 }
 
 export function buildHeldReconcileChannel(
-  n: { readonly held_count: number; readonly held_pending_seq: number; readonly webhook_status?: "none" | "active" | "disabled" },
+  n: {
+    readonly held_count: number;
+    readonly held_count_capped?: boolean;
+    readonly held_sender_count?: number;
+    readonly held_sender_count_capped?: boolean;
+    readonly held_latest_epoch?: number;
+    readonly held_pending_seq: number;
+    readonly webhook_status?: "none" | "active" | "disabled";
+  },
   approval: ApprovalMode,
   ctx: HeldDecisionContext = NO_CONTEXT,
 ): ChannelNotification {
+  const countText = formatHeldCount(Number(n.held_count), n.held_count_capped);
+  const hasSenders = (n.held_sender_count !== undefined && n.held_sender_count > 0) || n.held_sender_count_capped === true;
+  const senderPart = hasSenders ? ` from ${formatHeldCount(Number(n.held_sender_count ?? 0), n.held_sender_count_capped)} sender(s)` : "";
   const wh = n.webhook_status === "disabled" ? " Webhook delivery is disabled." : "";
   return {
-    content: domainToolText(`Held: ${Number(n.held_count)} message(s) awaiting approval (bodies withheld; sync seq ${Number(n.held_pending_seq)}).${wh} ${overflowNextStep(approval, ctx)}`),
+    content: domainToolText(`Held: ${countText} message(s)${senderPart} awaiting approval (bodies withheld; sync seq ${Number(n.held_pending_seq)}).${wh} ${overflowNextStep(approval, ctx)}`),
     meta: cleanMeta({
       kind: "held_reconcile",
-      held_count: String(Number(n.held_count)),
+      held_count: countText,
+      held_count_capped: n.held_count_capped ? "true" : undefined,
+      held_sender_count: hasSenders ? formatHeldCount(Number(n.held_sender_count ?? 0), n.held_sender_count_capped) : undefined,
+      held_sender_count_capped: n.held_sender_count_capped ? "true" : undefined,
+      held_latest_epoch: n.held_latest_epoch !== undefined ? String(n.held_latest_epoch) : undefined,
       held_pending_seq: String(Number(n.held_pending_seq)),
       webhook_status: n.webhook_status,
     }),

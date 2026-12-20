@@ -903,7 +903,7 @@ export async function registerSessionIdentity(input: RegisterInput): Promise<Reg
   // The lock is released before the rules PATCH: another session's registration never waits on it.
   let rules: string;
   try {
-    const api = new TokenbarApi({ origin, credentials: creds, ...(input.fetch !== undefined ? { fetch: input.fetch } : {}) });
+    const api = new TokenbarApi({ origin, ...(parent.barOrigin !== undefined ? { barOrigin: parent.barOrigin } : {}), credentials: creds, ...(input.fetch !== undefined ? { fetch: input.fetch } : {}) });
     api.setCredentials(creds, jwt);
     const res = await api.call("PATCH", "/me/communication-preferences", { body: { inbound_rules: defaultHoldRules(creds.address) } });
     rules = res.status >= 200 && res.status < 300 ? "set" : `not set (HTTP ${res.status}${problemSuffix(res.body)})`;

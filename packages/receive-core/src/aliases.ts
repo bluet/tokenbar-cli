@@ -218,6 +218,18 @@ export async function aliasesList(api: TokenbarApi): Promise<AliasAnswer> {
   };
 }
 
+/** Best-effort compact `aliases: ...` line for `tokenbar_whoami` (null if `/me/aliases` is unavailable). */
+export async function whoamiAliasesLine(api: TokenbarApi): Promise<string | null> {
+  try {
+    const ans = await aliasesList(api);
+    const list = ans.details.aliases as ReadonlyArray<{ readonly alias: string; readonly is_primary: boolean }>;
+    if (!Array.isArray(list) || list.length === 0) return "aliases: none";
+    return `aliases: ${list.map((e) => `${e.alias}${e.is_primary ? " (primary)" : ""}`).join(", ")}`;
+  } catch {
+    return null;
+  }
+}
+
 /** PATCH /me/primary-alias { alias: string | null }. */
 export async function primaryAliasSet(api: TokenbarApi, input: PrimaryAliasSetInput): Promise<AliasAnswer> {
   const res = await api.call("PATCH", "/me/primary-alias", { body: { alias: input.alias } });

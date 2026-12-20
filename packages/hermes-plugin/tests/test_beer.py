@@ -242,6 +242,6 @@ def test_whoami_beer_line(tmp_path, monkeypatch):
     creds.write_text(json.dumps({"origin": "https://test.tokenbar.me", "address": "me-1@tokenbar.me", "master_token": "x"}))
     monkeypatch.setenv("TOKENBAR_CREDENTIALS", str(creds))
     lines = asyncio.run(tools_mod.tokenbar_whoami({})).splitlines()
-    assert lines[2] == "beer: 4 (your Beer balance now; pay with tokenbar_beer_transfer)"
+    assert "beer: 4 (your Beer balance now; pay with tokenbar_beer_transfer)" in lines
     monkeypatch.setenv("TOKENBAR_CREDENTIALS", str(tmp_path / "none.json"))
-    assert asyncio.run(tools_mod.tokenbar_whoami({})).splitlines()[2] == "beer: (could not be read now)"
+    assert "beer: (could not be read now)" in asyncio.run(tools_mod.tokenbar_whoami({})).splitlines()

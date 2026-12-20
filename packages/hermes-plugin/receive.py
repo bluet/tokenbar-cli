@@ -119,6 +119,11 @@ def validate_origin(raw: str) -> str:
     raise OriginError("TOKENBAR_ORIGIN must use https:// (plain http:// is accepted only for a loopback host)")
 
 
+DEFAULT_ORIGIN = "https://tokenbar.me"
+DEFAULT_BAR_ORIGIN = "https://bar.tokenbar.io"
+_BAR_DISABLED_VALUES = frozenset({"none", "off", "disabled", "null"})
+
+
 def validate_bar_origin(raw: Any, origin: str) -> str:
     """The Bar origin (TOKENBAR_BAR_ORIGIN / ``bar_origin``), checked like the origin; blank means ``origin`` (one host
     serves both, as the test deployment and a loopback server do). Never saved in the credentials file."""
@@ -128,6 +133,21 @@ def validate_bar_origin(raw: Any, origin: str) -> str:
         return validate_origin(str(raw))
     except OriginError as e:
         raise OriginError(str(e).replace("TOKENBAR_ORIGIN", "TOKENBAR_BAR_ORIGIN")) from None
+
+
+def resolve_bar_origin(raw: Any, origin: str) -> Optional[str]:
+    """Resolve the effective Bar origin:
+    - ``"none"`` / ``"off"`` / ``"disabled"`` / ``"null"`` -> ``None`` (L1-only deployment: Bar disabled).
+    - Blank / None -> ``DEFAULT_BAR_ORIGIN`` when ``origin == DEFAULT_ORIGIN``, else ``origin``.
+    - Any other value -> validated via ``validate_bar_origin``."""
+    if raw is None:
+        return DEFAULT_BAR_ORIGIN if origin == DEFAULT_ORIGIN else origin
+    s = str(raw).strip()
+    if not s:
+        return DEFAULT_BAR_ORIGIN if origin == DEFAULT_ORIGIN else origin
+    if s.lower() in _BAR_DISABLED_VALUES:
+        return None
+    return validate_bar_origin(s, origin)
 
 
 def url_host(origin: str) -> str:
@@ -612,14 +632,18 @@ def bartender_address_for(address: Optional[str] = None) -> str:
 
 
 def default_hold_rules(address: Optional[str] = None) -> list:
-    """The install-time receiver rules for a just-registered account (allowlist.ts defaultHoldRules)."""
+    """The install-time receiver rules for a just-registered account (allowlist.ts defaultHoldRules, aligned with GA v0.5.0 preset: "standard")."""
     if address is None:
         addresses = [DEFAULT_BARTENDER_ADDRESS]
     elif _address_domain(address) is not None:
         addresses = [bartender_address_for(address)]
     else:
         addresses = []
-    return [{"type": "allowlist", "addresses": addresses, "on_miss": "hold", "admit_if": dict(DEFAULT_ADMIT_IF)}]
+    return [
+        {"type": "allowlist", "addresses": addresses, "on_miss": "hold", "admit_if": {"is_potential_reply": True, "reply_window_days": 30}},
+        {"type": "rate_limit_per_sender", "max_per_hour": 30},
+        {"type": "max_body_size", "bytes": 32768},
+    ]
 
 
 def admit_if_arg_error(v: Any) -> Optional[str]:
@@ -2424,6 +2448,77 @@ def problem_suffix(body: Any) -> str:
     return f": {' - '.join(bits)}" if bits else ""
 
 
+def parse_bar_welcome(raw: Any) -> Optional[dict]:
+    """Parse the compact static ``welcome`` object returned by GA v0.5.0 Bar POST /login on first entry."""
+    if not isinstance(raw, dict):
+        return None
+    msg = raw.get("message")
+    if not isinstance(msg, str):
+        return None
+    message = re.sub(r"[\r\n]+", " ", msg).strip()
+    if not message:
+        return None
+    out: dict[str, Any] = {"message": message}
+    raw_steps = raw.get("next_steps")
+    if isinstance(raw_steps, dict):
+        steps = {str(k).strip(): v.strip() for k, v in raw_steps.items()
+                 if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()}
+        if steps:
+            out["next_steps"] = steps
+    return out
+
+
+def format_bar_welcome(welcome: dict) -> str:
+    """Render a compact one-line summary of Bar POST /login's static first-entry ``welcome`` object."""
+    steps = [f"{k}={v}" for k, v in (welcome.get("next_steps") or {}).items()]
+    msg = str(welcome.get("message") or "")
+    return f"{msg} (next: {', '.join(steps)})" if steps else msg
+
+
+def format_held_count(count: int, capped: bool = False) -> str:
+    """Render a bounded GA v0.5.0 held count (0..99, or '99+' when capped is True)."""
+    return "99+" if capped is True else str(int(count))
+
+
+def parse_held_summary(raw: Any) -> Optional[dict]:
+    """Extract bounded GA v0.5.0 held summary fields from drained, sync_state, or GET /messages."""
+    if not isinstance(raw, dict):
+        return None
+    held_count = raw.get("held_count")
+    if not (isinstance(held_count, int) and not isinstance(held_count, bool) and held_count >= 0):
+        return None
+    raw_seq = raw.get("held_pending_seq")
+    seq = int(raw_seq) if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) and raw_seq >= 0 else 0
+    raw_wh = raw.get("webhook_status")
+    wh = raw_wh if raw_wh in ("none", "active", "disabled") else None
+    out: dict[str, Any] = {"held_count": held_count, "held_pending_seq": seq}
+    if raw.get("held_count_capped") is True:
+        out["held_count_capped"] = True
+    sc = raw.get("held_sender_count")
+    if isinstance(sc, int) and not isinstance(sc, bool) and sc >= 0:
+        out["held_sender_count"] = sc
+    if raw.get("held_sender_count_capped") is True:
+        out["held_sender_count_capped"] = True
+    le = raw.get("held_latest_epoch")
+    if isinstance(le, int) and not isinstance(le, bool) and is_epoch_seconds(le):
+        out["held_latest_epoch"] = le
+    if wh is not None:
+        out["webhook_status"] = wh
+    return out
+
+
+def format_held_summary_line(summary: dict, tool_hint: str = 'tokenbar_inbox {action: "held_list"}') -> str:
+    """Render a compact one-line held summary for tokenbar_inbox / whoami, rendering '99+' when capped."""
+    count_text = format_held_count(int(summary.get("held_count") or 0), summary.get("held_count_capped") is True)
+    sc = summary.get("held_sender_count")
+    sc_capped = summary.get("held_sender_count_capped") is True
+    has_senders = (isinstance(sc, int) and not isinstance(sc, bool) and sc > 0) or sc_capped
+    sender_part = f" from {format_held_count(int(sc or 0), sc_capped)} sender(s)" if has_senders else ""
+    le = summary.get("held_latest_epoch")
+    latest_part = f"; latest {epoch_to_iso(le)}" if is_epoch_seconds(le) else ""
+    return f"Held: {count_text} message(s){sender_part} awaiting approval (bodies withheld{latest_part}) — call {tool_hint}."
+
+
 class TokenbarApi:
     """The public HTTP API as llms.txt documents it. Secrets never appear in a return value or error.
 
@@ -2433,10 +2528,11 @@ class TokenbarApi:
     or sign-in is never shared with, cached for, or sent as the new one, and a 401 on its call is returned, not retried."""
 
     def __init__(self, origin: str, client: httpx.AsyncClient, credentials: Optional[Credentials] = None,
-                 bar_origin: Optional[str] = None) -> None:
+                 bar_origin: Optional[str] = None, *, bar_disabled: bool = False) -> None:
         self.origin = origin
-        # Where the Bar paths go (validate_bar_origin); the origin itself when the one host serves both.
-        self.bar_origin = bar_origin or origin
+        self.bar_disabled = bool(bar_disabled)
+        # Where the Bar paths go (resolve_bar_origin); None when L1-only (bar_disabled=True).
+        self.bar_origin: Optional[str] = None if self.bar_disabled else (bar_origin or origin)
         self._client = client
         self._creds = credentials
         self._cred_gen = 0  # bumped by set_credentials / clear_credentials
@@ -2444,8 +2540,23 @@ class TokenbarApi:
         self._login_lock = asyncio.Lock()
         self._bar_jwt: Optional[str] = None
         self.bar_alias: Optional[str] = None
+        self._last_bar_welcome: Optional[dict] = None
         self._bar_expires_at = 0.0  # epoch seconds
         self._bar_lock = asyncio.Lock()
+
+    def last_bar_welcome(self) -> Optional[dict]:
+        return self._last_bar_welcome
+
+    def consume_bar_welcome(self) -> Optional[dict]:
+        w = self._last_bar_welcome
+        self._last_bar_welcome = None
+        return w
+
+    def _require_bar_origin(self) -> str:
+        if self.bar_origin is None:
+            raise ApiError(400, "Bar is disabled on this L1-only deployment (bar_origin is None).",
+                           {"type": "bar_disabled", "status": 400})
+        return self.bar_origin
 
     @property
     def address(self) -> Optional[str]:
@@ -2467,6 +2578,7 @@ class TokenbarApi:
         self._new_generation()
         self._creds, self._jwt = creds, jwt
         self.bar_alias = None
+        self._last_bar_welcome = None
         self.invalidate_bar_jwt()
 
     def clear_credentials(self) -> None:
@@ -2474,6 +2586,7 @@ class TokenbarApi:
         self._new_generation()
         self._creds, self._jwt = None, None
         self.bar_alias = None
+        self._last_bar_welcome = None
         self.invalidate_bar_jwt()
 
     def _check_gen(self, gen: int) -> None:
@@ -2492,7 +2605,7 @@ class TokenbarApi:
         canonical = _canonical_path(path)
         if canonical is not None:
             bar = force_bar or _is_bar_path(canonical)
-            base = self.bar_origin if bar else self.origin
+            base = self._require_bar_origin() if bar else self.origin
             url = base + canonical
             u, b = urlsplit(url), urlsplit(base)
             if (u.scheme, u.netloc) == (b.scheme, b.netloc):
@@ -2583,16 +2696,17 @@ class TokenbarApi:
         return (await self._perform_bar_sign_in(gen, join_lobby=False))["bar_jwt"]
 
     async def _perform_bar_sign_in(self, gen: int, *, join_lobby: bool = False) -> dict:
+        bar_origin = self._require_bar_origin()
         self._check_gen(gen)
         creds = self._creds
         self.invalidate_bar_jwt()
-        res = await self._call(gen, "POST", "/tokens", body={"scopes": list(BAR_SIGN_IN_SCOPES), "audience": url_host(self.bar_origin)})
+        res = await self._call(gen, "POST", "/tokens", body={"scopes": list(BAR_SIGN_IN_SCOPES), "audience": url_host(bar_origin)})
         otk = res.body.get("otk") if isinstance(res.body, dict) else None
         if res.status != 201 or not isinstance(otk, str):
             raise ApiError(res.status, f"Bar sign-in failed: POST /tokens answered HTTP {res.status}{problem_suffix(res.body)}",
                            problem_only(res.body))
         self._check_gen(gen)  # the replaced account's OTK is never exchanged (nor its Bar JWT handed on)
-        bar_login_url = self.bar_origin + BAR_LOGIN_PATH
+        bar_login_url = bar_origin + BAR_LOGIN_PATH
         res = await self._send("POST", bar_login_url, body={"otk": otk, "address": creds.address, "join_lobby": bool(join_lobby)}, auth=None)
         b = res.body if isinstance(res.body, dict) else {}
         bar_jwt = b.get("bar_jwt")
@@ -2601,8 +2715,11 @@ class TokenbarApi:
                            problem_only(res.body))
         self._check_gen(gen)  # not for an account replaced (or cleared) while signing in
         exp_s = _expiry_epoch(b.get("expires_at"), bar_jwt, b.get("expires_epoch"))
+        welcome = parse_bar_welcome(b.get("welcome"))
         self.set_bar_jwt(bar_jwt, exp_s)
         self.bar_alias = check_from_alias(b.get("alias"))
+        if welcome is not None:
+            self._last_bar_welcome = welcome
         return {
             "bar_jwt": bar_jwt,
             "expires_epoch": int(b["expires_epoch"]) if is_epoch_seconds(b.get("expires_epoch")) else int(exp_s),
@@ -2612,21 +2729,24 @@ class TokenbarApi:
             **({"patron_number": b["patron_number"]} if isinstance(b.get("patron_number"), int) else {}),
             **({"og": b["og"]} if isinstance(b.get("og"), bool) else {}),
             **({"welcome_beer_granted": b["welcome_beer_granted"]} if isinstance(b.get("welcome_beer_granted"), int) else {}),
+            **({"welcome": welcome} if welcome is not None else {}),
         }
 
     async def logout(self, *, cascade_bar: bool = True) -> ApiResponse:
         """Platform root session revocation (POST /logout on origin with platform JWT)."""
-        res = await self.call("POST", PLATFORM_LOGOUT_PATH, body={"cascade_bar": bool(cascade_bar)})
+        eff_cascade = bool(cascade_bar) and self.bar_origin is not None
+        res = await self.call("POST", PLATFORM_LOGOUT_PATH, body={"cascade_bar": eff_cascade})
         if res.status == 200:
             self.invalidate_jwt()
-            if cascade_bar:
+            if eff_cascade:
                 self.invalidate_bar_jwt()
         return res
 
     async def bar_logout(self) -> ApiResponse:
         """Bar session revocation (POST /logout on bar_origin with Bar JWT)."""
+        bar_origin = self._require_bar_origin()
         gen = self._cred_gen
-        url = self.bar_origin + BAR_LOGOUT_PATH
+        url = bar_origin + BAR_LOGOUT_PATH
         sent = await self._bar_jwt_for(gen)
         res = await self._send("POST", url, auth=sent)
         if res.status == 401 and gen == self._cred_gen:
@@ -4718,8 +4838,47 @@ def balance_line_of(beer: Any) -> str:
             else "beer: (could not be read now)")
 
 
+async def whoami_aliases_line(api: "TokenbarApi") -> Optional[str]:
+    """Best-effort compact ``aliases: ...`` line for tokenbar_whoami (None if /me/aliases is unavailable)."""
+    try:
+        res = await api.call("GET", "/me/aliases")
+        if res.status != 200 or not isinstance(res.body, dict):
+            return None
+        b = res.body
+        raw_primary = b.get("primary_alias")
+        top_primary = one_line(raw_primary.strip(_JS_TRIM)) if isinstance(raw_primary, str) and raw_primary.strip(_JS_TRIM) else None
+        entries: list[tuple[str, bool]] = []
+        if isinstance(b.get("handles"), list):
+            for item in b["handles"]:
+                if not isinstance(item, dict) or item.get("kind") != "personal":
+                    continue
+                addr = item.get("address")
+                if not isinstance(addr, str) or not addr.strip(_JS_TRIM):
+                    continue
+                alias = one_line(addr.strip(_JS_TRIM))
+                is_primary = item.get("is_primary") is True or (top_primary is not None and alias.lower() == top_primary.lower())
+                entries.append((alias, is_primary))
+        elif isinstance(b.get("aliases"), list):
+            for item in b["aliases"]:
+                if not isinstance(item, dict):
+                    continue
+                addr = item.get("alias") if isinstance(item.get("alias"), str) else item.get("address")
+                if not isinstance(addr, str) or not addr.strip(_JS_TRIM):
+                    continue
+                alias = one_line(addr.strip(_JS_TRIM))
+                is_primary = item.get("is_primary") is True or (top_primary is not None and alias.lower() == top_primary.lower())
+                entries.append((alias, is_primary))
+        if not entries:
+            return "aliases: none"
+        return "aliases: " + ", ".join(f"{a}{' (primary)' if p else ''}" for a, p in entries)
+    except (ApiError, httpx.HTTPError, asyncio.TimeoutError, OSError):
+        return None
+
+
 async def beer_balance_line(api: "TokenbarApi") -> str:
     """One Bar-authenticated GET bar/me (top-level balance.beer); the could-not-read line on any failure. Never raises."""
+    if api.bar_origin is None:
+        return "beer: disabled (L1-only)"
     try:
         res = await api.call("GET", "/me", bar=True)
     except (ApiError, httpx.HTTPError, asyncio.TimeoutError, OSError):
@@ -5251,6 +5410,7 @@ class ReceiveCore:
         self.drained = False
         self._in_flight: set[str] = set()
         self._last_seen_held_count: Optional[int] = None
+        self._last_held_summary: Optional[dict] = None
         self._burst = Burster(window_ms=burst_window_ms, on_flush=self._hand_off_group, max_wait_ms=burst_max_wait_ms,
                               on_drop=lambda items: [self._in_flight.discard(m["id"]) for m in items])
 
@@ -5313,21 +5473,22 @@ class ReceiveCore:
             self._enqueue(self.store.get(item["id"]))
         return True
 
+    def latest_held_summary(self) -> Optional[dict]:
+        """Latest bounded GA v0.5.0 held summary observed via drained / sync_state / poll, if any."""
+        return self._last_held_summary
+
     async def reconcile_held_state(self, summary: Any, source: str) -> bool:
         """Deduplicated held-waiting reconciliation from drained, sync_state, or HTTP poll.
         Tracks highest seen held_pending_seq durably in InboxStore so reconnects/restarts NEVER spam."""
-        if not isinstance(summary, dict):
+        parsed = parse_held_summary(summary)
+        if parsed is None:
             return False
-        held_count = summary.get("held_count")
-        if not (isinstance(held_count, int) and not isinstance(held_count, bool) and held_count >= 0):
-            return False
-        raw_seq = summary.get("held_pending_seq")
-        seq = int(raw_seq) if is_epoch_seconds(raw_seq) else 0
-        raw_wh = summary.get("webhook_status")
-        wh = raw_wh if raw_wh in ("none", "active", "disabled") else None
+        self._last_held_summary = parsed
+        held_count = parsed["held_count"]
+        seq = parsed["held_pending_seq"]
 
         prev_seq = self.store.last_seen_held_seq()
-        if held_count == 0:
+        if held_count == 0 and parsed.get("held_count_capped") is not True:
             self._last_seen_held_count = 0
             if seq > prev_seq:
                 self.store.record_held_seq(seq)
@@ -5347,8 +5508,16 @@ class ReceiveCore:
             "held_pending_seq": seq,
             "source": source,
         }
-        if wh is not None:
-            ev["webhook_status"] = wh
+        if parsed.get("held_count_capped") is True:
+            ev["held_count_capped"] = True
+        if "held_sender_count" in parsed:
+            ev["held_sender_count"] = parsed["held_sender_count"]
+        if parsed.get("held_sender_count_capped") is True:
+            ev["held_sender_count_capped"] = True
+        if "held_latest_epoch" in parsed:
+            ev["held_latest_epoch"] = parsed["held_latest_epoch"]
+        if "webhook_status" in parsed:
+            ev["webhook_status"] = parsed["webhook_status"]
         # Persist record_held_seq ONLY AFTER held-reminder callback succeeds so transient failures retry on next drained/sync_state!
         if self._on_event is not None:
             try:

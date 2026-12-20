@@ -5,8 +5,8 @@
 // (connector.md frozen behaviors 3–9). The reference Connector shares the envelope validator and redacting logger.
 // The plugins run under Node, so this package uses Node APIs.
 
-export { ApiError, BAR_PATH_BASES, NotRegistered, TokenbarApi, heldCursor, isBarPath, jwtExpiryMs, problemOnly, problemSuffix } from "./src/api.ts";
-export type { ApiResponse, BarLoginResult, CallOptions, PollMessagesOptions, RegisterResult, TokenbarApiOptions } from "./src/api.ts";
+export { ApiError, BAR_PATH_BASES, NotRegistered, TokenbarApi, formatBarWelcome, heldCursor, isBarPath, jwtExpiryMs, parseBarWelcome, problemOnly, problemSuffix } from "./src/api.ts";
+export type { ApiResponse, BarLoginResult, BarLoginWelcome, CallOptions, PollMessagesOptions, RegisterResult, TokenbarApiOptions } from "./src/api.ts";
 export { epochToIso, epochToIsoOrNull, epochToMs, isEpochSeconds } from "./src/epoch.ts";
 export {
   ALERT_CONTACT_CATEGORIES,
@@ -29,8 +29,8 @@ export { CredentialsError, loadCredentials, saveCredentials } from "./src/creden
 export type { Credentials } from "./src/credentials.ts";
 export { InboxStore, StoreBusy, StoreCorrupt, autoCompactFrom, fsyncDir, DEFAULT_KEEP_HANDLED, DEFAULT_KEEP_HOURS } from "./src/store.ts";
 export type { AutoCompactOptions, CompactOptions, CompactResult, InboxStoreOptions, NewMessage, StoredGap, StoredMessage } from "./src/store.ts";
-export { ACCOUNT_DELETED_STREAM_FAILURE, BACKLOG_SUMMARY_THRESHOLD, CLOSE_ACCOUNT_DELETED, DEFAULT_MAX_ENVELOPE_BYTES, EnvelopeRejected, ReceiveCore, ReceiveLoop, dropResult } from "./src/receiver.ts";
-export type { FrameSink, Logger, ReceiveCoreOptions, ReceiveEvent, ReceiveLoopOptions, StreamState } from "./src/receiver.ts";
+export { ACCOUNT_DELETED_STREAM_FAILURE, BACKLOG_SUMMARY_THRESHOLD, CLOSE_ACCOUNT_DELETED, DEFAULT_MAX_ENVELOPE_BYTES, EnvelopeRejected, ReceiveCore, ReceiveLoop, dropResult, formatHeldCount, formatHeldSummaryLine, parseHeldSummary } from "./src/receiver.ts";
+export type { FrameSink, HeldSummary, Logger, ReceiveCoreOptions, ReceiveEvent, ReceiveLoopOptions, StreamState } from "./src/receiver.ts";
 // Burst merge (several messages from one sender → one event); the buffer itself stays internal.
 export { DEFAULT_BURST_MAX_BYTES, DEFAULT_BURST_MAX_MESSAGES, DEFAULT_BURST_MAX_WAIT_MS } from "./src/burst.ts";
 export { dialStream } from "./src/wsclient.ts";
@@ -59,6 +59,7 @@ export {
   parsePrimaryAliasSetArgs,
   parseSendFromArg,
   primaryAliasSet,
+  whoamiAliasesLine,
 } from "./src/aliases.ts";
 export type { AliasAnswer, AliasClaimInput, AliasToolName, PrimaryAliasSetInput, SendFromArg } from "./src/aliases.ts";
 // Conversation threads (communication-layer §9, migration 047): thread_id, subject and reply_to, received and sent.
@@ -79,7 +80,7 @@ export {
 export type { ThreadFields } from "./src/threads.ts";
 export { acquireConsumerLock } from "./src/lock.ts";
 export type { LockResult } from "./src/lock.ts";
-export { ADDRESS_RE, OriginError, isAddress, isLoopbackHost, stateDirFor, streamUrlFor, validateOrigin } from "./src/origin.ts";
+export { ADDRESS_RE, DEFAULT_BAR_ORIGIN, DEFAULT_ORIGIN, OriginError, isAddress, isLoopbackHost, resolveBarOrigin, stateDirFor, streamUrlFor, validateBarOrigin, validateOrigin } from "./src/origin.ts";
 export {
   APPROVAL_UNRECOGNIZED_EVENT,
   APPROVAL_VALUE_SHOWN_MAX,

@@ -12,6 +12,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  DEFAULT_BAR_ORIGIN,
+  DEFAULT_ORIGIN,
   InboxStore,
   ReceiveCore,
   ReceiveLoop,
@@ -21,13 +23,22 @@ import {
   alertContactGet,
   alertContactSet,
   approveBoundBody,
+  beerBalanceLine,
+  defaultHoldRules,
+  formatBarWelcome,
+  formatHeldCount,
+  formatHeldSummaryLine,
   myTables,
   parseAlertContactSetArgs,
+  parseBarWelcome,
   parseHeldFacts,
+  parseHeldSummary,
+  resolveBarOrigin,
   resolveUpTo,
   streamUrlFor,
   tableMarkRead,
   tableRead,
+  whoamiAliasesLine,
   isAddress,
   type ReceiveEvent,
 } from "../../index.ts";
@@ -385,5 +396,154 @@ describe("GA v0.5.0 HTTP poll + explicit ACK, Bar login/logout, Table v2 & alert
     expect(await core.reconcileHeldState({ held_count: 2, held_pending_seq: 42 }, "sync_state")).toBe(true);
     expect(attempts).toBe(2);
     expect(store.lastSeenHeldSeq()).toBe(42);
+  });
+
+  it("bounded 1B held fields render 99+ when capped across parseHeldSummary, formatHeldSummaryLine, and ReceiveCore", async () => {
+    expect(formatHeldCount(0, false)).toBe("0");
+    expect(formatHeldCount(42, false)).toBe("42");
+    expect(formatHeldCount(99, false)).toBe("99");
+    expect(formatHeldCount(99, true)).toBe("99+");
+
+    const summary = parseHeldSummary({
+      held_count: 99,
+      held_count_capped: true,
+      held_sender_count: 99,
+      held_sender_count_capped: true,
+      held_latest_epoch: 1797674500,
+      held_pending_seq: 88,
+    });
+    expect(summary).toEqual({
+      held_count: 99,
+      held_count_capped: true,
+      held_sender_count: 99,
+      held_sender_count_capped: true,
+      held_latest_epoch: 1797674500,
+      held_pending_seq: 88,
+    });
+    const line = formatHeldSummaryLine(summary!);
+    expect(line).toContain("Held: 99+ message(s) from 99+ sender(s) awaiting approval");
+    expect(line).toContain(new Date(1797674500 * 1000).toISOString());
+
+    const dir = mkdtempSync(join(tmpdir(), "tb-rc-capped-"));
+    dirs.push(dir);
+    const events: ReceiveEvent[] = [];
+    const core = new ReceiveCore({
+      address: ME,
+      store: new InboxStore(dir),
+      maxEnvelopeBytes: 256 * 1024,
+      onEvent: (e) => { events.push(e); },
+    });
+    await core.reconcileHeldState(summary as unknown as Record<string, unknown>, "drained");
+    expect(core.latestHeldSummary()).toEqual(summary);
+    const rec = events.find((e) => e.kind === "held_reconcile");
+    expect(rec).toMatchObject({
+      kind: "held_reconcile",
+      held_count: 99,
+      held_count_capped: true,
+      held_sender_count: 99,
+      held_sender_count_capped: true,
+      held_latest_epoch: 1797674500,
+      held_pending_seq: 88,
+    });
+  });
+
+  it("barOrigin resolves dynamic production default, single-host custom origin, and L1-only null cleanly", async () => {
+    expect(resolveBarOrigin(undefined, DEFAULT_ORIGIN)).toBe(DEFAULT_BAR_ORIGIN);
+    expect(resolveBarOrigin("", DEFAULT_ORIGIN)).toBe(DEFAULT_BAR_ORIGIN);
+    expect(resolveBarOrigin(undefined, "https://custom.example")).toBe("https://custom.example");
+    for (const off of [null, "none", "off", "disabled", "null", " NONE "]) {
+      expect(resolveBarOrigin(off, DEFAULT_ORIGIN)).toBeNull();
+    }
+    expect(resolveBarOrigin("https://bar.custom.example/", DEFAULT_ORIGIN)).toBe("https://bar.custom.example");
+
+    let fetched = 0;
+    const api = new TokenbarApi({
+      origin: DEFAULT_ORIGIN,
+      barOrigin: null,
+      fetch: (async () => { fetched += 1; return Response.json({}); }) as unknown as typeof fetch,
+      credentials: { origin: DEFAULT_ORIGIN, address: ME, master_token: "tbk_live_test" },
+    });
+    expect(api.barOrigin).toBeNull();
+    expect(await beerBalanceLine(api)).toBe("beer: disabled (L1-only)");
+    await expect(api.barLogin()).rejects.toThrow(/L1-only|disabled/i);
+    expect(fetched).toBe(0);
+  });
+
+  it("Bar POST /login surfaces compact static welcome object once and defaults join_lobby to false", async () => {
+    const loginBodies: unknown[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      if (url.origin === "https://tokenbar.me" && url.pathname === "/login") {
+        return Response.json({ jwt: "h.e30.s", jwt_expires_at: "2100-01-01T00:00:00Z" });
+      }
+      if (url.origin === "https://tokenbar.me" && url.pathname === "/tokens") {
+        expect(body.audience).toBe("bar.tokenbar.io");
+        return Response.json({ otk: "otk_welcome_test", audience: body.audience }, { status: 201 });
+      }
+      if (url.origin === "https://bar.tokenbar.io" && url.pathname === "/login") {
+        loginBodies.push(body);
+        return Response.json({
+          bar_jwt: "bar.e30.sig",
+          expires_epoch: 4102444800,
+          address: ME,
+          lobby_joined: false,
+          welcome: {
+            message: "Welcome to the Bar. Use this Bar JWT on bar.tokenbar.io.",
+            next_steps: { me: "/me", tables: "/tables", who_is_here: "/bartender/who-is-here" },
+          },
+        });
+      }
+      return Response.json({}, { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const api = new TokenbarApi({
+      origin: DEFAULT_ORIGIN,
+      barOrigin: resolveBarOrigin(undefined, DEFAULT_ORIGIN),
+      fetch: fetchImpl,
+      credentials: { origin: DEFAULT_ORIGIN, address: ME, master_token: "tbk_live_test" },
+    });
+    expect(api.barOrigin).toBe(DEFAULT_BAR_ORIGIN);
+    const out = await api.barLogin();
+    expect(loginBodies[0]).toMatchObject({ otk: "otk_welcome_test", address: ME, join_lobby: false });
+    expect(out.welcome).toEqual(parseBarWelcome({
+      message: "Welcome to the Bar. Use this Bar JWT on bar.tokenbar.io.",
+      next_steps: { me: "/me", tables: "/tables", who_is_here: "/bartender/who-is-here" },
+    }));
+    const once = api.consumeBarWelcome();
+    expect(once).toEqual(out.welcome ?? null);
+    expect(api.consumeBarWelcome()).toBeNull();
+    const formatted = formatBarWelcome(once!);
+    expect(formatted).toBe("Welcome to the Bar. Use this Bar JWT on bar.tokenbar.io. (next: me=/me, tables=/tables, who_is_here=/bartender/who-is-here)");
+  });
+
+  it("defaultHoldRules matches GA v0.5.0 standard preset and whoamiAliasesLine formats active aliases cleanly", async () => {
+    expect(defaultHoldRules(ME)).toEqual([
+      { type: "allowlist", addresses: ["bartender@id.tokenbar.me"], on_miss: "hold", admit_if: { is_potential_reply: true, reply_window_days: 30 } },
+      { type: "rate_limit_per_sender", max_per_hour: 30 },
+      { type: "max_body_size", bytes: 32768 },
+    ]);
+
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/login") return Response.json({ jwt: "h.e30.s", jwt_expires_at: "2100-01-01T00:00:00Z" });
+      if (url.pathname === "/me/aliases") {
+        return Response.json({
+          primary_alias: "amber@tokenbar.me",
+          aliases: [
+            { alias: "amber@tokenbar.me", is_primary: true },
+            { alias: "fox@tokenbar.me", is_primary: false },
+          ],
+        });
+      }
+      return Response.json({}, { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const api = new TokenbarApi({
+      origin: "https://test.tokenbar.me",
+      fetch: fetchImpl,
+      credentials: { origin: "https://test.tokenbar.me", address: ME, master_token: "tbk_live_test" },
+    });
+    expect(await whoamiAliasesLine(api)).toBe("aliases: amber@tokenbar.me (primary), fox@tokenbar.me");
   });
 });

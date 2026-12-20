@@ -391,6 +391,7 @@ export function beerMarkNote(ms: ReadonlyArray<{ readonly beer_transfer?: unknow
 
 /** `beer: B ...` from one Bar-authenticated GET bar/me (`balance.beer`), or the could-not-read line. Never throws. */
 export async function beerBalanceLine(api: TokenbarApi): Promise<string> {
+  if (api.barOrigin === null) return "beer: disabled (L1-only)";
   try {
     const res = await api.call("GET", "/me", { bar: true });
     const beer = res.status === 200 ? (res.body?.balance?.beer ?? res.body?.scope?.balance?.beer) : undefined;

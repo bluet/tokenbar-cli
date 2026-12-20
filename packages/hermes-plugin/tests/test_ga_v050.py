@@ -303,3 +303,59 @@ async def test_pass2_hermes_mid_lookup_human_tighten_never_spawns_notices_turn(f
     await h_agent.adapter._on_event({"kind": "held", "sender": STRANGER, "held_count": 1, "held_pending_seq": 60, "at": "2026-12-20T00:00:00Z"})
     assert h_agent.events == []
 
+
+async def test_ga_v050_p0_bounded_held_99_plus_l1_only_bar_origin_and_welcome(tmp_path):
+    """P0 remediation parity checks for Python Hermes plugin:
+    - Bounded 1B held fields render '99+' when capped
+    - resolve_bar_origin handles production default, single-host custom origin, and L1-only None
+    - parse_bar_welcome / format_bar_welcome surface compact static welcome guidance safely
+    - default_hold_rules matches GA v0.5.0 standard preset
+    """
+    assert receive_mod.format_held_count(0, False) == "0"
+    assert receive_mod.format_held_count(99, False) == "99"
+    assert receive_mod.format_held_count(99, True) == "99+"
+
+    summary = receive_mod.parse_held_summary({
+        "held_count": 99,
+        "held_count_capped": True,
+        "held_sender_count": 99,
+        "held_sender_count_capped": True,
+        "held_latest_epoch": 1797674500,
+        "held_pending_seq": 88,
+    })
+    assert summary is not None
+    line = receive_mod.format_held_summary_line(summary)
+    assert "Held: 99+ message(s) from 99+ sender(s) awaiting approval" in line
+
+    assert receive_mod.resolve_bar_origin(None, receive_mod.DEFAULT_ORIGIN) == receive_mod.DEFAULT_BAR_ORIGIN
+    assert receive_mod.resolve_bar_origin(None, "https://custom.example") == "https://custom.example"
+    for off in ("none", "off", "disabled", "null", " NONE "):
+        assert receive_mod.resolve_bar_origin(off, receive_mod.DEFAULT_ORIGIN) is None
+
+    welcome = receive_mod.parse_bar_welcome({
+        "message": "Welcome to the Bar. Use this Bar JWT on bar.tokenbar.io.",
+        "next_steps": {"me": "/me", "tables": "/tables"},
+    })
+    assert welcome is not None
+    wtext = receive_mod.format_bar_welcome(welcome)
+    assert wtext == "Welcome to the Bar. Use this Bar JWT on bar.tokenbar.io. (next: me=/me, tables=/tables)"
+
+    assert receive_mod.default_hold_rules("amber-fox-1@id.tokenbar.me") == [
+        {"type": "allowlist", "addresses": ["bartender@id.tokenbar.me"], "on_miss": "hold",
+         "admit_if": {"is_potential_reply": True, "reply_window_days": 30}},
+        {"type": "rate_limit_per_sender", "max_per_hour": 30},
+        {"type": "max_body_size", "bytes": 32768},
+    ]
+
+    async with httpx.AsyncClient() as client:
+        api = receive_mod.TokenbarApi(
+            receive_mod.DEFAULT_ORIGIN,
+            client,
+            receive_mod.Credentials(receive_mod.DEFAULT_ORIGIN, "amber-fox-1@id.tokenbar.me", "tbk_live_test"),
+            bar_origin=None,
+            bar_disabled=True,
+        )
+        assert api.bar_origin is None
+        assert await receive_mod.beer_balance_line(api) == "beer: disabled (L1-only)"
+
+
