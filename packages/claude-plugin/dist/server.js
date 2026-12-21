@@ -7185,7 +7185,7 @@ var NUMBER_FORMAT_RANGES = /* @__PURE__ */ (() => ({
   safeint: [Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
   int32: [-2147483648, 2147483647],
   uint32: [0, 4294967295],
-  float32: [-340282346638528860000000000000000000000, 340282346638528860000000000000000000000],
+  float32: [-3.4028234663852886e38, 3.4028234663852886e38],
   float64: [-Number.MAX_VALUE, Number.MAX_VALUE]
 }))();
 var BIGINT_FORMAT_RANGES = {
@@ -7435,6 +7435,7 @@ function own(inst, key, value, enumerable = true) {
 function hide(inst, key, value) {
   return own(inst, key, value, false);
 }
+// @__NO_SIDE_EFFECTS__
 function derived(computes, table) {
   for (const key in computes) {
     const compute = computes[key];
@@ -7556,6 +7557,7 @@ function newError(Definition) {
   }
   return new Definition;
 }
+// @__NO_SIDE_EFFECTS__
 function $constructor(name, initializer, proto, params) {
   const zodProto = {};
   function Internals(def) {
@@ -10437,9 +10439,11 @@ function snapshotChecks(def) {
     def.checks = [...def.checks];
   return def;
 }
+// @__NO_SIDE_EFFECTS__
 function _string(Class, params) {
   return new Class(snapshotChecks({ type: "string", ...normalizeParams(params) }));
 }
+// @__NO_SIDE_EFFECTS__
 function _email(Class, params) {
   return new Class({
     type: "string",
@@ -10449,6 +10453,7 @@ function _email(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _guid(Class, params) {
   return new Class({
     type: "string",
@@ -10458,6 +10463,7 @@ function _guid(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _uuid(Class, params) {
   return new Class({
     type: "string",
@@ -10467,6 +10473,7 @@ function _uuid(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _uuidv4(Class, params) {
   return new Class({
     type: "string",
@@ -10477,6 +10484,7 @@ function _uuidv4(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _uuidv6(Class, params) {
   return new Class({
     type: "string",
@@ -10487,6 +10495,7 @@ function _uuidv6(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _uuidv7(Class, params) {
   return new Class({
     type: "string",
@@ -10497,6 +10506,7 @@ function _uuidv7(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _url(Class, params) {
   return new Class({
     type: "string",
@@ -10506,6 +10516,7 @@ function _url(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _emoji2(Class, params) {
   return new Class({
     type: "string",
@@ -10515,6 +10526,7 @@ function _emoji2(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _nanoid(Class, params) {
   return new Class({
     type: "string",
@@ -10524,6 +10536,7 @@ function _nanoid(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _cuid(Class, params) {
   return new Class({
     type: "string",
@@ -10533,6 +10546,7 @@ function _cuid(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _cuid2(Class, params) {
   return new Class({
     type: "string",
@@ -10542,6 +10556,7 @@ function _cuid2(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _ulid(Class, params) {
   return new Class({
     type: "string",
@@ -10551,6 +10566,7 @@ function _ulid(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _xid(Class, params) {
   return new Class({
     type: "string",
@@ -10560,6 +10576,7 @@ function _xid(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _ksuid(Class, params) {
   return new Class({
     type: "string",
@@ -10569,6 +10586,7 @@ function _ksuid(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _ipv4(Class, params) {
   return new Class({
     type: "string",
@@ -10578,6 +10596,7 @@ function _ipv4(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _ipv6(Class, params) {
   return new Class({
     type: "string",
@@ -10587,6 +10606,7 @@ function _ipv6(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _cidrv4(Class, params) {
   return new Class({
     type: "string",
@@ -10596,6 +10616,7 @@ function _cidrv4(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _cidrv6(Class, params) {
   return new Class({
     type: "string",
@@ -10605,6 +10626,7 @@ function _cidrv6(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _base64(Class, params) {
   return new Class({
     type: "string",
@@ -10614,6 +10636,7 @@ function _base64(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _base64url(Class, params) {
   return new Class({
     type: "string",
@@ -10623,6 +10646,7 @@ function _base64url(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _e164(Class, params) {
   return new Class({
     type: "string",
@@ -10632,6 +10656,7 @@ function _e164(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _jwt(Class, params) {
   return new Class({
     type: "string",
@@ -10641,6 +10666,7 @@ function _jwt(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _isoDateTime(Class, params) {
   return new Class({
     type: "string",
@@ -10652,6 +10678,7 @@ function _isoDateTime(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _isoDate(Class, params) {
   return new Class({
     type: "string",
@@ -10660,6 +10687,7 @@ function _isoDate(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _isoTime(Class, params) {
   return new Class({
     type: "string",
@@ -10669,6 +10697,7 @@ function _isoTime(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _isoDuration(Class, params) {
   return new Class({
     type: "string",
@@ -10677,9 +10706,11 @@ function _isoDuration(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _number(Class, params) {
   return new Class(snapshotChecks({ type: "number", checks: [], ...normalizeParams(params) }));
 }
+// @__NO_SIDE_EFFECTS__
 function _int(Class, params) {
   return new Class({
     type: "number",
@@ -10689,29 +10720,34 @@ function _int(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _boolean(Class, params) {
   return new Class({
     type: "boolean",
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _null2(Class, params) {
   return new Class({
     type: "null",
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _unknown(Class) {
   return new Class({
     type: "unknown"
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _never(Class, params) {
   return new Class({
     type: "never",
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _lt(value, params) {
   return new $ZodCheckLessThan({
     check: "less_than",
@@ -10720,6 +10756,7 @@ function _lt(value, params) {
     inclusive: false
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _lte(value, params) {
   return new $ZodCheckLessThan({
     check: "less_than",
@@ -10728,6 +10765,7 @@ function _lte(value, params) {
     inclusive: true
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _gt(value, params) {
   return new $ZodCheckGreaterThan({
     check: "greater_than",
@@ -10736,6 +10774,7 @@ function _gt(value, params) {
     inclusive: false
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _gte(value, params) {
   return new $ZodCheckGreaterThan({
     check: "greater_than",
@@ -10744,6 +10783,7 @@ function _gte(value, params) {
     inclusive: true
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _multipleOf(value, params) {
   return new $ZodCheckMultipleOf({
     check: "multiple_of",
@@ -10751,6 +10791,7 @@ function _multipleOf(value, params) {
     value
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _maxLength(maximum, params) {
   const ch = new $ZodCheckMaxLength({
     check: "max_length",
@@ -10759,6 +10800,7 @@ function _maxLength(maximum, params) {
   });
   return ch;
 }
+// @__NO_SIDE_EFFECTS__
 function _minLength(minimum, params) {
   return new $ZodCheckMinLength({
     check: "min_length",
@@ -10766,6 +10808,7 @@ function _minLength(minimum, params) {
     minimum
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _length(length, params) {
   return new $ZodCheckLengthEquals({
     check: "length_equals",
@@ -10773,6 +10816,7 @@ function _length(length, params) {
     length
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _regex(pattern, params) {
   return new $ZodCheckRegex({
     check: "string_format",
@@ -10781,6 +10825,7 @@ function _regex(pattern, params) {
     pattern
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _lowercase(params) {
   return new $ZodCheckLowerCase({
     check: "string_format",
@@ -10788,6 +10833,7 @@ function _lowercase(params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _uppercase(params) {
   return new $ZodCheckUpperCase({
     check: "string_format",
@@ -10795,6 +10841,7 @@ function _uppercase(params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _includes(includes, params) {
   return new $ZodCheckIncludes({
     check: "string_format",
@@ -10803,6 +10850,7 @@ function _includes(includes, params) {
     includes
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _startsWith(prefix, params) {
   return new $ZodCheckStartsWith({
     check: "string_format",
@@ -10811,6 +10859,7 @@ function _startsWith(prefix, params) {
     prefix
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _endsWith(suffix, params) {
   return new $ZodCheckEndsWith({
     check: "string_format",
@@ -10819,27 +10868,34 @@ function _endsWith(suffix, params) {
     suffix
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _overwrite(tx) {
   return new $ZodCheckOverwrite({
     check: "overwrite",
     tx
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _normalize(form) {
   return _overwrite((input) => input.normalize(form));
 }
+// @__NO_SIDE_EFFECTS__
 function _trim() {
   return _overwrite((input) => input.trim());
 }
+// @__NO_SIDE_EFFECTS__
 function _toLowerCase() {
   return _overwrite((input) => input.toLowerCase());
 }
+// @__NO_SIDE_EFFECTS__
 function _toUpperCase() {
   return _overwrite((input) => input.toUpperCase());
 }
+// @__NO_SIDE_EFFECTS__
 function _slugify() {
   return _overwrite((input) => slugify(input));
 }
+// @__NO_SIDE_EFFECTS__
 function _array(Class, element, params) {
   return new Class({
     type: "array",
@@ -10847,6 +10903,7 @@ function _array(Class, element, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _custom(Class, fn, _params) {
   const norm = normalizeParams(_params);
   norm.abort ?? (norm.abort = true);
@@ -10858,6 +10915,7 @@ function _custom(Class, fn, _params) {
   });
   return schema;
 }
+// @__NO_SIDE_EFFECTS__
 function _refine(Class, fn, _params) {
   const schema = new Class({
     type: "custom",
@@ -10867,6 +10925,7 @@ function _refine(Class, fn, _params) {
   });
   return schema;
 }
+// @__NO_SIDE_EFFECTS__
 function _superRefine(fn, params) {
   const ch = _check((payload) => {
     payload.addIssue = (issue2) => {
@@ -10888,6 +10947,7 @@ function _superRefine(fn, params) {
   }, params);
   return ch;
 }
+// @__NO_SIDE_EFFECTS__
 function _check(fn, params) {
   const ch = new $ZodCheck({
     check: "custom",
@@ -11753,7 +11813,7 @@ var intersectionProcessor = (schema, ctx, json, params) => {
     ...params,
     path: [...params.path, "allOf", 1]
   });
-  const isSimpleIntersection = (val) => ("allOf" in val) && Object.keys(val).length === 1;
+  const isSimpleIntersection = (val) => "allOf" in val && Object.keys(val).length === 1;
   const allOf = [
     ...isSimpleIntersection(a) ? a.allOf : [a],
     ...isSimpleIntersection(b) ? b.allOf : [b]
@@ -11884,7 +11944,7 @@ var nonoptionalProcessor = (schema, ctx, _json, params) => {
   const seen = ctx.seen.get(schema);
   seen.ref = def.innerType;
 };
-var UNREPRESENTABLE_DEFAULT = Symbol();
+var UNREPRESENTABLE_DEFAULT = /* @__PURE__ */ Symbol();
 function serializeDefaultValue(value, schema, ctx, json, params) {
   let unrepresentable = false;
   const serialized = JSON.stringify(value, (_, val) => {
@@ -13956,9 +14016,6 @@ function getLiteralValue(schema) {
 function isTerminal(status) {
   return status === "completed" || status === "failed" || status === "cancelled";
 }
-
-// node_modules/.bun/zod-to-json-schema@3.25.2+969a6d035afea0f4/node_modules/zod-to-json-schema/dist/esm/Options.js
-var ignoreOverride = Symbol("Let zodToJsonSchema decide on which parser to use");
 // node_modules/.bun/zod-to-json-schema@3.25.2+969a6d035afea0f4/node_modules/zod-to-json-schema/dist/esm/parsers/string.js
 var ALPHA_NUMERIC = new Set("ABCDEFGHIJKLMNOPQRSTUVXYZabcdefghijklmnopqrstuvxyz0123456789");
 // node_modules/.bun/@modelcontextprotocol+sdk@1.32.2/node_modules/@modelcontextprotocol/sdk/dist/esm/server/zod-json-schema-compat.js
@@ -15626,7 +15683,7 @@ class TokenbarApi {
   async jwt() {
     return this.#jwtFor(this.#credGen);
   }
-  async#jwtFor(gen) {
+  async #jwtFor(gen) {
     this.#assertGen(gen);
     if (this.#jwt !== null && !this.jwtExpiresSoon())
       return this.#jwt;
@@ -15634,7 +15691,7 @@ class TokenbarApi {
     this.#assertGen(gen);
     return jwt;
   }
-  async#doLogin(gen) {
+  async #doLogin(gen) {
     const creds = this.#creds;
     if (creds === null)
       throw this.#notRegistered();
@@ -15657,7 +15714,7 @@ class TokenbarApi {
   async barJwt() {
     return this.#barJwtFor(this.#credGen);
   }
-  async#barJwtFor(gen) {
+  async #barJwtFor(gen) {
     this.#assertGen(gen);
     if (this.#barJwt !== null && !this.barJwtExpiresSoon())
       return this.#barJwt;
@@ -15721,10 +15778,10 @@ class TokenbarApi {
     }
     return last;
   }
-  async#doBarSignIn(gen) {
+  async #doBarSignIn(gen) {
     return (await this.#performBarSignIn(gen, false)).bar_jwt;
   }
-  async#performBarSignIn(gen, joinLobby) {
+  async #performBarSignIn(gen, joinLobby) {
     const barOrigin = this.#requireBarOrigin();
     const creds = this.#creds;
     if (creds === null)
@@ -15764,7 +15821,7 @@ class TokenbarApi {
       ...welcome !== undefined ? { welcome } : {}
     };
   }
-  async#authedCall(gen, bar, method, url, opts) {
+  async #authedCall(gen, bar, method, url, opts) {
     const fresh = () => bar ? this.#barJwtFor(gen) : this.#jwtFor(gen);
     let token = await fresh();
     let res = await this.#raw(method, url, { ...opts, auth: token });
@@ -15836,7 +15893,7 @@ class TokenbarApi {
   async publicCall(method, path, opts = {}) {
     return this.#raw(method, this.#target(path).url, { ...opts, auth: null });
   }
-  async#raw(method, target, opts) {
+  async #raw(method, target, opts) {
     const url = new URL(target);
     for (const [k, v] of Object.entries(opts.query ?? {}))
       if (v !== undefined)
@@ -18907,7 +18964,7 @@ class ReceiveCore {
         return;
     }
   }
-  async#onMessage(raw) {
+  async #onMessage(raw) {
     const check = validateInbound(raw, this.#o.address, this.#o.maxEnvelopeBytes);
     if (!check.ok) {
       this.#o.log?.("envelope_rejected", { reason: check.reason });
@@ -19053,7 +19110,7 @@ class ReceiveCore {
       return sender.toLowerCase();
     return m.from_id !== undefined ? `id:${m.from_id}` : `msg:${m.id}`;
   }
-  async#handOffGroup(items) {
+  async #handOffGroup(items) {
     const store = this.#o.store;
     const live = items.filter((p) => !store.isNotified(p.message.id));
     try {
@@ -19112,7 +19169,7 @@ class ReceiveCore {
       await this.#emitMessages([stored]);
     return true;
   }
-  async#emitMessages(messages) {
+  async #emitMessages(messages) {
     for (const message of messages) {
       try {
         await this.#emitOne(message);
@@ -19177,7 +19234,7 @@ class ReceiveCore {
   #silent(message) {
     return this.#o.notices === "record" && message.kind === "notice";
   }
-  async#emitOne(message) {
+  async #emitOne(message) {
     const store = this.#o.store;
     if (store.isNotified(message.id) || this.#inFlight.has(message.id))
       return;
@@ -19199,7 +19256,7 @@ class ReceiveCore {
       this.#inFlight.delete(message.id);
     }
   }
-  async#emitBounded(message, ms) {
+  async #emitBounded(message, ms) {
     const push = this.#emitOne(message).catch((err) => {
       this.#o.log?.("push_failed", { message_id: message.id, detail: err.message });
     });
@@ -19213,7 +19270,7 @@ class ReceiveCore {
     await Promise.race([push, timeout]);
     clearTimeout(timer);
   }
-  async#flushBacklog() {
+  async #flushBacklog() {
     if (this.#burst !== null && this.#o.deliverBeforeAck)
       return this.#enqueueUnnotified();
     const pending = this.#o.store.unnotified().filter((m) => !this.#inFlight.has(m.id));
@@ -19264,7 +19321,7 @@ class ReceiveCore {
       return this.#handOffBacklogGroups(live);
     await this.#emitMessages(live);
   }
-  async#handOffBacklogGroups(live) {
+  async #handOffBacklogGroups(live) {
     const store = this.#o.store;
     const bySender = new Map;
     for (const message of live) {
@@ -19344,7 +19401,7 @@ class ReceiveCore {
       this.#o.store.recordHeldSeq(seq);
     return true;
   }
-  async#onGap(f) {
+  async #onGap(f) {
     const gapId = f.gap_id;
     const count = f.expired_count;
     const before = epochToIso(f.expired_before_epoch, f.expired_before);
@@ -19360,7 +19417,7 @@ class ReceiveCore {
     store.markGapAcked(gapId);
     await this.#safeEvent({ kind: "gap", gap_id: gapId, expired_count: count, expired_before: before });
   }
-  async#onNotice(raw) {
+  async #onNotice(raw) {
     if (typeof raw !== "object" || raw === null)
       return;
     const n = raw;
@@ -19425,7 +19482,7 @@ class ReceiveCore {
       }
     }
   }
-  async#safeEvent(e) {
+  async #safeEvent(e) {
     try {
       await this.#o.onEvent(e);
     } catch (err) {
@@ -19508,7 +19565,7 @@ class ReceiveLoop {
       this.#drainWaiters.add(done);
     });
   }
-  async#run() {
+  async #run() {
     const base = this.#o.reconnect?.baseMs ?? 1000;
     const max = this.#o.reconnect?.maxMs ?? 60000;
     let attempts = 0;
@@ -19534,7 +19591,7 @@ class ReceiveLoop {
     for (const w of [...this.#drainWaiters])
       w();
   }
-  async#connectOnce() {
+  async #connectOnce() {
     let jwt;
     try {
       jwt = await this.#o.api.jwt();
@@ -20121,8 +20178,14 @@ class AllowlistMirror {
     return this.#refreshedAt === 0 ? Number.POSITIVE_INFINITY : now - this.#refreshedAt;
   }
 }
+var SYSTEM_LOCAL_PART = "system";
+var DEFAULT_SYSTEM_ADDRESS = `${SYSTEM_LOCAL_PART}@id.tokenbar.me`;
 var BARTENDER_LOCAL_PART = "bartender";
 var DEFAULT_BARTENDER_ADDRESS = `${BARTENDER_LOCAL_PART}@id.tokenbar.me`;
+var DEFAULT_PRESET_ALLOWLIST_ADDRESSES = [
+  DEFAULT_SYSTEM_ADDRESS,
+  DEFAULT_BARTENDER_ADDRESS
+];
 var DNS_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 var DNS_NAME_MAX = 253;
 function addressDomain(address) {
@@ -21294,14 +21357,39 @@ function expandPreset(preset, currentRules) {
   const blocked = rules.filter((rule) => rule?.type === "blocklist");
   if (preset === "open")
     return blocked;
-  const addresses = new Set;
-  for (const rule of rules) {
-    if (rule?.type === "allowlist" && Array.isArray(rule.addresses)) {
-      for (const address of rule.addresses)
-        addresses.add(address);
+  const blockedAddresses = new Set;
+  for (const rule of blocked) {
+    if (Array.isArray(rule.addresses)) {
+      for (const address of rule.addresses) {
+        if (typeof address === "string")
+          blockedAddresses.add(address.toLowerCase());
+      }
     }
   }
-  const allowlist = { type: "allowlist", addresses: [...addresses] };
+  const addresses = [];
+  const seen = new Set;
+  const seenLower = new Set;
+  for (const rule of rules) {
+    if (rule?.type === "allowlist" && Array.isArray(rule.addresses)) {
+      for (const address of rule.addresses) {
+        if (!seen.has(address)) {
+          seen.add(address);
+          addresses.push(address);
+          if (typeof address === "string")
+            seenLower.add(address.toLowerCase());
+        }
+      }
+    }
+  }
+  for (const address of DEFAULT_PRESET_ALLOWLIST_ADDRESSES) {
+    const lower = address.toLowerCase();
+    if (!blockedAddresses.has(lower) && !seenLower.has(lower)) {
+      seen.add(address);
+      seenLower.add(lower);
+      addresses.push(address);
+    }
+  }
+  const allowlist = { type: "allowlist", addresses };
   return [
     ...blocked,
     preset === "strict" ? { ...allowlist, on_miss: "deny" } : { ...allowlist, on_miss: "hold", admit_if: { is_potential_reply: true, reply_window_days: 30 } },

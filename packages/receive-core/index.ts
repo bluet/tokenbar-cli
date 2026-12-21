@@ -117,7 +117,15 @@ export {
 export type { ApprovalHealth, ApprovalState, ClearResult, EffectiveApproval, TightenResult } from "./src/approval-state.ts";
 export { ADMIT_IF_SCHEMA, ADMIT_WORDS, admitIfArgError, admitWordsOf, parseAdmitWords, ALLOWLIST_ADMIT_IF_NOTE, ALLOWLIST_ON_MISS_NOTE, AllowlistMirror, allowlistSetRules, DEFAULT_ADMIT_IF, DENY_ADMIT_IF_NOTE, rulesLine, WHOAMI_DESCRIPTION, DEFAULT_HOLD_RULES, type MissPolicy } from "./src/allowlist.ts";
 // The default Bartender allowlist entry (founder decision 2026-12-10, Step 2C): every plugin's install-time rules.
-export { BARTENDER_LOCAL_PART, DEFAULT_BARTENDER_ADDRESS, bartenderAddressFor, defaultHoldRules } from "./src/allowlist.ts";
+export {
+  BARTENDER_LOCAL_PART,
+  DEFAULT_BARTENDER_ADDRESS,
+  DEFAULT_PRESET_ALLOWLIST_ADDRESSES,
+  DEFAULT_SYSTEM_ADDRESS,
+  SYSTEM_LOCAL_PART,
+  bartenderAddressFor,
+  defaultHoldRules,
+} from "./src/allowlist.ts";
 // The client-side mirror of admit_if.is_potential_reply: addresses this account wrote to, and the local turn gate.
 export {
   CONTACT_REPLY_WINDOW_MS,

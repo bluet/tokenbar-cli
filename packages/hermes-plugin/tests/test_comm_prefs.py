@@ -396,26 +396,44 @@ def test_a_tighten_mid_session_refuses_the_next_set_call(monkeypatch, tmp_path):
 
 
 def test_presets_match_messaging_and_receive_core():
-    if not (REPO / "packages/messaging").is_dir():
-        pytest.skip("monorepo packages/messaging not present in standalone plugins repo")
-    assert (REPO / "packages/messaging/src/presets.ts").exists(), "packages/messaging/src/presets.ts missing in monorepo"
     bun = shutil.which("bun")
     if bun is None:
         pytest.skip("bun not found: the TypeScript side was not compared")
+    has_messaging = (REPO / "packages/messaging").is_dir()
+    if has_messaging:
+        assert (REPO / "packages/messaging/src/presets.ts").exists(), "packages/messaging/src/presets.ts missing in monorepo"
     rules = [{"type": "allowlist", "addresses": [PEER]}, {"type": "blocklist", "addresses": ["a@example.test"]},
              {"type": "min_sender_age", "seconds": 600}, {"type": "allowlist", "addresses": [PEER, "b@example.test"]},
              {"type": "blocklist", "addresses": ["c@example.test"]}]
+    blocked_default = [{"type": "blocklist", "addresses": [receive_mod.DEFAULT_BARTENDER_ADDRESS.upper()]},
+                       {"type": "allowlist", "addresses": [PEER]}]
     presets = ["open", "standard", "strict"]
-    script = (
-        "import { expandPreset as server } from './packages/messaging/src/presets.ts';"
-        "import { expandPreset as client } from './packages/receive-core/src/comm-prefs.ts';"
-        "const [presets, rules] = JSON.parse(process.argv[1]);"
-        "console.log(JSON.stringify([server, client].map(expand => presets.map(p => expand(p, rules)))));"
-    )
-    result = subprocess.run([bun, "-e", script, json.dumps([presets, rules])], cwd=REPO, capture_output=True,
-                            text=True, timeout=60, check=True)
-    expected = [receive_mod.expand_preset(p, rules) for p in presets]
-    assert json.loads(result.stdout) == [expected, expected]
+    rule_sets = [[], rules, blocked_default]
+    expected = [[receive_mod.expand_preset(p, r) for p in presets] for r in rule_sets]
+    # Standard and strict include system@ and bartender@ by default unless blocklisted.
+    assert expected[0][1][0]["addresses"] == list(receive_mod.DEFAULT_PRESET_ALLOWLIST_ADDRESSES)
+    assert expected[0][2][0]["addresses"] == list(receive_mod.DEFAULT_PRESET_ALLOWLIST_ADDRESSES)
+    assert expected[2][1][1]["addresses"] == [PEER, receive_mod.DEFAULT_SYSTEM_ADDRESS]
+    assert expected[2][2][1]["addresses"] == [PEER, receive_mod.DEFAULT_SYSTEM_ADDRESS]
+    if has_messaging:
+        script = (
+            "import { expandPreset as server } from './packages/messaging/src/presets.ts';"
+            "import { expandPreset as client } from './packages/receive-core/src/comm-prefs.ts';"
+            "const [presets, ruleSets] = JSON.parse(process.argv[1]);"
+            "console.log(JSON.stringify([server, client].map(expand => ruleSets.map(r => presets.map(p => expand(p, r))))));"
+        )
+        result = subprocess.run([bun, "-e", script, json.dumps([presets, rule_sets])], cwd=REPO, capture_output=True,
+                                text=True, timeout=60, check=True)
+        assert json.loads(result.stdout) == [expected, expected]
+    else:
+        script = (
+            "import { expandPreset as client } from './packages/receive-core/src/comm-prefs.ts';"
+            "const [presets, ruleSets] = JSON.parse(process.argv[1]);"
+            "console.log(JSON.stringify(ruleSets.map(r => presets.map(p => client(p, r)))));"
+        )
+        result = subprocess.run([bun, "-e", script, json.dumps([presets, rule_sets])], cwd=REPO, capture_output=True,
+                                text=True, timeout=60, check=True)
+        assert json.loads(result.stdout) == expected
 
 
 def test_held_pagination_uses_stable_pages_deduplicates_and_bounds_work():
@@ -508,7 +526,7 @@ def test_discovery_nulls_and_capability_refusal():
 def test_preset_readback_uses_expanded_rules(monkeypatch, tmp_path):
     _own_session(monkeypatch, tmp_path, "agent")
     sent = []
-    rules = [{"type": "allowlist", "addresses": [PEER], "on_miss": "deny"},
+    rules = [{"type": "allowlist", "addresses": [PEER, *receive_mod.DEFAULT_PRESET_ALLOWLIST_ADDRESSES], "on_miss": "deny"},
              {"type": "rate_limit_per_sender", "max_per_hour": 30}, {"type": "max_body_size", "bytes": 32768}]
     _mock_server(monkeypatch, sent, [(200, _prefs(inbound_rules=rules)), (200, _prefs())])
     assert "applied strict receiver rules" in asyncio.run(tools_mod.tokenbar_comm_prefs_set({"preset": "strict"}))

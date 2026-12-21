@@ -90,16 +90,20 @@ async def test_admit_if_clear_set_and_refusals(fake, tmp_path, monkeypatch):
 
 
 def test_human_preset_rule_changes_match_both_typescript_plugins():
-    # D51: standard enables a 30-day reply window; merging two distinct allowlists can widen even strict.
+    # D51: standard enables a 30-day reply window; merging two distinct allowlists or re-adding removed default
+    # platform addresses widens even strict.
+    defaults = list(receive_mod.DEFAULT_PRESET_ALLOWLIST_ADDRESSES)
+
     def recent(days):
-        return {**HOLD, "admit_if": {"is_potential_reply": True, "reply_window_days": days}}
+        return {**HOLD, "addresses": defaults, "admit_if": {"is_potential_reply": True, "reply_window_days": days}}
 
     cases = [
         ("standard", [recent(7)], False),
         ("standard", [recent(30)], True),
-        ("standard", [{"type": "allowlist", "addresses": [], "on_miss": "deny"}], False),
-        ("strict", [{**HOLD, "addresses": [PEER]}, {**HOLD, "addresses": ["other@id.tokenbar.me"]}], False),
+        ("standard", [{"type": "allowlist", "addresses": defaults, "on_miss": "deny"}], False),
+        ("strict", [{**HOLD, "addresses": [PEER, *defaults]}, {**HOLD, "addresses": ["other@id.tokenbar.me", *defaults]}], False),
         ("strict", [recent(7)], True),
+        ("strict", [HOLD], False),
     ]
     script = """
       import { commPrefsSet, expandPreset } from './packages/receive-core/src/comm-prefs.ts';

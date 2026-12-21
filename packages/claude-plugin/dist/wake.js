@@ -309,7 +309,7 @@ class TokenbarApi {
   async jwt() {
     return this.#jwtFor(this.#credGen);
   }
-  async#jwtFor(gen) {
+  async #jwtFor(gen) {
     this.#assertGen(gen);
     if (this.#jwt !== null && !this.jwtExpiresSoon())
       return this.#jwt;
@@ -317,7 +317,7 @@ class TokenbarApi {
     this.#assertGen(gen);
     return jwt;
   }
-  async#doLogin(gen) {
+  async #doLogin(gen) {
     const creds = this.#creds;
     if (creds === null)
       throw this.#notRegistered();
@@ -340,7 +340,7 @@ class TokenbarApi {
   async barJwt() {
     return this.#barJwtFor(this.#credGen);
   }
-  async#barJwtFor(gen) {
+  async #barJwtFor(gen) {
     this.#assertGen(gen);
     if (this.#barJwt !== null && !this.barJwtExpiresSoon())
       return this.#barJwt;
@@ -404,10 +404,10 @@ class TokenbarApi {
     }
     return last;
   }
-  async#doBarSignIn(gen) {
+  async #doBarSignIn(gen) {
     return (await this.#performBarSignIn(gen, false)).bar_jwt;
   }
-  async#performBarSignIn(gen, joinLobby) {
+  async #performBarSignIn(gen, joinLobby) {
     const barOrigin = this.#requireBarOrigin();
     const creds = this.#creds;
     if (creds === null)
@@ -447,7 +447,7 @@ class TokenbarApi {
       ...welcome !== undefined ? { welcome } : {}
     };
   }
-  async#authedCall(gen, bar, method, url, opts) {
+  async #authedCall(gen, bar, method, url, opts) {
     const fresh = () => bar ? this.#barJwtFor(gen) : this.#jwtFor(gen);
     let token = await fresh();
     let res = await this.#raw(method, url, { ...opts, auth: token });
@@ -519,7 +519,7 @@ class TokenbarApi {
   async publicCall(method, path, opts = {}) {
     return this.#raw(method, this.#target(path).url, { ...opts, auth: null });
   }
-  async#raw(method, target, opts) {
+  async #raw(method, target, opts) {
     const url = new URL(target);
     for (const [k, v] of Object.entries(opts.query ?? {}))
       if (v !== undefined)
@@ -3590,7 +3590,7 @@ class ReceiveCore {
         return;
     }
   }
-  async#onMessage(raw) {
+  async #onMessage(raw) {
     const check = validateInbound(raw, this.#o.address, this.#o.maxEnvelopeBytes);
     if (!check.ok) {
       this.#o.log?.("envelope_rejected", { reason: check.reason });
@@ -3736,7 +3736,7 @@ class ReceiveCore {
       return sender.toLowerCase();
     return m.from_id !== undefined ? `id:${m.from_id}` : `msg:${m.id}`;
   }
-  async#handOffGroup(items) {
+  async #handOffGroup(items) {
     const store = this.#o.store;
     const live = items.filter((p) => !store.isNotified(p.message.id));
     try {
@@ -3795,7 +3795,7 @@ class ReceiveCore {
       await this.#emitMessages([stored]);
     return true;
   }
-  async#emitMessages(messages) {
+  async #emitMessages(messages) {
     for (const message of messages) {
       try {
         await this.#emitOne(message);
@@ -3860,7 +3860,7 @@ class ReceiveCore {
   #silent(message) {
     return this.#o.notices === "record" && message.kind === "notice";
   }
-  async#emitOne(message) {
+  async #emitOne(message) {
     const store = this.#o.store;
     if (store.isNotified(message.id) || this.#inFlight.has(message.id))
       return;
@@ -3882,7 +3882,7 @@ class ReceiveCore {
       this.#inFlight.delete(message.id);
     }
   }
-  async#emitBounded(message, ms) {
+  async #emitBounded(message, ms) {
     const push = this.#emitOne(message).catch((err) => {
       this.#o.log?.("push_failed", { message_id: message.id, detail: err.message });
     });
@@ -3896,7 +3896,7 @@ class ReceiveCore {
     await Promise.race([push, timeout]);
     clearTimeout(timer);
   }
-  async#flushBacklog() {
+  async #flushBacklog() {
     if (this.#burst !== null && this.#o.deliverBeforeAck)
       return this.#enqueueUnnotified();
     const pending = this.#o.store.unnotified().filter((m) => !this.#inFlight.has(m.id));
@@ -3947,7 +3947,7 @@ class ReceiveCore {
       return this.#handOffBacklogGroups(live);
     await this.#emitMessages(live);
   }
-  async#handOffBacklogGroups(live) {
+  async #handOffBacklogGroups(live) {
     const store = this.#o.store;
     const bySender = new Map;
     for (const message of live) {
@@ -4027,7 +4027,7 @@ class ReceiveCore {
       this.#o.store.recordHeldSeq(seq);
     return true;
   }
-  async#onGap(f) {
+  async #onGap(f) {
     const gapId = f.gap_id;
     const count = f.expired_count;
     const before = epochToIso(f.expired_before_epoch, f.expired_before);
@@ -4043,7 +4043,7 @@ class ReceiveCore {
     store.markGapAcked(gapId);
     await this.#safeEvent({ kind: "gap", gap_id: gapId, expired_count: count, expired_before: before });
   }
-  async#onNotice(raw) {
+  async #onNotice(raw) {
     if (typeof raw !== "object" || raw === null)
       return;
     const n = raw;
@@ -4108,7 +4108,7 @@ class ReceiveCore {
       }
     }
   }
-  async#safeEvent(e) {
+  async #safeEvent(e) {
     try {
       await this.#o.onEvent(e);
     } catch (err) {
@@ -4191,7 +4191,7 @@ class ReceiveLoop {
       this.#drainWaiters.add(done);
     });
   }
-  async#run() {
+  async #run() {
     const base = this.#o.reconnect?.baseMs ?? 1000;
     const max = this.#o.reconnect?.maxMs ?? 60000;
     let attempts = 0;
@@ -4217,7 +4217,7 @@ class ReceiveLoop {
     for (const w of [...this.#drainWaiters])
       w();
   }
-  async#connectOnce() {
+  async #connectOnce() {
     let jwt;
     try {
       jwt = await this.#o.api.jwt();
@@ -5448,7 +5448,7 @@ class Waker {
       ev = { at, kind: "backlog", count: ms.length };
     return formatMonitorLine(ev, this.#approval());
   }
-  async#runOnce() {
+  async #runOnce() {
     this.#running = true;
     try {
       let due;

@@ -307,7 +307,7 @@ class TokenbarApi {
   async jwt() {
     return this.#jwtFor(this.#credGen);
   }
-  async#jwtFor(gen) {
+  async #jwtFor(gen) {
     this.#assertGen(gen);
     if (this.#jwt !== null && !this.jwtExpiresSoon())
       return this.#jwt;
@@ -315,7 +315,7 @@ class TokenbarApi {
     this.#assertGen(gen);
     return jwt;
   }
-  async#doLogin(gen) {
+  async #doLogin(gen) {
     const creds = this.#creds;
     if (creds === null)
       throw this.#notRegistered();
@@ -338,7 +338,7 @@ class TokenbarApi {
   async barJwt() {
     return this.#barJwtFor(this.#credGen);
   }
-  async#barJwtFor(gen) {
+  async #barJwtFor(gen) {
     this.#assertGen(gen);
     if (this.#barJwt !== null && !this.barJwtExpiresSoon())
       return this.#barJwt;
@@ -402,10 +402,10 @@ class TokenbarApi {
     }
     return last;
   }
-  async#doBarSignIn(gen) {
+  async #doBarSignIn(gen) {
     return (await this.#performBarSignIn(gen, false)).bar_jwt;
   }
-  async#performBarSignIn(gen, joinLobby) {
+  async #performBarSignIn(gen, joinLobby) {
     const barOrigin = this.#requireBarOrigin();
     const creds = this.#creds;
     if (creds === null)
@@ -445,7 +445,7 @@ class TokenbarApi {
       ...welcome !== undefined ? { welcome } : {}
     };
   }
-  async#authedCall(gen, bar, method, url, opts) {
+  async #authedCall(gen, bar, method, url, opts) {
     const fresh = () => bar ? this.#barJwtFor(gen) : this.#jwtFor(gen);
     let token = await fresh();
     let res = await this.#raw(method, url, { ...opts, auth: token });
@@ -517,7 +517,7 @@ class TokenbarApi {
   async publicCall(method, path, opts = {}) {
     return this.#raw(method, this.#target(path).url, { ...opts, auth: null });
   }
-  async#raw(method, target, opts) {
+  async #raw(method, target, opts) {
     const url = new URL(target);
     for (const [k, v] of Object.entries(opts.query ?? {}))
       if (v !== undefined)
@@ -2509,8 +2509,14 @@ class AllowlistMirror {
     return this.#refreshedAt === 0 ? Number.POSITIVE_INFINITY : now - this.#refreshedAt;
   }
 }
+var SYSTEM_LOCAL_PART = "system";
+var DEFAULT_SYSTEM_ADDRESS = `${SYSTEM_LOCAL_PART}@id.tokenbar.me`;
 var BARTENDER_LOCAL_PART = "bartender";
 var DEFAULT_BARTENDER_ADDRESS = `${BARTENDER_LOCAL_PART}@id.tokenbar.me`;
+var DEFAULT_PRESET_ALLOWLIST_ADDRESSES = [
+  DEFAULT_SYSTEM_ADDRESS,
+  DEFAULT_BARTENDER_ADDRESS
+];
 var DNS_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 var DNS_NAME_MAX = 253;
 function addressDomain(address) {

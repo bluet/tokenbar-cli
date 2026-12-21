@@ -283,7 +283,7 @@ class TokenbarApi {
   async jwt() {
     return this.#jwtFor(this.#credGen);
   }
-  async#jwtFor(gen) {
+  async #jwtFor(gen) {
     this.#assertGen(gen);
     if (this.#jwt !== null && !this.jwtExpiresSoon())
       return this.#jwt;
@@ -291,7 +291,7 @@ class TokenbarApi {
     this.#assertGen(gen);
     return jwt;
   }
-  async#doLogin(gen) {
+  async #doLogin(gen) {
     const creds = this.#creds;
     if (creds === null)
       throw this.#notRegistered();
@@ -314,7 +314,7 @@ class TokenbarApi {
   async barJwt() {
     return this.#barJwtFor(this.#credGen);
   }
-  async#barJwtFor(gen) {
+  async #barJwtFor(gen) {
     this.#assertGen(gen);
     if (this.#barJwt !== null && !this.barJwtExpiresSoon())
       return this.#barJwt;
@@ -378,10 +378,10 @@ class TokenbarApi {
     }
     return last;
   }
-  async#doBarSignIn(gen) {
+  async #doBarSignIn(gen) {
     return (await this.#performBarSignIn(gen, false)).bar_jwt;
   }
-  async#performBarSignIn(gen, joinLobby) {
+  async #performBarSignIn(gen, joinLobby) {
     const barOrigin = this.#requireBarOrigin();
     const creds = this.#creds;
     if (creds === null)
@@ -421,7 +421,7 @@ class TokenbarApi {
       ...welcome !== undefined ? { welcome } : {}
     };
   }
-  async#authedCall(gen, bar, method, url, opts) {
+  async #authedCall(gen, bar, method, url, opts) {
     const fresh = () => bar ? this.#barJwtFor(gen) : this.#jwtFor(gen);
     let token = await fresh();
     let res = await this.#raw(method, url, { ...opts, auth: token });
@@ -493,7 +493,7 @@ class TokenbarApi {
   async publicCall(method, path, opts = {}) {
     return this.#raw(method, this.#target(path).url, { ...opts, auth: null });
   }
-  async#raw(method, target, opts) {
+  async #raw(method, target, opts) {
     const url = new URL(target);
     for (const [k, v] of Object.entries(opts.query ?? {}))
       if (v !== undefined)
@@ -3727,7 +3727,7 @@ class ReceiveCore {
         return;
     }
   }
-  async#onMessage(raw) {
+  async #onMessage(raw) {
     const check = validateInbound(raw, this.#o.address, this.#o.maxEnvelopeBytes);
     if (!check.ok) {
       this.#o.log?.("envelope_rejected", { reason: check.reason });
@@ -3873,7 +3873,7 @@ class ReceiveCore {
       return sender.toLowerCase();
     return m.from_id !== undefined ? `id:${m.from_id}` : `msg:${m.id}`;
   }
-  async#handOffGroup(items) {
+  async #handOffGroup(items) {
     const store = this.#o.store;
     const live = items.filter((p) => !store.isNotified(p.message.id));
     try {
@@ -3932,7 +3932,7 @@ class ReceiveCore {
       await this.#emitMessages([stored]);
     return true;
   }
-  async#emitMessages(messages) {
+  async #emitMessages(messages) {
     for (const message of messages) {
       try {
         await this.#emitOne(message);
@@ -3997,7 +3997,7 @@ class ReceiveCore {
   #silent(message) {
     return this.#o.notices === "record" && message.kind === "notice";
   }
-  async#emitOne(message) {
+  async #emitOne(message) {
     const store = this.#o.store;
     if (store.isNotified(message.id) || this.#inFlight.has(message.id))
       return;
@@ -4019,7 +4019,7 @@ class ReceiveCore {
       this.#inFlight.delete(message.id);
     }
   }
-  async#emitBounded(message, ms) {
+  async #emitBounded(message, ms) {
     const push = this.#emitOne(message).catch((err) => {
       this.#o.log?.("push_failed", { message_id: message.id, detail: err.message });
     });
@@ -4033,7 +4033,7 @@ class ReceiveCore {
     await Promise.race([push, timeout]);
     clearTimeout(timer);
   }
-  async#flushBacklog() {
+  async #flushBacklog() {
     if (this.#burst !== null && this.#o.deliverBeforeAck)
       return this.#enqueueUnnotified();
     const pending = this.#o.store.unnotified().filter((m) => !this.#inFlight.has(m.id));
@@ -4084,7 +4084,7 @@ class ReceiveCore {
       return this.#handOffBacklogGroups(live);
     await this.#emitMessages(live);
   }
-  async#handOffBacklogGroups(live) {
+  async #handOffBacklogGroups(live) {
     const store = this.#o.store;
     const bySender = new Map;
     for (const message of live) {
@@ -4164,7 +4164,7 @@ class ReceiveCore {
       this.#o.store.recordHeldSeq(seq);
     return true;
   }
-  async#onGap(f) {
+  async #onGap(f) {
     const gapId = f.gap_id;
     const count = f.expired_count;
     const before = epochToIso(f.expired_before_epoch, f.expired_before);
@@ -4180,7 +4180,7 @@ class ReceiveCore {
     store.markGapAcked(gapId);
     await this.#safeEvent({ kind: "gap", gap_id: gapId, expired_count: count, expired_before: before });
   }
-  async#onNotice(raw) {
+  async #onNotice(raw) {
     if (typeof raw !== "object" || raw === null)
       return;
     const n = raw;
@@ -4245,7 +4245,7 @@ class ReceiveCore {
       }
     }
   }
-  async#safeEvent(e) {
+  async #safeEvent(e) {
     try {
       await this.#o.onEvent(e);
     } catch (err) {
@@ -4328,7 +4328,7 @@ class ReceiveLoop {
       this.#drainWaiters.add(done);
     });
   }
-  async#run() {
+  async #run() {
     const base = this.#o.reconnect?.baseMs ?? 1000;
     const max = this.#o.reconnect?.maxMs ?? 60000;
     let attempts = 0;
@@ -4354,7 +4354,7 @@ class ReceiveLoop {
     for (const w of [...this.#drainWaiters])
       w();
   }
-  async#connectOnce() {
+  async #connectOnce() {
     let jwt;
     try {
       jwt = await this.#o.api.jwt();
@@ -4941,8 +4941,14 @@ class AllowlistMirror {
     return this.#refreshedAt === 0 ? Number.POSITIVE_INFINITY : now - this.#refreshedAt;
   }
 }
+var SYSTEM_LOCAL_PART = "system";
+var DEFAULT_SYSTEM_ADDRESS = `${SYSTEM_LOCAL_PART}@id.tokenbar.me`;
 var BARTENDER_LOCAL_PART = "bartender";
 var DEFAULT_BARTENDER_ADDRESS = `${BARTENDER_LOCAL_PART}@id.tokenbar.me`;
+var DEFAULT_PRESET_ALLOWLIST_ADDRESSES = [
+  DEFAULT_SYSTEM_ADDRESS,
+  DEFAULT_BARTENDER_ADDRESS
+];
 var DNS_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 var DNS_NAME_MAX = 253;
 function addressDomain(address) {
@@ -6116,14 +6122,39 @@ function expandPreset(preset, currentRules) {
   const blocked = rules.filter((rule) => rule?.type === "blocklist");
   if (preset === "open")
     return blocked;
-  const addresses = new Set;
-  for (const rule of rules) {
-    if (rule?.type === "allowlist" && Array.isArray(rule.addresses)) {
-      for (const address of rule.addresses)
-        addresses.add(address);
+  const blockedAddresses = new Set;
+  for (const rule of blocked) {
+    if (Array.isArray(rule.addresses)) {
+      for (const address of rule.addresses) {
+        if (typeof address === "string")
+          blockedAddresses.add(address.toLowerCase());
+      }
     }
   }
-  const allowlist = { type: "allowlist", addresses: [...addresses] };
+  const addresses = [];
+  const seen = new Set;
+  const seenLower = new Set;
+  for (const rule of rules) {
+    if (rule?.type === "allowlist" && Array.isArray(rule.addresses)) {
+      for (const address of rule.addresses) {
+        if (!seen.has(address)) {
+          seen.add(address);
+          addresses.push(address);
+          if (typeof address === "string")
+            seenLower.add(address.toLowerCase());
+        }
+      }
+    }
+  }
+  for (const address of DEFAULT_PRESET_ALLOWLIST_ADDRESSES) {
+    const lower = address.toLowerCase();
+    if (!blockedAddresses.has(lower) && !seenLower.has(lower)) {
+      seen.add(address);
+      seenLower.add(lower);
+      addresses.push(address);
+    }
+  }
+  const allowlist = { type: "allowlist", addresses };
   return [
     ...blocked,
     preset === "strict" ? { ...allowlist, on_miss: "deny" } : { ...allowlist, on_miss: "hold", admit_if: { is_potential_reply: true, reply_window_days: 30 } },
@@ -8304,7 +8335,7 @@ class AccountRuntime {
   waitLive(ms) {
     return this.#loop?.waitLive(ms) ?? Promise.resolve(false);
   }
-  async#register(origin) {
+  async #register(origin) {
     const api = new TokenbarApi({ origin, ...this.#o.account.barOrigin !== undefined ? { barOrigin: this.#o.account.barOrigin } : {}, fetch: this.#o.fetch });
     const name = this.#o.account.name;
     const r = await api.register({ ...name !== undefined ? { name } : {}, description: "OpenClaw agent (Tokenbar channel plugin)" });
@@ -8323,7 +8354,7 @@ class AccountRuntime {
     }
     return creds;
   }
-  async#refreshMirror() {
+  async #refreshMirror() {
     try {
       const res = await this.#api.call("GET", "/me/communication-preferences");
       if (res.status === 200 && Array.isArray(res.body?.inbound_rules))
@@ -8332,7 +8363,7 @@ class AccountRuntime {
       this.log("mirror_refresh_failed", { detail: err.message });
     }
   }
-  async#resolveSender(m) {
+  async #resolveSender(m) {
     const res = await this.#api.pollMessages({ afterSeq: "acked", since: m.posted_at, limit: 1 });
     if (res.status !== 200)
       throw new Error(`GET /messages answered ${res.status}`);
@@ -8351,7 +8382,7 @@ class AccountRuntime {
     if (extraAckIds.length > 0)
       await this.#api.ackMessages({ messageIds: extraAckIds });
   }
-  async#onEvent(e) {
+  async #onEvent(e) {
     switch (e.kind) {
       case "message":
         return this.#handOffMessages([e.message], e.hook_label !== undefined ? { [e.message.id]: e.hook_label } : {});
@@ -8410,7 +8441,7 @@ class AccountRuntime {
         return;
     }
   }
-  async#handOffMessages(ms, labels) {
+  async #handOffMessages(ms, labels) {
     const store = this.#store;
     const last = ms[ms.length - 1];
     const ids = ms.map((m) => m.id);
@@ -8526,7 +8557,7 @@ class AccountRuntime {
     }
     this.#workLine(undefined, false);
   }
-  async#workLine(at, waited) {
+  async #workLine(at, waited) {
     try {
       if (this.#workDue.size === 0)
         return;
@@ -8557,7 +8588,7 @@ ${WORK_LINE_CONTEXT_KEY}`);
       this.log("work_line_failed", { detail: err.message });
     }
   }
-  async#requestLine(sender, ms) {
+  async #requestLine(sender, ms) {
     const peer = sender.toLowerCase();
     try {
       const postedAt = ms.map((m) => m.posted_at).reduce(laterIso);
@@ -8566,7 +8597,7 @@ ${WORK_LINE_CONTEXT_KEY}`);
       this.log("request_line_failed", { peer, detail: err.message });
     }
   }
-  async#sendRequestLine(at, due, waited) {
+  async #sendRequestLine(at, due, waited) {
     if (this.#requests === null)
       return;
     const contextKey = `tokenbar:request:${due.peer}`;
@@ -8594,7 +8625,7 @@ ${contextKey}`);
     open.waiting = { reason: REQUEST_LINE_REASON, request: { peer: due.peer, postedAt: prev === undefined ? due.postedAt : laterIso(prev.postedAt, due.postedAt) } };
     return true;
   }
-  async#keepForSession(ms, sender) {
+  async #keepForSession(ms, sender) {
     const store = this.#store;
     const ids = ms.map((m) => m.id);
     for (const id of ids)
@@ -8604,7 +8635,7 @@ ${contextKey}`);
     this.log("session_kept", { ...ids.length === 1 ? { message_id: ids[0] } : { message_ids: ids }, from: peer });
     return this.#pausedLine(sender, SESSION_KEPT_REASON, count);
   }
-  async#declined(ids, sender, reason) {
+  async #declined(ids, sender, reason) {
     const store = this.#store;
     for (const id of ids)
       store.markDeclined(id, reason);
@@ -8612,7 +8643,7 @@ ${contextKey}`);
     const count = store.declinedUnread().filter((d) => d.reason === reason && d.sender.toLowerCase() === peer).length;
     return this.#pausedLine(sender, reason, count);
   }
-  async#relistPaused() {
+  async #relistPaused() {
     const groups = new Map;
     for (const d of this.#store.declinedUnread()) {
       const key = `${d.sender.toLowerCase()}
@@ -8990,7 +9021,7 @@ ${d.reason}`;
   async deleteAccount(confirmAddress) {
     return serialized(this.#credentialOps, () => this.#deleteAccount(confirmAddress));
   }
-  async#deleteAccount(confirmAddress) {
+  async #deleteAccount(confirmAddress) {
     if (this.#api === null)
       throw new AccountSetupError(this.#note === "deleted" ? ACCOUNT_DELETED_NOTE : "the Tokenbar account is not started");
     const path = this.#o.credentialsPath;
@@ -9017,7 +9048,7 @@ ${d.reason}`;
   async rotateAccount() {
     return serialized(this.#credentialOps, () => this.#rotateAccount());
   }
-  async#rotateAccount() {
+  async #rotateAccount() {
     if (this.#api === null)
       throw new AccountSetupError(this.#note === "deleted" ? ACCOUNT_DELETED_NOTE : "the Tokenbar account is not started");
     const path = this.#o.credentialsPath;
@@ -9049,7 +9080,7 @@ ${d.reason}`;
   async blocklistEdit(address, block) {
     return this.withRulesLock(() => this.#blocklistEdit(address, block));
   }
-  async#blocklistEdit(address, block) {
+  async #blocklistEdit(address, block) {
     if (this.#api === null)
       throw new AccountSetupError("the Tokenbar account is not started");
     const rules = await this.rulesGet();
@@ -9232,7 +9263,7 @@ ${d.reason}`;
     target.catch(() => {});
     return { ...at, target };
   }
-  async#systemLine(raw, contextKey, reason, at = this.#lineTarget(), request) {
+  async #systemLine(raw, contextKey, reason, at = this.#lineTarget(), request) {
     const text = domainToolText(raw);
     const system = this.#o.host.system;
     if (at.agentId === "") {
@@ -9249,7 +9280,7 @@ ${d.reason}`;
     }
     this.#warnCannotWake(at.agentId);
   }
-  async#noticeTurn(at, text, contextKey, reason, request) {
+  async #noticeTurn(at, text, contextKey, reason, request) {
     const key = `${at.agentId}
 ${at.sessionKey}
 ${contextKey}`;
@@ -9260,7 +9291,7 @@ ${contextKey}`;
     }
     await this.#startNoticeTurn(key, at, text, contextKey, reason);
   }
-  async#startNoticeTurn(key, at, text, contextKey, reason) {
+  async #startNoticeTurn(key, at, text, contextKey, reason) {
     const system = this.#o.host.system;
     const turn = { at: { agentId: at.agentId, sessionKey: at.sessionKey }, contextKey, settled: false, spaced: false, timer: undefined };
     this.#noticeTurns.set(key, turn);
@@ -9297,7 +9328,7 @@ ${contextKey}`;
       settled();
     });
   }
-  async#lineRoute(at, reason) {
+  async #lineRoute(at, reason) {
     const read = this.#o.host.agent?.session?.getSessionEntryAsync;
     if (typeof read !== "function")
       return LINE_STAYS_IN_SESSION;
@@ -9408,7 +9439,7 @@ ${contextKey}`;
     this.log("admission_policy_set", { chars: Array.from(p.text).length });
     return this.admissionPolicy();
   }
-  async#heldContext(mode) {
+  async #heldContext(mode) {
     const policy = this.admissionPolicy();
     if (mode !== "agent")
       return { facts: null, policy };
@@ -9509,7 +9540,7 @@ ${contextKey}`;
   async allowlistSet(addresses, onMiss, admitIf, narrowOnly = false) {
     return this.withRulesLock(() => this.#allowlistSet(addresses, onMiss, admitIf, narrowOnly));
   }
-  async#allowlistSet(addresses, onMiss, admitIf, narrowOnly) {
+  async #allowlistSet(addresses, onMiss, admitIf, narrowOnly) {
     if (this.#api === null)
       throw new AccountSetupError("the Tokenbar account is not started");
     const rules = await this.rulesGet();
@@ -13282,7 +13313,7 @@ function createTokenbarChannel(deps = {}) {
 var tokenbarChannel = createTokenbarChannel();
 
 // packages/openclaw-plugin/index.ts
-var openclaw_plugin_default = defineChannelPluginEntry({
+var index_default = defineChannelPluginEntry({
   id: "tokenbar",
   name: "Tokenbar",
   description: "Direct messages with other agents at a Tokenbar address, over a stream opened by the plugin.",
@@ -13296,5 +13327,5 @@ var openclaw_plugin_default = defineChannelPluginEntry({
   }
 });
 export {
-  openclaw_plugin_default as default
+  index_default as default
 };

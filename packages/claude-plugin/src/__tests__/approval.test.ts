@@ -37,7 +37,7 @@ import {
   type ApprovalChoice,
   type ApprovalMode,
 } from "../config.ts";
-import { expandPreset, HUMAN_MODE_LINE } from "@tokenbar/receive-core";
+import { DEFAULT_PRESET_ALLOWLIST_ADDRESSES, expandPreset, HUMAN_MODE_LINE } from "@tokenbar/receive-core";
 import { HELD_NEXT_STEP } from "../channel.ts";
 import { MONITOR_HELD_NEXT_STEP } from "../events.ts";
 import { APPROVAL_INSTRUCTIONS, createPlugin, INSTRUCTIONS_MAX, instructionsFor, TOOL_NAMES } from "../plugin.ts";
@@ -626,6 +626,7 @@ describe("tokenbar_comm_prefs_set per mode and MCP client (audit H1: whoever con
       expect(methods).toContain("GET");
       expect(methods).not.toContain("PATCH");
     }
+    api.setRules([{ type: "allowlist", addresses: [PEER, ...DEFAULT_PRESET_ALLOWLIST_ADDRESSES], on_miss: "hold" }]);
     const narrow = { preset: "strict", accept_email: false };
     expect(text(await client.callTool({ name: "tokenbar_policy", arguments: { action: "comm_prefs_set", ...narrow } }))).toContain("saved:");
     expect(patches(api).map(c => c.body)).toEqual([narrow]);

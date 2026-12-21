@@ -607,8 +607,11 @@ ADMIT_IF_KEYS = ("is_potential_reply", "reply_window_days", "sender_older_than_s
 # strangers, admit replies from accounts this agent messaged, and allowlist the Bartender of the account's namespace
 # (founder decision 2026-12-10, Step 2C), an ordinary entry tokenbar_allowlist_set removes. An address that is given but
 # malformed allowlists no one (fail closed), never the production Bartender on what may be another namespace.
+SYSTEM_LOCAL_PART = "system"
+DEFAULT_SYSTEM_ADDRESS = f"{SYSTEM_LOCAL_PART}@id.tokenbar.me"
 BARTENDER_LOCAL_PART = "bartender"
 DEFAULT_BARTENDER_ADDRESS = f"{BARTENDER_LOCAL_PART}@id.tokenbar.me"
+DEFAULT_PRESET_ALLOWLIST_ADDRESSES = (DEFAULT_SYSTEM_ADDRESS, DEFAULT_BARTENDER_ADDRESS)
 # A DNS name of two or more labels, each 1-63 lowercase letters, digits or hyphens with a letter or digit at both ends.
 _DNS_NAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
 _DNS_NAME_MAX = 253  # the longest DNS name (RFC 1035 §2.3.4, in its text form)
@@ -793,12 +796,28 @@ def allowlist_change(before: list, after: list) -> str:
 
 def expand_preset(preset: str, rules: list) -> list:
     """Mirror the server's expansion, including the order of blocks and approved addresses."""
+    rules = rules if isinstance(rules, list) else []
     blocked = [r for r in rules if isinstance(r, dict) and r.get("type") == "blocklist"]
     if preset == "open":
         return blocked
-    addresses = dict.fromkeys(a for r in rules if _is_allowlist_rule(r) and isinstance(r.get("addresses"), list)
-                              for a in r["addresses"])
-    allow = {"type": "allowlist", "addresses": list(addresses), "on_miss": "deny" if preset == "strict" else "hold"}
+    blocked_addresses = {
+        a.lower()
+        for r in blocked
+        if isinstance(r.get("addresses"), list)
+        for a in r["addresses"]
+        if isinstance(a, str)
+    }
+    addresses = list(dict.fromkeys(
+        a for r in rules if _is_allowlist_rule(r) and isinstance(r.get("addresses"), list)
+        for a in r["addresses"]
+    ))
+    seen_lower = {a.lower() for a in addresses if isinstance(a, str)}
+    for addr in DEFAULT_PRESET_ALLOWLIST_ADDRESSES:
+        lower = addr.lower()
+        if lower not in blocked_addresses and lower not in seen_lower:
+            addresses.append(addr)
+            seen_lower.add(lower)
+    allow = {"type": "allowlist", "addresses": addresses, "on_miss": "deny" if preset == "strict" else "hold"}
     if preset == "standard":
         allow["admit_if"] = {"is_potential_reply": True, "reply_window_days": 30}
     return [*blocked, allow, {"type": "rate_limit_per_sender", "max_per_hour": 30}, {"type": "max_body_size", "bytes": 32768}]

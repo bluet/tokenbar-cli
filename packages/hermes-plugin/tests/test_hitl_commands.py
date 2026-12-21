@@ -185,7 +185,11 @@ async def test_contacts_policy_applies_a_preset_and_validates(fake, account):
     out = await cmd("policy strict")
     assert out.startswith("Tokenbar: saved: applied strict receiver rules."), out
     assert fake.prefs_patches[-1] == {"preset": "strict"}
-    assert fake.rules[0] == {"type": "allowlist", "addresses": [PEER, OTHER], "on_miss": "deny"}
+    assert fake.rules[0] == {
+        "type": "allowlist",
+        "addresses": [PEER, OTHER, *receive_mod.DEFAULT_PRESET_ALLOWLIST_ADDRESSES],
+        "on_miss": "deny",
+    }
     for bad in ("policy", "policy loose", "policy strict now", "trust", "trust not-an-address", "befriend " + NEW):
         assert await cmd(bad) == tools_mod.CONTACTS_USAGE, bad
 

@@ -4,6 +4,7 @@
 // and inbound-tags.ts (inbound_tags: at most 20, trimmed and lowercased into a tag, duplicates dropped, [] clears).
 
 import { afterEach, describe, expect, it } from "bun:test";
+import { DEFAULT_PRESET_ALLOWLIST_ADDRESSES, DEFAULT_SYSTEM_ADDRESS, DEFAULT_BARTENDER_ADDRESS } from "../allowlist.ts";
 import { NotRegistered, TokenbarApi } from "../api.ts";
 import {
   COMM_PREFS_GET_DESCRIPTION,
@@ -120,7 +121,7 @@ describe("tokenbar_comm_prefs_set: the arguments, before any request", () => {
     for (const preset of ["open", "standard", "strict"] as const) expect(parseCommPrefsSetArgs({ preset })).toEqual({ preset });
     expect(typeof parseCommPrefsSetArgs({ preset: "other" })).toBe("string");
     expect(typeof parseCommPrefsSetArgs({ preset: "open", inbound_rules: [] })).toBe("string");
-    const inbound_rules = [{ type: "allowlist", addresses: [ME], on_miss: "deny" },
+    const inbound_rules = [{ type: "allowlist", addresses: [ME, ...DEFAULT_PRESET_ALLOWLIST_ADDRESSES], on_miss: "deny" },
       { type: "rate_limit_per_sender", max_per_hour: 30 }, { type: "max_body_size", bytes: 32768 }];
     const t = harness([{ status: 200, json: prefs({ inbound_rules }) }, { status: 200, json: prefs() }]);
     const snapshots: unknown[][] = [];
@@ -154,6 +155,28 @@ describe("tokenbar_comm_prefs_set: the arguments, before any request", () => {
     const malformed = harness([{ status: 200, json: {} }]);
     await expect(commPrefsSet(malformed.api, { preset: "open" })).rejects.toThrow("Cannot verify");
     expect(malformed.sent).toHaveLength(1);
+  });
+
+  it("expandPreset default-allowlists system@ and bartender@ in standard and strict unless blocklisted", () => {
+    expect(DEFAULT_PRESET_ALLOWLIST_ADDRESSES).toEqual([DEFAULT_SYSTEM_ADDRESS, DEFAULT_BARTENDER_ADDRESS]);
+    expect(expandPreset("open", [])).toEqual([]);
+    for (const preset of ["standard", "strict"] as const) {
+      const empty = expandPreset(preset, []);
+      expect((empty[0] as { addresses: string[] }).addresses).toEqual([...DEFAULT_PRESET_ALLOWLIST_ADDRESSES]);
+      const blocked = expandPreset(preset, [
+        { type: "blocklist", addresses: [DEFAULT_BARTENDER_ADDRESS.toUpperCase()] },
+        { type: "allowlist", addresses: [ME] },
+      ]);
+      expect((blocked[1] as { addresses: string[] }).addresses).toEqual([ME, DEFAULT_SYSTEM_ADDRESS]);
+      const dedup = expandPreset(preset, [
+        { type: "allowlist", addresses: [DEFAULT_SYSTEM_ADDRESS.toUpperCase(), ME] },
+      ]);
+      expect((dedup[0] as { addresses: string[] }).addresses).toEqual([
+        DEFAULT_SYSTEM_ADDRESS.toUpperCase(),
+        ME,
+        DEFAULT_BARTENDER_ADDRESS,
+      ]);
+    }
   });
 
   it("builds the PATCH body in a fixed order, never with inbound_rules; null counts as left out; clear is webhook_url null", () => {
