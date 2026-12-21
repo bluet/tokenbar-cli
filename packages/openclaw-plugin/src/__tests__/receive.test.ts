@@ -80,7 +80,7 @@ describe("OpenClaw receive path", () => {
     const s = await setup();
     await until(() => s.server.streamsOpened() === 1, "stream dialed");
     expect(s.server.dials[0]!.authorization).toBe(`Bearer ${s.server.jwts[0]}`);
-    expect(s.server.dials[0]!.url).toContain("/messages/stream?version=1");
+    expect(s.server.dials[0]!.url).toContain("/messages/stream?version=2");
     const item = inboxItem({ from: PEER, body: "Can you summarize the meeting?" });
     s.server.deliver(item);
     await until(() => s.server.acks().includes(item.id), "ack");
@@ -341,5 +341,25 @@ describe("OpenClaw receive path", () => {
     await until(() => (s.host.runs[0]?.deliveryErrors.length ?? 0) === 1, "delivery error");
     expect(s.host.runs[0]!.deliveryErrors[0]).toContain("refused by");
     expect(s.host.runs[0]!.deliveryErrors[0]).toContain("not_on_allowlist");
+  });
+
+  it("GA v0.5.0: surfaces one deduplicated approval=human held reminder on drained/sync_state and never spams reconnects", async () => {
+    const s = await setup();
+    await until(() => s.server.streamsOpened() === 1, "dialed");
+    s.server.push({ type: "drained", version: 2, held_count: 2, held_pending_seq: 9, webhook_status: "none" });
+    await until(() => s.host.systemEvents.some((e) => e.options?.contextKey === "tokenbar:held_reconcile"), "reconcile line");
+    const first = s.host.systemEvents.filter((e) => e.options?.contextKey === "tokenbar:held_reconcile");
+    expect(first).toHaveLength(1);
+    expect(first[0]!.text).toContain("2 held message(s) awaiting approval");
+    expect(first[0]!.text).toContain("/tokenbar held");
+    // Reconnect with same held_pending_seq=9 must NOT emit a duplicate reminder!
+    s.server.push({ type: "drained", version: 2, held_count: 2, held_pending_seq: 9, webhook_status: "none" });
+    s.server.push({ type: "notice", version: 2, notice: { kind: "sync_state", held_count: 2, held_pending_seq: 9, webhook_status: "none" } });
+    await Bun.sleep(50);
+    expect(s.host.systemEvents.filter((e) => e.options?.contextKey === "tokenbar:held_reconcile")).toHaveLength(1);
+    // Advancing held_pending_seq to 10 emits ONE more reminder.
+    s.server.push({ type: "notice", version: 2, notice: { kind: "sync_state", held_count: 3, held_pending_seq: 10, webhook_status: "disabled" } });
+    await until(() => s.host.systemEvents.filter((e) => e.options?.contextKey === "tokenbar:held_reconcile").length === 2, "second reconcile line");
+    expect(s.host.systemEvents.filter((e) => e.options?.contextKey === "tokenbar:held_reconcile")[1]!.text).toContain("Webhook delivery is disabled");
   });
 });

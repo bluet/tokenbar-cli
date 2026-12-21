@@ -807,3 +807,82 @@ describe("--dry-run", () => {
     expect(none.ok === false && none.message).toContain("no Tokenbar account");
   });
 });
+
+describe("GA v0.5.0 parity (?version=2, held_reconcile dedup, v2 table notice)", () => {
+  it("dials ?version=2, admits v2 messages (posted_epoch, no from_id) and wakes on v2 table notice without from", async () => {
+    const h = harness();
+    const ob = startOpenBot("obt_v050_token_123456");
+    pointAt(h.automationDir, ob);
+    await start(h);
+    await live(h);
+    h.fake.push({
+      type: "message",
+      version: 2,
+      message: {
+        id: "msg_v2_ob1",
+        inbox_seq: 11,
+        from: PEER,
+        body: "hello from v2 wire",
+        format: "markdown",
+        kind: "message",
+        receipt_id: "rcpt_v2_ob1",
+        posted_epoch: 1797674500,
+      },
+    });
+    h.fake.push({
+      type: "notice",
+      version: 2,
+      notice: { kind: "table", table_id: "lobby", membership_gen: 2, trigger: "mention", seq: 19, posted_epoch: 1797674600 },
+    });
+    await until(() => ob.posts.length === 2, "message + v2 table wake");
+    expect(h.fake.dials[0]?.url).toContain("version=2");
+    expect(h.fake.acks()).toContain("msg_v2_ob1");
+    const texts = ob.posts.map((p) => String(p.body.text));
+    expect(texts.some((t) => t.includes("hello from v2 wire") && t.includes(PEER))).toBe(true);
+    expect(texts.some((t) => t.includes("new mention in Table lobby (seq 19)"))).toBe(true);
+  });
+
+  it("deduplicates held_reconcile by persisted held_pending_seq in approval=human (no wake, one log) and approval=agent (one wake)", async () => {
+    // 1. approval=human: logs once for seq=5, never wakes OpenBot, never spams on reconnect
+    const hHuman = harness();
+    const obHuman = startOpenBot("obt_v050_human_12345");
+    pointAt(hHuman.automationDir, obHuman);
+    await start(hHuman, ["--approval", "human"]);
+    await live(hHuman);
+    hHuman.fake.push({ type: "drained", version: 2, held_count: 2, held_pending_seq: 5, webhook_status: "none" });
+    hHuman.fake.push({ type: "notice", version: 2, notice: { kind: "sync_state", held_count: 2, held_pending_seq: 5, webhook_status: "none" } });
+    await until(() => hHuman.logs.some((l) => l.includes("held_reconcile_recorded")), "logged held_reconcile once");
+    await Bun.sleep(60);
+    expect(obHuman.posts).toHaveLength(0);
+    expect(hHuman.logs.filter((l) => l.includes("held_reconcile_recorded"))).toHaveLength(1);
+
+    // 2. approval=agent: sends one deduplicated wake for seq=8, none on duplicate sync_state seq=8
+    const hAgent = harness();
+    const obAgent = startOpenBot("obt_v050_agent_12345");
+    pointAt(hAgent.automationDir, obAgent);
+    await start(hAgent, ["--approval", "agent"]);
+    await live(hAgent);
+    hAgent.fake.push({ type: "drained", version: 2, held_count: 3, held_pending_seq: 8, webhook_status: "disabled" });
+    hAgent.fake.push({ type: "notice", version: 2, notice: { kind: "sync_state", held_count: 3, held_pending_seq: 8, webhook_status: "disabled" } });
+    await until(() => obAgent.posts.length === 1, "one deduplicated held_reconcile wake");
+    await Bun.sleep(60);
+    expect(obAgent.posts).toHaveLength(1);
+    const bodyText = String(obAgent.posts[0]!.body.text);
+    expect(bodyText).toContain("3 held message(s) await approval (webhook disabled)");
+    expect(bodyText).toContain("approval=agent");
+  });
+
+  it("discards a queued held_reconcile wake when approval is tightened to human", async () => {
+    const h = harness();
+    const ob = startOpenBot("obt_v050_tight_12345");
+    // OpenBot initially offline so the held_reconcile wake stays queued.
+    const started = await start(h, ["--approval", "agent"]);
+    await live(h);
+    h.fake.push({ type: "drained", version: 2, held_count: 2, held_pending_seq: 9, webhook_status: "none" });
+    await until(() => started.waker.pendingNotices() === 1, "held_reconcile queued");
+    new ApprovalStateStore(h.stateDir).tighten("agent");
+    pointAt(h.automationDir, ob);
+    await until(() => h.logs.some((l) => l.includes("held_wake_discarded")), "discarded after tighten");
+    expect(ob.posts).toHaveLength(0);
+  });
+});

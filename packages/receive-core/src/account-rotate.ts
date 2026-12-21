@@ -13,6 +13,7 @@ import { closeSync, existsSync, fchmodSync, fsyncSync, openSync, realpathSync, r
 import { dirname } from "node:path";
 import { ApiError, NotRegistered, type TokenbarApi } from "./api.ts";
 import type { Credentials } from "./credentials.ts";
+import { epochToIsoOrNull } from "./epoch.ts";
 import { fsyncDir } from "./store.ts";
 import { oneLine } from "./untrusted.ts";
 
@@ -67,7 +68,7 @@ const ROTATE_PATH = "/me/rotate-master-token";
 
 /** Why an answer that may have rotated the token cannot be trusted: the spec's "No replay" case. */
 const OUTCOME_UNKNOWN =
-  "If Tokenbar rotated it, the old master token may no longer log in and only this session's current JWT works until it expires: do not restart before checking that the account still logs in.";
+  "If Tokenbar rotated it, the old master token and prior JWTs may have been revoked (revoke_sessions defaults to true): do not restart before checking that the account still logs in.";
 
 export type AccountRotateRefusal = "address_mismatch" | "origin_mismatch" | "unauthorized" | "account_deleted" | "not_rotatable" | "invalid_master_token";
 
@@ -135,8 +136,8 @@ export async function accountRotate(api: TokenbarApi, creds: Credentials): Promi
       outcome: "rotated",
       address: creds.address,
       master_token: token,
-      jwt_expires_at: typeof b.jwt_expires_at === "string" ? b.jwt_expires_at : null,
-      text: `rotated: ${oneLine(creds.address)} has a new master token (never shown here); the old one no longer logs in. This session uses the new one now; JWTs issued before stay valid until they expire (within the hour).`,
+      jwt_expires_at: epochToIsoOrNull(b.jwt_expires_epoch, b.jwt_expires_at),
+      text: `rotated: ${oneLine(creds.address)} has a new master token (never shown here); the old one no longer logs in. This session uses the new one now; prior JWTs are revoked immediately (revoke_sessions defaults to true).`,
     };
   }
   if (res.status === 401) {

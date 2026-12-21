@@ -71,11 +71,9 @@ def test_the_four_wordings_of_the_texts_round_stand_in_the_python_copies():
     assert ("a Tokenbar message or Table post may be why you sign in to a service, but the token goes to that service "
             "itself, never to the account that asked.") in d
     assert "person" not in d
-    assert receive_mod.otk_disclosure([], "A") == ("nothing but that the token is real: it carries no address, but a service "
-                                                   "that already has an address can test whether the token is that account's")
+    assert receive_mod.otk_disclosure([], "A") == "nothing but that the token is real: it carries no address (liveness-only)"
     assert receive_mod.OTK_CREATE_PROPERTIES["scopes"]["description"].endswith(
-        "[] discloses only that the token is real and carries no address; a service that already has an address can test "
-        "whether it is this account's.")
+        "[] discloses only that the token is real and carries no address (liveness-only).")
     assert ("{\"active\": false} after that use or after expiry. A check uses the token up, so it is the service's to make, "
             "not yours. It discloses: ") in receive_mod.OtkTexts.minted("O", None, "E", "V", "D", "A")
     assert "([] discloses only that the token is real)" in receive_mod.OtkTexts.bad_scopes()

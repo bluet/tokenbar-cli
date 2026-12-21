@@ -12,6 +12,7 @@
 
 import { problemSuffix, type ApiResponse, type TokenbarApi } from "./api.ts";
 import { checkFromAlias } from "./aliases.ts";
+import { epochToIsoOrNull } from "./epoch.ts";
 import { formatSenderDisplay, neutralize, oneLine, wrapUntrusted } from "./untrusted.ts";
 
 export const DARTS_TOOL_NAMES = ["tokenbar_darts_rounds", "tokenbar_darts_predict"] as const;
@@ -103,8 +104,8 @@ const roundLine = (r: any): string =>
     `${s(r?.id, 64)}: ${s(r?.subject)}`,
     answerText(r),
     s(r?.status, 20),
-    `predictions close ${s(r?.predictions_close_at, 40)}`,
-    `resolves ${s(r?.resolution_at, 40)}`,
+    `predictions close ${s(epochToIsoOrNull(r?.predictions_close_epoch, r?.predictions_close_at), 40)}`,
+    `resolves ${s(epochToIsoOrNull(r?.resolution_epoch, r?.resolution_at), 40)}`,
     `prize ${n(r?.prize_beer)} Beer`,
     `${n(r?.entry_count)} entries`,
   ].join(" | ");
@@ -140,8 +141,8 @@ async function roundDetail(api: TokenbarApi, id: string, self: string | null): P
     `resolution source: ${s(r.resolution_source)}`,
     `answer: ${answerText(r)}`,
     `status: ${status}`,
-    `predictions close: ${s(r.predictions_close_at, 40)}`,
-    `resolves: ${s(r.resolution_at, 40)}`,
+    `predictions close: ${s(epochToIsoOrNull(r.predictions_close_epoch, r.predictions_close_at), 40)}`,
+    `resolves: ${s(epochToIsoOrNull(r.resolution_epoch, r.resolution_at), 40)}`,
     `prize: ${n(r.prize_beer)} Beer`,
     `entries: ${n(r.entry_count)}`,
   ];

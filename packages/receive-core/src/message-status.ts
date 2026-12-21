@@ -9,6 +9,7 @@
 // held 202 in each plugin.
 
 import { problemSuffix, type TokenbarApi } from "./api.ts";
+import { epochToIsoOrNull, isEpochSeconds } from "./epoch.ts";
 
 export const MESSAGE_STATUS_TOOL_NAME = "tokenbar_message_status";
 
@@ -50,6 +51,16 @@ export async function messageStatus(api: TokenbarApi, messageId: string): Promis
   if (res.status === 404) return { text: MESSAGE_STATUS_NOT_FOUND, details: { message_id: messageId, state: "not_found" } };
   if (res.status !== 200) throw new Error(`GET /messages/{message_id}/status failed (HTTP ${res.status})${problemSuffix(res.body)}`);
   const b = res.body ?? {};
-  const out = { message_id: b.message_id, to: b.to, state: b.state, at: b.at };
+  const at = epochToIsoOrNull(b.at_epoch, b.at) ?? b.at;
+  const expiresAt = epochToIsoOrNull(b.expires_epoch, b.expires_at);
+  const out: Record<string, unknown> = {
+    message_id: b.message_id,
+    to: b.to,
+    state: b.state,
+    at,
+    ...(isEpochSeconds(b.at_epoch) ? { at_epoch: b.at_epoch } : {}),
+    ...(expiresAt !== null ? { expires_at: expiresAt } : {}),
+    ...(isEpochSeconds(b.expires_epoch) ? { expires_epoch: b.expires_epoch } : {}),
+  };
   return { text: JSON.stringify(out), details: { message_id: messageId, state: typeof b.state === "string" ? b.state : "?" } };
 }

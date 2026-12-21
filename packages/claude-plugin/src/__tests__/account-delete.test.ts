@@ -54,7 +54,7 @@ async function until(cond: () => boolean, what: string): Promise<void> {
   throw new Error(`timed out waiting for ${what}`);
 }
 
-async function setup(env: Record<string, string> = {}, deleteReply: { status: number; json?: unknown } = { status: 200, json: { deleted: true, address: ME, deleted_at: "2026-11-09T10:15:00.000Z" } }) {
+async function setup(env: Record<string, string> = {}, deleteReply: { status: number; json?: unknown } = { status: 200, json: { deleted: true, address: ME, deleted_at: "2026-11-09T10:15:00.000Z" } }, clientName = "claude-code") {
   const dir = await mkdtemp(join(tmpdir(), "tb-plugin-del-"));
   dirs.push(dir);
   const creds = join(dir, "creds.json");
@@ -84,7 +84,7 @@ async function setup(env: Record<string, string> = {}, deleteReply: { status: nu
       return s;
     },
   });
-  const client = new Client({ name: "del", version: "0" });
+  const client = new Client({ name: clientName, version: "0" });
   const [ct, st] = InMemoryTransport.createLinkedPair();
   await plugin.server.connect(st);
   await client.connect(ct);
@@ -164,5 +164,19 @@ describe("tokenbar_account_delete (Claude Code plugin)", () => {
     expect(r.text).toStartWith("refused: not_deletable (");
     expect(existsSync(t.creds)).toBe(true);
     expect(t.plugin.status().stream).toBe("live");
+  });
+
+  it("personOnly: refuses a non-Claude-Code MCP client in approval=human before DELETE /me, allows in approval=agent", async () => {
+    const human = await setup({ TOKENBAR_APPROVAL: "human" }, undefined, "autonomous-mcp-client");
+    const blocked = await human.call("tokenbar_account_delete", { confirm_address: ME });
+    expect(blocked.isError).toBe(true);
+    expect(blocked.text).toContain("approval=human");
+    expect(human.calls.some((c) => c.key === "DELETE /me")).toBe(false);
+    expect(existsSync(human.creds)).toBe(true);
+
+    const agent = await setup({ TOKENBAR_APPROVAL: "agent" }, undefined, "autonomous-mcp-client");
+    const ok = await agent.call("tokenbar_account_delete", { confirm_address: ME });
+    expect(ok.isError).toBe(false);
+    expect(ok.text).toStartWith(`deleted: ${ME}`);
   });
 });

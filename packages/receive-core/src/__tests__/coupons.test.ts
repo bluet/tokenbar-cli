@@ -27,9 +27,9 @@ function fakeApi(routes: Record<string, (body: any) => Reply>, registered = true
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     const auth = typeof (init?.headers as Record<string, string> | undefined)?.Authorization === "string";
-    if (`${method} ${url.pathname}` === "POST /login") return Response.json({ jwt: "h.e30.s" });
     const signIn = bar.answerFetch(input, init);
     if (signIn !== null) return signIn;
+    if (`${method} ${url.pathname}` === "POST /login") return Response.json({ jwt: "h.e30.s" });
     calls.push({ method, path: url.pathname, auth });
     const handler = routes[`${method} ${url.pathname}`];
     const r = handler ? handler(body) : { status: 404, json: { type: "not_found", status: 404 } };

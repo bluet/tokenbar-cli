@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional, Sequence
 from urllib.parse import urljoin, urlsplit
 
-FALLBACK_VERSION = "0.4.0"
+FALLBACK_VERSION = "0.5.0"
 REPO = "bluet/tokenbar-plugins"
 RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 ALLOWED_HOSTS = frozenset({"api.github.com", "github.com"})

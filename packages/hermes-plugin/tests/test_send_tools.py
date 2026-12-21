@@ -340,7 +340,7 @@ def test_credentials_are_written_0600_and_origin_policy(tmp_path):
             raise AssertionError(bad)
         except receive_mod.OriginError:
             pass
-    assert receive_mod.stream_url_for("https://test.tokenbar.me") == "wss://test.tokenbar.me/messages/stream?version=1"
+    assert receive_mod.stream_url_for("https://test.tokenbar.me") == "wss://test.tokenbar.me/messages/stream?version=2"
 
 
 async def test_auto_register_writes_credentials_and_holds_strangers(fake, tmp_path):
@@ -354,9 +354,14 @@ async def test_auto_register_writes_credentials_and_holds_strangers(fake, tmp_pa
         assert await a.connect() is True
         assert receive_mod.load_credentials(creds).address == fake.address
         assert oct(creds.stat().st_mode & 0o777) == "0o600"
-        # Strangers held, replies admitted, and the Bartender of the account's own namespace allowlisted (Step 2C).
-        assert fake.rules == [{"type": "allowlist", "addresses": ["bartender@tokenbar.me"], "on_miss": "hold",
-                               "admit_if": {"is_potential_reply": True}}]
+        # GA v0.5.0 standard preset rules: strangers held, replies admitted within 30 days, Bartender allowlisted,
+        # plus rate_limit_per_sender and max_body_size.
+        assert fake.rules == [
+            {"type": "allowlist", "addresses": ["bartender@tokenbar.me"], "on_miss": "hold",
+             "admit_if": {"is_potential_reply": True, "reply_window_days": 30}},
+            {"type": "rate_limit_per_sender", "max_per_hour": 30},
+            {"type": "max_body_size", "bytes": 32768},
+        ]
         assert fake.rules == receive_mod.default_hold_rules(fake.address)
     finally:
         await a.disconnect()

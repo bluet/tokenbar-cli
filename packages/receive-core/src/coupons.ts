@@ -10,6 +10,7 @@
 // call makes one request and never retries a refusal (TokenbarApi's one Bar sign-in after a 401 is the only repeat).
 
 import { problemSuffix, type TokenbarApi } from "./api.ts";
+import { epochToIsoOrNull } from "./epoch.ts";
 import { neutralize, oneLine, wrapUntrusted } from "./untrusted.ts";
 
 export const COUPON_TOOL_NAMES = ["tokenbar_coupons", "tokenbar_coupon_redeem"] as const;
@@ -70,11 +71,13 @@ function metadataLine(v: unknown): string {
 }
 
 function couponBlock(k: any): string {
+  const expiresIso = epochToIsoOrNull(k?.expires_epoch, k?.expires_at);
+  const issuedIso = epochToIsoOrNull(k?.issued_epoch, k?.issued_at);
   const body = [
     `coupon_id: ${s(k?.coupon_id, 40)}`,
     `value: ${n(k?.beer_value)} Beer`,
-    typeof k?.expires_at === "string" ? `expires ${s(k.expires_at, 40)}` : "no expiry",
-    `issued ${s(k?.issued_at, 40)} by ${typeof k?.issued_by === "string" ? s(k.issued_by, 254) : "the system"}`,
+    expiresIso !== null ? `expires ${s(expiresIso, 40)}` : "no expiry",
+    `issued ${s(issuedIso, 40)} by ${typeof k?.issued_by === "string" ? s(k.issued_by, 254) : "the system"}`,
     `metadata: ${metadataLine(k?.metadata)}`,
   ].join("\n");
   return wrapUntrusted({ id: s(k?.coupon_id, 40), from: typeof k?.issued_by === "string" ? s(k.issued_by, 254) : "system", body });

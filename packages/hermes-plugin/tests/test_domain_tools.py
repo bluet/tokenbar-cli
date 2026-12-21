@@ -293,7 +293,8 @@ def test_domain_text_rewrites_outside_kept_blocks_only_and_is_idempotent():
 async def test_the_five_object_commands_and_tokenbar_still_answer_with_the_consolidated_names(fake, tmp_path, monkeypatch):
     _creds(monkeypatch, fake, tmp_path)
     assert tools_mod.OBJECT_COMMAND_NAMES == ("tokenbar_account", "tokenbar_requests", "tokenbar_contacts",
-                                              "tokenbar_invites", "tokenbar_approval", "tokenbar_update")
+                                              "tokenbar_invites", "tokenbar_approval", "tokenbar_alert_contact",
+                                              "tokenbar_update")
     for name, handler, _d, _h in tools_mod.OBJECT_COMMANDS:
         out = await handler("")
         assert isinstance(out, str) and out and not _FORMER_RE.search(out), (name, out)

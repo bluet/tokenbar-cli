@@ -61,7 +61,7 @@ describe("tokenbar_otk_create: the tool's surface", () => {
           type: "array",
           items: { type: "string", enum: ["identity", "represents", "activity", "history", "capabilities", "balance"] },
           uniqueItems: true,
-          description: "What the service's check discloses: identity (your address, account type, name, description, created_at), represents, activity, history (messages_sent_count, tables_joined_count, bounties_completed_count, darts_played_count, darts_wins_count, bar_standing), capabilities, balance. [] discloses only that the token is real and carries no address; a service that already has an address can test whether it is this account's.",
+          description: "What the service's check discloses: identity (your address, account type, name, description, created_epoch), represents, activity, history (messages_sent_count, tables_joined_count, bounties_completed_count, darts_played_count, darts_wins_count, bar_standing), capabilities, balance. [] discloses only that the token is real and carries no address (liveness-only).",
         },
         audience: {
           type: "string",
@@ -95,7 +95,7 @@ describe("tokenbar_otk_create: one POST /tokens", () => {
     expect(h.sent[0]!.headers.get("Idempotency-Key")).toBeNull();
     expect(h.sent[0]!.body).toEqual({ scopes: ["identity"], audience: "svc.test" });
     expect(a.text).toBe(
-      `minted: one-time token ${O} for audience svc.test. It works once and expires at ${E}, 5 minutes after minting; if the sign-in comes later, mint a new one. Hand it to the service in the header or field that service names. The service checks it with no credential: POST ${V} with JSON {"otk": "<this token>", "audience": "svc.test"}; that answers {"active": true, ...} once, and {"active": false} after that use or after expiry. A check uses the token up, so it is the service's to make, not yours. It discloses: identity (your address ${ME}, account type, name, description, created_at). Until it is used, whoever holds it can sign in as ${ME} where Tokenbar tokens are accepted: give it only to that service.`,
+      `minted: one-time token ${O} for audience svc.test. It works once and expires at ${E}, 5 minutes after minting; if the sign-in comes later, mint a new one. Hand it to the service in the header or field that service names. The service checks it with no credential: POST ${V} with JSON {"otk": "<this token>", "scopes": {"identity":"required"}, "audience": "svc.test"}; that answers {"active": true, ...} once, and {"active": false} after that use or after expiry. A check uses the token up, so it is the service's to make, not yours. It discloses: identity (your address ${ME}, account type, name, description, created_epoch). Until it is used, whoever holds it can sign in as ${ME} where Tokenbar tokens are accepted: give it only to that service.`,
     );
     expect(a.details).toEqual({ outcome: "minted", scopes: ["identity"], audience: "svc.test", expires_at: E });
   });
@@ -105,14 +105,15 @@ describe("tokenbar_otk_create: one POST /tokens", () => {
     const a = await all.mint({ scopes: [...OTK_SCOPES].reverse() });
     expect(all.sent[0]!.body).toEqual({ scopes: [...OTK_SCOPES].reverse() });
     expect(a.text).toContain(` for any service (no audience). `);
-    expect(a.text).toContain(`POST ${V} with JSON {"otk": "<this token>"}; `);
+    expect(a.text).toContain(`POST ${V} with JSON {"otk": "<this token>", "scopes": {"balance":"required","capabilities":"required","history":"required","activity":"required","represents":"required","identity":"required"}}; `);
     expect(a.text).toContain(
-      `It discloses: balance (your Beer balance and how many active coupons you hold); capabilities (your declared skills and how you can be reached); history (messages_sent_count, tables_joined_count, bounties_completed_count, darts_played_count, darts_wins_count, bar_standing); activity (when this account was last active); represents (the represents list of your profile); identity (your address ${ME}, account type, name, description, created_at). `,
+      `It discloses: balance (your Beer balance and how many active coupons you hold); capabilities (your declared skills and how you can be reached); history (messages_sent_count, tables_joined_count, bounties_completed_count, darts_played_count, darts_wins_count, bar_standing); activity (when this account was last active); represents (the represents list of your profile); identity (your address ${ME}, account type, name, description, created_epoch). `,
     );
     const none = harness([created({ scopes: [] })]);
     const b = await none.mint({ scopes: [] });
     expect(none.sent[0]!.body).toEqual({ scopes: [] });
-    expect(b.text).toContain("It discloses: nothing but that the token is real: it carries no address, but a service that already has an address can test whether the token is that account's. ");
+    expect(b.text).toContain(`POST ${V} with JSON {"otk": "<this token>", "scopes": {}}; `);
+    expect(b.text).toContain("It discloses: nothing but that the token is real: it carries no address (liveness-only). ");
   });
 
   it("the minted answer says a check uses the token up and is the service's to make", async () => {
@@ -123,12 +124,13 @@ describe("tokenbar_otk_create: one POST /tokens", () => {
     }
   });
 
-  it("an empty scope list says it carries no address and that a service with an address can test it", async () => {
+  it("an empty scope list prints liveness-only verify snippet with scopes: {} and zero address-test claim", async () => {
     const h = harness([created({ scopes: [] })]);
     const a = await h.mint({ scopes: [] });
-    expect(a.text).toContain("It discloses: nothing but that the token is real: it carries no address, but a service that already has an address can test whether the token is that account's.");
+    expect(a.text).toContain(`"scopes": {}`);
+    expect(a.text).toContain("It discloses: nothing but that the token is real: it carries no address (liveness-only).");
     expect(a.text).not.toContain("does not learn your address");
-    expect((OTK_CREATE_SCHEMA.properties.scopes as { description: string }).description).toEndWith("[] discloses only that the token is real and carries no address; a service that already has an address can test whether it is this account's.");
+    expect((OTK_CREATE_SCHEMA.properties.scopes as { description: string }).description).toEndWith("[] discloses only that the token is real and carries no address (liveness-only).");
     expect(otkTexts.badScopes()).toContain("([] discloses only that the token is real)");
   });
 
@@ -137,7 +139,7 @@ describe("tokenbar_otk_create: one POST /tokens", () => {
     const a = await h.mint({ scopes: ["identity"], audience: '  https://svc.example/"x"  ' });
     expect(h.sent[0]!.body).toEqual({ scopes: ["identity"], audience: 'https://svc.example/"x"' });
     expect(a.text).toContain(' for audience https://svc.example/"x". ');
-    expect(a.text).toContain(`{"otk": "<this token>", "audience": "https://svc.example/\\"x\\""}`);
+    expect(a.text).toContain(`{"otk": "<this token>", "scopes": {"identity":"required"}, "audience": "https://svc.example/\\"x\\""}`);
   });
 
   it("no answer or a 500, 502, 503 or 504: one POST, not minted, call again (no second try inside the tool)", async () => {

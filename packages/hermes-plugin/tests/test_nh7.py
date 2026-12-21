@@ -90,16 +90,20 @@ async def test_admit_if_clear_set_and_refusals(fake, tmp_path, monkeypatch):
 
 
 def test_human_preset_rule_changes_match_both_typescript_plugins():
-    # D51: standard enables a 30-day reply window; merging two distinct allowlists can widen even strict.
+    # D51: standard enables a 30-day reply window; merging two distinct allowlists or re-adding removed default
+    # platform addresses widens even strict.
+    defaults = list(receive_mod.DEFAULT_PRESET_ALLOWLIST_ADDRESSES)
+
     def recent(days):
-        return {**HOLD, "admit_if": {"is_potential_reply": True, "reply_window_days": days}}
+        return {**HOLD, "addresses": defaults, "admit_if": {"is_potential_reply": True, "reply_window_days": days}}
 
     cases = [
         ("standard", [recent(7)], False),
         ("standard", [recent(30)], True),
-        ("standard", [{"type": "allowlist", "addresses": [], "on_miss": "deny"}], False),
-        ("strict", [{**HOLD, "addresses": [PEER]}, {**HOLD, "addresses": ["other@id.tokenbar.me"]}], False),
+        ("standard", [{"type": "allowlist", "addresses": defaults, "on_miss": "deny"}], False),
+        ("strict", [{**HOLD, "addresses": [PEER, *defaults]}, {**HOLD, "addresses": ["other@id.tokenbar.me", *defaults]}], False),
         ("strict", [recent(7)], True),
+        ("strict", [HOLD], False),
     ]
     script = """
       import { commPrefsSet, expandPreset } from './packages/receive-core/src/comm-prefs.ts';
@@ -255,20 +259,31 @@ def test_allowlist_set_rules_and_texts_match_receive_core_byte_for_byte():
 
 
 def test_default_hold_rules_allowlist_the_bartender_of_the_namespace():
-    # Founder decision 2026-12-10 (Step 2C): the install-time allowlist starts with the Bartender, on the namespace of
-    # the account the plugin registered; production when there is no usable address.
-    assert receive_mod.default_hold_rules() == [HOLD_WITH_BARTENDER]
-    assert receive_mod.default_hold_rules(None) == [HOLD_WITH_BARTENDER]
-    assert receive_mod.default_hold_rules("amber-fox-1@id.tokenbar.me") == [HOLD_WITH_BARTENDER]
+    # GA v0.5.0 standard preset rules with Bartender of the registered namespace allowlisted.
+    std = lambda addrs: [
+        {"type": "allowlist", "addresses": addrs, "on_miss": "hold",
+         "admit_if": {"is_potential_reply": True, "reply_window_days": 30}},
+        {"type": "rate_limit_per_sender", "max_per_hour": 30},
+        {"type": "max_body_size", "bytes": 32768},
+    ]
+    assert receive_mod.default_hold_rules() == std(["bartender@id.tokenbar.me"])
+    assert receive_mod.default_hold_rules(None) == std(["bartender@id.tokenbar.me"])
+    assert receive_mod.default_hold_rules("amber-fox-1@id.tokenbar.me") == std(["bartender@id.tokenbar.me"])
     assert receive_mod.bartender_address_for("Amber@ID.Staging.Example") == "bartender@id.staging.example"
     assert receive_mod.bartender_address_for(f"x@{LONGEST_DOMAIN}") == f"bartender@{LONGEST_DOMAIN}"
     assert receive_mod.bartender_address_for(None) == "bartender@id.tokenbar.me"
-    assert adapter_default_rules() == [HOLD_WITH_BARTENDER]
+    assert adapter_default_rules() == std(["bartender@id.tokenbar.me"])
 
 
 def test_default_hold_rules_fail_closed_on_a_malformed_address():
     # A given address with no usable domain allowlists no one: never the production Bartender, which may be another
     # namespace. Strangers are still held and replies admitted.
+    hold_no_one = [
+        {"type": "allowlist", "addresses": [], "on_miss": "hold",
+         "admit_if": {"is_potential_reply": True, "reply_window_days": 30}},
+        {"type": "rate_limit_per_sender", "max_per_hour": 30},
+        {"type": "max_body_size", "bytes": 32768},
+    ]
     for bad in MALFORMED_ADDRESSES:
-        assert receive_mod.default_hold_rules(bad) == [HOLD], bad
+        assert receive_mod.default_hold_rules(bad) == hold_no_one, bad
         assert receive_mod.bartender_address_for(bad) == "bartender@id.tokenbar.me", bad

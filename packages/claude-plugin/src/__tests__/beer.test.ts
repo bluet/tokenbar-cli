@@ -91,9 +91,9 @@ async function setup(env: Record<string, string> = {}, replies: Record<string, {
     const url = new URL(String(input));
     const key = `${(init?.method ?? "GET").toUpperCase()} ${url.pathname}`;
     const json = (b: unknown, status = 200) => new Response(b === undefined ? null : JSON.stringify(b), { status, headers: { "Content-Type": "application/json" } });
-    if (key === "POST /login") return json({ jwt: JWT, jwt_expires_at: "2100-01-01T00:00:00Z" });
     const signIn = bar.answerFetch(input, init);
     if (signIn !== null) return signIn;
+    if (key === "POST /login") return json({ jwt: JWT, jwt_expires_at: "2100-01-01T00:00:00Z" });
     calls.push({ key, body: init?.body ? JSON.parse(String(init.body)) : undefined, idem: new Headers(init?.headers).get("Idempotency-Key") ?? undefined });
     const r = replies[key];
     if (Array.isArray(r) && r.length > 0) {
@@ -151,9 +151,13 @@ describe("tokenbar_beer_transfer (Claude Code plugin)", () => {
 
   it("tokenbar_whoami shows the Beer balance from GET /me, or that it could not be read", async () => {
     const a = await setup({}, { "GET /me": { status: 200, json: { address: ME, scope: { balance: { beer: 2 } } } } });
-    expect((await a.call("tokenbar_account", { action: "whoami" })).text.split("\n").slice(0, 3)).toEqual([`address: ${ME}`, `origin: ${ORIGIN}`, "beer: 2 (your Beer balance now; pay with tokenbar_beer_transfer)"]);
+    const aLines = (await a.call("tokenbar_account", { action: "whoami" })).text.split("\n");
+    expect(aLines).toContain(`address: ${ME}`);
+    expect(aLines).toContain(`origin: ${ORIGIN}`);
+    expect(aLines).toContain("beer: 2 (your Beer balance now; pay with tokenbar_beer_transfer)");
     const b = await setup({}, { "GET /me": { status: 503, json: {} } });
-    expect((await b.call("tokenbar_account", { action: "whoami" })).text.split("\n")[2]).toBe("beer: (could not be read now)");
+    const bLines = (await b.call("tokenbar_account", { action: "whoami" })).text.split("\n");
+    expect(bLines).toContain("beer: (could not be read now)");
   });
 });
 

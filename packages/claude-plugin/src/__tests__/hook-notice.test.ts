@@ -87,6 +87,7 @@ async function start(env: Record<string, string>, o: { stream?: boolean; pulled?
       posts.push(JSON.parse(String(init.body)));
       return json({ message_id: `msg_out_${posts.length}` }, 202);
     }
+    if (url.pathname === "/messages/ack" && init?.method === "POST") return json({ acked_messages: 1, acked_gaps: 0 });
     if (url.pathname === "/messages") return json({ messages: pulled.splice(0) });
     return json({}, 404);
   }) as typeof fetch;

@@ -1,5 +1,6 @@
 // D49 contact invites. Only the create result carries the token.
 import { problemSuffix, type TokenbarApi } from "./api.ts";
+import { epochToIsoOrNull } from "./epoch.ts";
 import { oneLine } from "./untrusted.ts";
 
 export const INVITE_HEADER = "Tokenbar-Invite";
@@ -92,8 +93,8 @@ export async function createInvite(api: TokenbarApi, input: InviteCreateInput): 
     id: b.id, token, label: b.label ?? null,
     token_hint: b.token_hint === `${token.slice(0, 8)}...${token.slice(-4)}` ? b.token_hint : null,
     max_senders: max,
-    expires_at: b.expires_at, add_to_allowlist: b.add_to_allowlist ?? b.approve_sender,
-    created_at: b.created_at ?? null, revoked_at: b.revoked_at ?? null, redeemed_sender_count: b.redeemed_sender_count ?? 0,
+    expires_at: epochToIsoOrNull(b.expires_epoch, b.expires_at), add_to_allowlist: b.add_to_allowlist ?? b.approve_sender,
+    created_at: epochToIsoOrNull(b.created_epoch, b.created_at), revoked_at: epochToIsoOrNull(b.revoked_epoch, b.revoked_at), redeemed_sender_count: b.redeemed_sender_count ?? 0,
   };
   // Earlier runtimes use these properties for log redaction. Keep them off the serialized result.
   return Object.defineProperties(created, {
@@ -161,8 +162,9 @@ export async function manageInvite(api: TokenbarApi, tool: InviteManagementTool,
     } });
   if (res.status !== 200) throw new Error(`Invite request failed (HTTP ${res.status})${problemSuffix(res.body)}`);
   const visible = ["id", "label", "token_hint", "max_senders", "redeemed_sender_count", "add_to_allowlist",
+    "created_epoch", "expires_epoch", "revoked_epoch",
     "created_at", "expires_at", "revoked_at", "invites", "invite_id", "redemptions", "next_cursor",
-    "sender", "first_redeemed_at", "last_redeemed_at", "message_count", "first_message_id"];
+    "sender", "first_redeemed_epoch", "last_redeemed_epoch", "first_redeemed_at", "last_redeemed_at", "message_count", "first_message_id"];
   return JSON.stringify(res.body, visible, 2);
 }
 

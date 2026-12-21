@@ -88,8 +88,8 @@ export interface TokenbarAccount {
   /** Validated origin for a new account, or undefined when `originError` is set. */
   readonly origin?: string;
   readonly originError?: string;
-  /** Validated `barOrigin`, or undefined when unset (the account's origin serves the Bar) or invalid (`barOriginError`). */
-  readonly barOrigin?: string;
+  /** Validated `barOrigin`, `null` for L1-only (Bar disabled), or undefined when unset/invalid (`barOriginError`). */
+  readonly barOrigin?: string | null;
   /** Set when `barOrigin` is set but invalid: the account then never starts. */
   readonly barOriginError?: string;
   readonly autoRegister: boolean;
@@ -171,10 +171,13 @@ export function resolveTokenbarAccount(cfg: OpenClawConfig | undefined, accountI
   } catch (err) {
     originError = (err as Error).message.replace("TOKENBAR_ORIGIN", keyPath("origin"));
   }
-  let barOrigin: string | undefined;
+  let barOrigin: string | null | undefined;
   let barOriginError: string | undefined;
-  const rawBarOrigin = str(pick("barOrigin"));
-  if (rawBarOrigin !== undefined) {
+  const pickedBarOrigin = pick("barOrigin");
+  const rawBarOrigin = str(pickedBarOrigin);
+  if (pickedBarOrigin === null || (rawBarOrigin !== undefined && ["none", "off", "disabled", "null"].includes(rawBarOrigin.toLowerCase()))) {
+    barOrigin = null;
+  } else if (rawBarOrigin !== undefined) {
     try {
       barOrigin = validateOrigin(rawBarOrigin);
     } catch (err) {

@@ -6,6 +6,7 @@
 // display metadata and a send-side routing input / sender override only.
 
 import { problemOnly, problemSuffix, type TokenbarApi } from "./api.ts";
+import { epochToIsoOrNull } from "./epoch.ts";
 import { checkFromAlias, isAddress } from "./origin.ts";
 import { formatSenderDisplay, oneLine } from "./untrusted.ts";
 
@@ -178,10 +179,11 @@ export async function aliasesList(api: TokenbarApi): Promise<AliasAnswer> {
       const addr = typeof rec.address === "string" ? rec.address.trim() : "";
       if (addr.length === 0) continue;
       const alias = oneLine(addr);
+      const untilIso = epochToIsoOrNull(rec.active_until_epoch, rec.active_until);
       entries.push({
         alias,
         is_primary: rec.is_primary === true || (topLevelPrimary !== null && alias.toLowerCase() === topLevelPrimary.toLowerCase()),
-        active_until: typeof rec.active_until === "string" && rec.active_until.trim().length > 0 ? oneLine(rec.active_until.trim(), 40) : null,
+        active_until: untilIso !== null ? oneLine(untilIso, 40) : null,
       });
     }
   } else if (Array.isArray(b.aliases)) {
@@ -191,10 +193,11 @@ export async function aliasesList(api: TokenbarApi): Promise<AliasAnswer> {
       const rawAddr = typeof rec.alias === "string" ? rec.alias.trim() : typeof rec.address === "string" ? rec.address.trim() : "";
       if (rawAddr.length === 0) continue;
       const alias = oneLine(rawAddr);
+      const untilIso = epochToIsoOrNull(rec.active_until_epoch, rec.active_until);
       entries.push({
         alias,
         is_primary: rec.is_primary === true || (topLevelPrimary !== null && alias.toLowerCase() === topLevelPrimary.toLowerCase()),
-        active_until: typeof rec.active_until === "string" && rec.active_until.trim().length > 0 ? oneLine(rec.active_until.trim(), 40) : null,
+        active_until: untilIso !== null ? oneLine(untilIso, 40) : null,
       });
     }
   }
@@ -213,6 +216,18 @@ export async function aliasesList(api: TokenbarApi): Promise<AliasAnswer> {
     text: lines.join("\n"),
     details: { canonical, primary_alias: primary, aliases: entries },
   };
+}
+
+/** Best-effort compact `aliases: ...` line for `tokenbar_whoami` (null if `/me/aliases` is unavailable). */
+export async function whoamiAliasesLine(api: TokenbarApi): Promise<string | null> {
+  try {
+    const ans = await aliasesList(api);
+    const list = ans.details.aliases as ReadonlyArray<{ readonly alias: string; readonly is_primary: boolean }>;
+    if (!Array.isArray(list) || list.length === 0) return "aliases: none";
+    return `aliases: ${list.map((e) => `${e.alias}${e.is_primary ? " (primary)" : ""}`).join(", ")}`;
+  } catch {
+    return null;
+  }
 }
 
 /** PATCH /me/primary-alias { alias: string | null }. */
@@ -280,11 +295,8 @@ export async function aliasClaim(api: TokenbarApi, input: AliasClaimInput): Prom
   const claimed = rawClaimed !== undefined ? oneLine(rawClaimed) : "(alias claimed)";
   const isPrimary = b.is_primary === true || handle?.is_primary === true;
   const rawUntil =
-    typeof b.active_until === "string" && b.active_until.trim().length > 0
-      ? b.active_until.trim()
-      : typeof handle?.active_until === "string" && handle.active_until.trim().length > 0
-        ? handle.active_until.trim()
-        : null;
+    epochToIsoOrNull(b.active_until_epoch, b.active_until) ??
+    epochToIsoOrNull(handle?.active_until_epoch, handle?.active_until);
   const activeUntil = rawUntil !== null ? oneLine(rawUntil, 40) : null;
   const extra = [isPrimary ? "primary" : null, activeUntil !== null ? `active until ${activeUntil}` : null].filter(Boolean).join(", ");
   return {

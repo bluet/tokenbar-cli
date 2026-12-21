@@ -30,12 +30,13 @@ import {
   loadCredentials,
   parseAdmissionPolicy,
   parseAdmitWords,
+  parseHeldFacts,
   parseInviteCreateArgs,
   problemSuffix,
   rulesLine,
   stateDirFor,
 } from "@tokenbar/receive-core";
-import { isAddress, resolveCredentialsPath, validateOrigin, type Env } from "./config.ts";
+import { isAddress, resolveBarOrigin, resolveCredentialsPath, validateOrigin, type Env } from "./config.ts";
 
 export interface CliIO {
   /** True only when stdin and stdout are an interactive terminal. */
@@ -115,14 +116,14 @@ export async function runCli(argv: readonly string[], io: CliIO): Promise<number
     io.write(`No Tokenbar credentials at ${path}. Pass --credentials <file> (tokenbar_inbox {action: "held_list"} prints the exact command).\n`);
     return 2;
   }
-  const api = new TokenbarApi({ origin: validateOrigin(creds.origin), fetch: io.fetch, credentials: creds });
+  const origin = validateOrigin(creds.origin);
+  const barOrigin = resolveBarOrigin(io.env ?? process.env, origin);
+  const api = new TokenbarApi({ origin, ...(barOrigin !== undefined ? { barOrigin } : {}), fetch: io.fetch, credentials: creds });
 
-  const held = async (): Promise<Array<{ sender: string; count: number; last_at: string }>> => {
+  const held = async () => {
     const res = await api.allHeld();
     if (res.status !== 200) throw new Error(`GET /me/held failed (HTTP ${res.status})${problemSuffix(res.body)}`);
-    return ((res.body?.held ?? []) as any[])
-      .filter((h) => isAddress(h?.sender))
-      .map((h) => ({ sender: h.sender, count: Number(h.count), last_at: typeof h.last_at === "string" ? h.last_at : "" }));
+    return parseHeldFacts(res.body, isAddress);
   };
   const rules = async (): Promise<unknown[]> => {
     const res = await api.call("GET", "/me/communication-preferences");
@@ -227,7 +228,8 @@ export async function runCli(argv: readonly string[], io: CliIO): Promise<number
       return 1;
     }
     // The release covers what the person was shown (D48): messages held after that last_at stay held.
-    const body = cmd === "approve" ? { ...(allowlist ? { allowlist: true } : {}), ...(entry.last_at ? { up_to: entry.last_at } : {}) } : {};
+    const boundBody = entry.last_epoch !== undefined ? { up_to_epoch: entry.last_epoch } : entry.last_at ? { up_to: entry.last_at } : {};
+    const body = cmd === "approve" ? { ...(allowlist ? { allowlist: true } : {}), ...boundBody } : {};
     const res = await api.call("POST", `/me/held/${sender}/${cmd}`, { body });
     if (res.status !== 200) {
       io.write(`${cmd} failed (HTTP ${res.status})${problemSuffix(res.body)}\n`);

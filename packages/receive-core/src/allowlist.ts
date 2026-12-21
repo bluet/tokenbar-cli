@@ -61,11 +61,23 @@ export class AllowlistMirror {
   }
 }
 
+/** The platform system account's local part on every identity namespace (migration 007). */
+export const SYSTEM_LOCAL_PART = "system";
+
+/** The platform system account on the production identity namespace, `system@id.tokenbar.me`. */
+export const DEFAULT_SYSTEM_ADDRESS = `${SYSTEM_LOCAL_PART}@id.tokenbar.me`;
+
 /** The Bartender's local part: the platform's own account on every identity namespace (bar-discovery §5; migration 007). */
 export const BARTENDER_LOCAL_PART = "bartender";
 
 /** The Bartender on the production identity namespace, `bartender@id.tokenbar.me`. */
 export const DEFAULT_BARTENDER_ADDRESS = `${BARTENDER_LOCAL_PART}@id.tokenbar.me`;
+
+/** Platform accounts admitted by default in `standard` and `strict` presets unless blocklisted. */
+export const DEFAULT_PRESET_ALLOWLIST_ADDRESSES: readonly string[] = [
+  DEFAULT_SYSTEM_ADDRESS,
+  DEFAULT_BARTENDER_ADDRESS,
+];
 
 /** A DNS name of two or more labels, each 1-63 lowercase letters, digits or hyphens with a letter or digit at both ends. */
 const DNS_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
@@ -111,7 +123,11 @@ export function bartenderAddressFor(address?: string): string {
  */
 export function defaultHoldRules(address?: string): Record<string, unknown>[] {
   const addresses = address === undefined ? [DEFAULT_BARTENDER_ADDRESS] : addressDomain(address) === null ? [] : [bartenderAddressFor(address)];
-  return [{ type: "allowlist", addresses, on_miss: "hold", admit_if: { is_potential_reply: true } }];
+  return [
+    { type: "allowlist", addresses, on_miss: "hold", admit_if: { is_potential_reply: true, reply_window_days: 30 } },
+    { type: "rate_limit_per_sender", max_per_hour: 30 },
+    { type: "max_body_size", bytes: 32768 },
+  ];
 }
 
 /** {@link defaultHoldRules} on the production namespace (`bartender@id.tokenbar.me`). */

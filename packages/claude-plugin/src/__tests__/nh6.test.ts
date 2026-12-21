@@ -219,9 +219,13 @@ describe("finding 5: the default holding rule (Claude Code)", () => {
     const h = await start({ existing: false, rules: [] });
     await until(() => h.state.patches.length === 1, "default rules");
     expect(h.state.patches[0]).toEqual({ inbound_rules: defaultHoldRules(ME) });
-    // Founder decision 2026-12-10 (Step 2C): the Bartender of the registered account's own namespace.
+    // GA v0.5.0 standard preset rules: Bartender allowlisted + rate_limit_per_sender + max_body_size.
     expect(h.state.patches[0]).toEqual({
-      inbound_rules: [{ type: "allowlist", addresses: [`bartender@${ME.split("@")[1]}`], on_miss: "hold", admit_if: { is_potential_reply: true } }],
+      inbound_rules: [
+        { type: "allowlist", addresses: [`bartender@${ME.split("@")[1]}`], on_miss: "hold", admit_if: { is_potential_reply: true, reply_window_days: 30 } },
+        { type: "rate_limit_per_sender", max_per_hour: 30 },
+        { type: "max_body_size", bytes: 32768 },
+      ],
     });
   });
 

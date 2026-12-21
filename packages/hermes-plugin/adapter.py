@@ -404,7 +404,7 @@ class SessionReceiver:
             origin = rc.validate_origin(creds.origin)
             if self.binding is not None:
                 si.check_binding_matches(self.binding, creds)
-            bar_origin = rc.validate_bar_origin(self.settings.bar_origin_raw, origin)
+            bar_origin = rc.resolve_bar_origin(self.settings.bar_origin_raw, origin)
             state_dir = rc.state_dir_for(self.path)
             store = rc.InboxStore(state_dir, auto_compact=self.settings.inbox_auto_compact)
             lock = rc.ConsumerLock(state_dir)
@@ -413,7 +413,7 @@ class SessionReceiver:
                 raise rc.CredentialsError(f"another process is already the stream consumer for {creds.address}")
             http = httpx.AsyncClient(timeout=rc.REQUEST_TIMEOUT_S, follow_redirects=False)
             api = rc.TokenbarApi(origin, http, rc.Credentials(origin, creds.address, creds.master_token),
-                                 bar_origin=bar_origin)
+                                 bar_origin=bar_origin, bar_disabled=(bar_origin is None))
             _redact.secrets.update(api.secrets())
             self._watch_jwt(api)
             self.contacted, self.pending = rc.ContactedStore(state_dir), rc.PendingContactStore(state_dir)
@@ -484,25 +484,39 @@ class SessionReceiver:
         kind = e["kind"]
         if kind == "messages":
             return await self._hand_off(e["messages"])
-        if kind in ("held", "held_overflow"):
+        if kind in ("held", "held_overflow", "held_reconcile"):
             if self._approval_mode() != "agent" or not self._live():
-                # approval=human: the person reads it with "/tokenbar_requests" in the session that owns this identity.
-                logger.info("[%s] session held notice (approval=human, no turn) address=%s %s", self.name, self.address,
-                            {k: v for k, v in e.items() if k != "kind"})
+                # approval=human: push a concise reminder ONLY to an explicitly configured human home channel
+                # (never tokenbar:notices, never an LLM turn), or log an actionable warning once per held_pending_seq.
+                if self.adapter is not None and not self.adapter._closing:
+                    await self.adapter._notify_human_held_event(e, address=self.address)
+                else:
+                    logger.info("[%s] session held notice (approval=human, no turn) address=%s %s", self.name, self.address,
+                                {k: v for k, v in e.items() if k != "kind"})
                 return
             policy = rc.effective_policy(rc.AdmissionPolicyStore(self.store.dir) if self.store is not None else None,
                                          self.settings.admission_policy)
             if kind == "held":
                 text = await self._held_notice(e, policy)
+            elif kind == "held_reconcile":
+                text = held_overflow_text(
+                    e["held_count"], "agent", policy,
+                    count_capped=e.get("held_count_capped") is True,
+                    sender_count=e.get("held_sender_count"),
+                    sender_count_capped=e.get("held_sender_count_capped") is True,
+                )
             else:
                 text = held_overflow_text(e["count"], "agent", policy)
             # Re-checked after the awaits above: a stop, a delete, a disconnect or a tighten to human in the meantime
             # opens no turn.
             if text is None or not (self._live() and self._approval_mode() == "agent"):
+                if self.adapter is not None and not self.adapter._closing and self._live() and self._approval_mode() == "human":
+                    await self.adapter._notify_human_held_event(e, address=self.address)
+                    return
                 logger.info("[%s] session held notice dropped (no longer live or approval=human) address=%s", self.name,
                             self.address)
                 return
-            return await self._notices_turn(text, f"held:{self.account_id}:{e.get('sender', 'overflow')}:{e.get('at', '')}")
+            return await self._notices_turn(text, f"held:{self.account_id}:{e.get('sender', e.get('source', 'overflow'))}:{e.get('at', e.get('held_pending_seq', ''))}")
         if kind == "invite_redeemed":
             purpose = self._invite_purposes.get(e["invite_id"])
             if purpose and e["sender"].lower() not in self._own:
@@ -777,6 +791,11 @@ class TokenbarAdapter(BasePlatformAdapter):
         self._work_open: Optional[str] = None
         self._work_asked_at: Optional[float] = None
         self._work_timer: Optional[asyncio.TimerHandle] = None
+        # approval=human held-reminder deduplication keyed per identity (never spam warning on reconnect when held_pending_seq has not advanced)
+        self._warned_human_held_seq: dict[str, int] = {}
+        self._warned_human_keys: set[str] = set()
+        # Optional test seam for pushing human notifications without mocking gateway.run._gateway_runner_ref.
+        self._human_notify_hook: Optional[Any] = None
         self._work_spacing_s = WORK_LINE_SPACING_S  # tests may shorten it (the OpenClaw package's noticeTurnSpacingMs)
         # Session identities (session_identity.py): one receiver per bound credentials file (_path_key), and the loop
         # connect() ran on, where every receiver lives whatever loop a tool call runs on (_on_own_loop).
@@ -868,8 +887,9 @@ class TokenbarAdapter(BasePlatformAdapter):
                         "or set TOKENBAR_AUTO_REGISTER=true")
                 creds = await self._register(rc.validate_origin(s.origin_raw), path)
             origin = rc.validate_origin(creds.origin)
+            bar_origin = rc.resolve_bar_origin(s.bar_origin_raw, origin)
             self.api = rc.TokenbarApi(origin, self._http, rc.Credentials(origin, creds.address, creds.master_token),
-                                      bar_origin=rc.validate_bar_origin(s.bar_origin_raw, origin))
+                                      bar_origin=bar_origin, bar_disabled=(bar_origin is None))
             _redact.secrets.update(self.api.secrets())
             state_dir = rc.state_dir_for(path)
             self.store = rc.InboxStore(state_dir, auto_compact=s.inbox_auto_compact)
@@ -1054,7 +1074,8 @@ class TokenbarAdapter(BasePlatformAdapter):
         return True
 
     async def _register(self, origin: str, path) -> rc.Credentials:
-        api = rc.TokenbarApi(origin, self._http, bar_origin=rc.validate_bar_origin(self.settings.bar_origin_raw, origin))
+        bar_origin = rc.resolve_bar_origin(self.settings.bar_origin_raw, origin)
+        api = rc.TokenbarApi(origin, self._http, bar_origin=bar_origin, bar_disabled=(bar_origin is None))
         address, token, jwt = await api.register(self.settings.name, REGISTER_DESCRIPTION)
         _redact.secrets.update(s for s in (token, jwt) if s)
         creds = rc.Credentials(origin, address, token)
@@ -1136,20 +1157,35 @@ class TokenbarAdapter(BasePlatformAdapter):
         kind = e["kind"]
         if kind == "messages":
             return await self._hand_off(e["messages"])
-        if kind in ("held", "held_overflow"):
+        if kind in ("held", "held_overflow", "held_reconcile"):
             # The mode at this event: the configured value from gateway start, made stricter by the tighten record
             # (tokenbar_approval_tighten, "/tokenbar approval human"), read now, so a tighten needs no restart.
             mode = rc.ApprovalStateStore(rc.state_dir_for(self.settings.credentials_path)).effective(self.settings.approval)["mode"]
             if mode != "agent":
-                logger.info("[%s] held notice (approval=human, no turn) %s", self.name,
-                            {k: v for k, v in e.items() if k != "kind"})
+                if kind == "held":
+                    rc.shown_held(self.settings.credentials_path).show_notice(
+                        e["sender"], str(e.get("at") or ""), e.get("occurred_epoch"))
+                await self._notify_human_held_event(e)
                 return
             policy = rc.effective_policy(self._policy_store(), self.settings.admission_policy)
             if kind == "held":
                 text = await self._held_notice(e, policy)
+            elif kind == "held_reconcile":
+                text = held_overflow_text(
+                    e["held_count"], "agent", policy,
+                    count_capped=e.get("held_count_capped") is True,
+                    sender_count=e.get("held_sender_count"),
+                    sender_count_capped=e.get("held_sender_count_capped") is True,
+                )
             else:
                 text = held_overflow_text(e["count"], "agent", policy)
-            return await self._notices_turn(text, f"held:{e.get('sender', 'overflow')}:{e.get('at', '')}")
+            # Re-checked after the awaits above (matching SessionReceiver._on_event:507): tightening approval to human
+            # mid-lookup MUST NOT spawn an LLM turn!
+            if rc.ApprovalStateStore(rc.state_dir_for(self.settings.credentials_path)).effective(self.settings.approval)["mode"] != "agent":
+                logger.info("[%s] held notice dropped (approval tightened to human mid-lookup)", self.name)
+                await self._notify_human_held_event(e)
+                return
+            return await self._notices_turn(text, f"held:{e.get('sender', e.get('source', 'overflow'))}:{e.get('at', e.get('held_pending_seq', ''))}")
         if kind == "invite_redeemed":
             purpose = self._invite_purposes.get(e["invite_id"])
             if purpose and e["sender"].lower() not in self._own:
@@ -1161,8 +1197,13 @@ class TokenbarAdapter(BasePlatformAdapter):
             # A Table notice (D47: no body) opens no turn: the turns this plugin opens itself are the notices chat, where
             # held senders are decided, and the request conversations, which read and pay one account and tell it what fails in a delivery; no Table text
             # may come near either. Logged by name; a turn of the agent's own reads the Table with tokenbar_table_read.
-            logger.info("[%s] table notice (no turn) table=%s from=%s", self.name, rc.one_line(e["table_id"], 64),
-                        rc.one_line(e["from"]))
+            if e.get("from"):
+                logger.info("[%s] table notice (no turn) table=%s from=%s", self.name, rc.one_line(e["table_id"], 64),
+                            rc.one_line(e["from"]))
+            else:
+                logger.info("[%s] table notice (no turn) table=%s trigger=%s seq=%s", self.name,
+                            rc.one_line(e["table_id"], 64), rc.one_line(str(e.get("trigger") or "activity"), 16),
+                            e.get("seq"))
             return
         if kind in ("table_join_requested", "table_join_decided"):
             # A join-request notice (ids, a status and a time; never what an account wrote) opens no turn either, for the
@@ -1177,6 +1218,155 @@ class TokenbarAdapter(BasePlatformAdapter):
 
     def _policy_store(self) -> Optional[rc.AdmissionPolicyStore]:
         return rc.AdmissionPolicyStore(self.store.dir) if self.store is not None else None
+
+    def _format_human_held_reminder(self, e: dict, *, address: Optional[str] = None) -> str:
+        """Concise, content-free reminder for an explicit human home channel (NEVER carries a body, points to /tokenbar_requests)."""
+        who = f" ({rc.one_line(address)})" if address else ""
+        kind = e.get("kind")
+        if kind == "held":
+            sender = rc.one_line(str(e.get("sender") or "?"))
+            cnt = int(e.get("held_count") or 0)
+            return f"Tokenbar{who}: {sender} has {cnt} held message(s) awaiting your approval (body withheld). Review with /tokenbar_requests."
+        if kind == "held_reconcile":
+            cnt = rc.format_held_count(int(e.get("held_count") or 0), e.get("held_count_capped") is True)
+            sc = e.get("held_sender_count")
+            sc_capped = e.get("held_sender_count_capped") is True
+            has_senders = (isinstance(sc, int) and not isinstance(sc, bool) and sc > 0) or sc_capped
+            sender_part = f" from {rc.format_held_count(int(sc or 0), sc_capped)} sender(s)" if has_senders else ""
+            wh = " Webhook delivery is disabled." if e.get("webhook_status") == "disabled" else ""
+            return f"Tokenbar{who}: {cnt} held message(s){sender_part} awaiting your approval (bodies withheld).{wh} Review with /tokenbar_requests."
+        cnt = int(e.get("count") or 0)
+        return f"Tokenbar{who}: {cnt} held message(s) awaiting your approval (bodies withheld). Review with /tokenbar_requests."
+
+    def _resolve_explicit_human_target(self) -> Optional[tuple[Any, str, str]]:
+        """Resolve an EXPLICITLY configured human home channel ``(adapter, platform_name, chat_id)``, or None.
+        NEVER falls back to tokenbar:notices (NOTICES_CHAT_ID) or Platform.TOKENBAR, which drops packets."""
+        try:
+            from gateway.run import _gateway_runner_ref
+            runner = _gateway_runner_ref()
+        except Exception:  # noqa: BLE001
+            runner = None
+
+        raw_spec = (self.settings.human_channel or "").strip()
+        if not raw_spec:
+            # Also honor TOKENBAR_HOME_CHANNEL only when it explicitly names an external non-tokenbar platform:chat_id.
+            env_hc = env_home_channel()
+            cand = str((env_hc or {}).get("chat_id") or "").strip()
+            if cand and cand != NOTICES_CHAT_ID and ":" in cand and not cand.lower().startswith("tokenbar:"):
+                raw_spec = cand
+
+        def _is_forbidden(plat_name: str, cid: str) -> bool:
+            p = plat_name.strip().lower()
+            c = cid.strip()
+            return (not p or not c or p in (PLATFORM, "local") or c == NOTICES_CHAT_ID
+                    or c.lower().startswith("tokenbar:"))
+
+        def _live_adapter_for(plat_enum: Platform) -> Any:
+            if runner is None:
+                return None
+            resolve_fn = getattr(runner, "_authorization_adapter", None)
+            if callable(resolve_fn):
+                try:
+                    from hermes_cli.profiles import get_active_profile_name
+                    a = resolve_fn(plat_enum, get_active_profile_name())
+                    if a is not None:
+                        return a
+                except Exception:  # noqa: BLE001
+                    pass
+            adapters = getattr(runner, "adapters", None) or {}
+            return adapters.get(plat_enum)
+
+        # Case 1: explicit human_channel ("platform:chat_id" or bare "platform")
+        if raw_spec:
+            if ":" in raw_spec:
+                plat_name, chat_id = raw_spec.split(":", 1)
+                plat_name, chat_id = plat_name.strip().lower(), chat_id.strip()
+                if _is_forbidden(plat_name, chat_id):
+                    return None
+                if self._human_notify_hook is not None:
+                    return (None, plat_name, chat_id)
+                try:
+                    plat_enum = Platform(plat_name)
+                except ValueError:
+                    return None
+                target_adapter = _live_adapter_for(plat_enum)
+                return (target_adapter, plat_name, chat_id) if target_adapter is not None else None
+            # Bare platform name: look up that platform's explicitly configured home_channel.
+            plat_name = raw_spec.lower()
+            if plat_name in (PLATFORM, "local") or runner is None:
+                return None
+            try:
+                plat_enum = Platform(plat_name)
+            except ValueError:
+                return None
+            cfg = getattr(runner, "config", None)
+            home = cfg.get_home_channel(plat_enum) if cfg is not None and hasattr(cfg, "get_home_channel") else None
+            chat_id = str(getattr(home, "chat_id", "") or "").strip()
+            if _is_forbidden(plat_name, chat_id):
+                return None
+            target_adapter = _live_adapter_for(plat_enum)
+            return (target_adapter, plat_name, chat_id) if target_adapter is not None else None
+
+        # Case 2: no explicit human_channel override -> inspect live runner for an explicitly configured
+        # non-tokenbar human platform home_channel (e.g. telegram/discord/slack /sethome). Never tokenbar:notices!
+        if runner is None:
+            return None
+        cfg = getattr(runner, "config", None)
+        platforms_map = getattr(cfg, "platforms", None) or {}
+        for plat_enum, pcfg in platforms_map.items():
+            plat_name = str(getattr(plat_enum, "value", plat_enum)).lower()
+            if plat_name in (PLATFORM, "local"):
+                continue
+            home = getattr(pcfg, "home_channel", None)
+            chat_id = str(getattr(home, "chat_id", "") or "").strip()
+            if _is_forbidden(plat_name, chat_id):
+                continue
+            target_adapter = _live_adapter_for(plat_enum)
+            if target_adapter is not None:
+                return (target_adapter, plat_name, chat_id)
+        return None
+
+    async def _notify_human_held_event(self, e: dict, *, address: Optional[str] = None) -> bool:
+        """Under approval=human, push a concise reminder ONLY to an explicitly configured human home channel
+        (NEVER tokenbar:notices, NEVER spawning an LLM turn). If no explicit human channel is configured, log
+        a clear actionable warning once per held_pending_seq."""
+        text = self._format_human_held_reminder(e, address=address)
+        raw_seq = e.get("held_pending_seq")
+        seq = int(raw_seq) if rc.is_epoch_seconds(raw_seq) and raw_seq > 0 else 0
+        target = self._resolve_explicit_human_target()
+        if target is not None:
+            target_adapter, plat_name, chat_id = target
+            try:
+                if self._human_notify_hook is not None:
+                    await self._human_notify_hook(f"{plat_name}:{chat_id}", text)
+                else:
+                    await target_adapter.send(chat_id, text)
+                logger.info("[%s] held reminder pushed to human channel %s:%s (approval=human, no LLM turn)",
+                            self.name, plat_name, chat_id)
+                return True
+            except Exception as err:  # noqa: BLE001
+                logger.warning("[%s] human held reminder push failed target=%s:%s detail=%s",
+                               self.name, plat_name, chat_id, err)
+
+        # No explicit human channel configured (or delivery failed): log one clear actionable warning per identity + seq.
+        ident_key = (address or self.address or "").lower()
+        if seq > 0:
+            if seq <= self._warned_human_held_seq.get(ident_key, 0):
+                return False
+            self._warned_human_held_seq[ident_key] = seq
+        else:
+            dedup_key = f"{address or ''}:{e.get('kind')}:{e.get('sender', '')}:{e.get('held_count', e.get('count', 0))}"
+            if dedup_key in self._warned_human_keys:
+                return False
+            if len(self._warned_human_keys) > 256:
+                self._warned_human_keys.clear()
+            self._warned_human_keys.add(dedup_key)
+        logger.warning(
+            "[%s] approval=human held messages waiting (no explicit human home channel configured; "
+            "set TOKENBAR_HUMAN_CHANNEL=<platform>:<chat_id> or run /sethome on a human platform such as Telegram): %s",
+            self.name, text,
+        )
+        return False
 
     async def _held_notice(self, event: dict, policy: Optional[dict]) -> str:
         # Bound automatic lookups. Further pages are available through the explicit held-list tool.

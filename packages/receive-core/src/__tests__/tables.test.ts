@@ -60,9 +60,9 @@ function fakeApi(routes: Record<string, (body: any) => Reply>) {
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     const auth = typeof (init?.headers as Record<string, string> | undefined)?.Authorization === "string";
-    if (`${method} ${url.pathname}` === "POST /login") return Response.json({ jwt: "h.e30.s" });
     const signIn = bar.answerFetch(input, init);
     if (signIn !== null) return signIn;
+    if (`${method} ${url.pathname}` === "POST /login") return Response.json({ jwt: "h.e30.s" });
     calls.push({ method, path: url.pathname, query: url.search, body, auth });
     const handler = routes[`${method} ${url.pathname}`];
     const r = handler ? handler(body) : { status: 404, json: { type: "not_found", title: "Not Found", status: 404 } };
@@ -155,8 +155,12 @@ describe("tables: the seven member tools", () => {
   it("refuses a malformed id, body or level before any request", () => {
     for (const bad of ["../me", "a/b", "", " lobby", "lobby\n", "x".repeat(65), 7, undefined]) {
       expect(parseTableIdArgs({ table_id: bad })).toBe("table_id must be a Table id such as lobby");
-      expect(parseTableCreateArgs({ table_id: bad, title: "t", topic: "t" })).toBe("table_id must be a Table id such as lobby");
+      if (bad !== "" && bad !== undefined) {
+        expect(parseTableCreateArgs({ table_id: bad, title: "t", topic: "t" })).toBe("table_id must be a Table id such as lobby");
+      }
     }
+    // Omitted table_id is allowed on create (server assigns a free Table ID).
+    expect(parseTableCreateArgs({ title: "t", topic: "t" })).toEqual({ title: "t", topic: "t" });
     expect(parseTableCreateArgs({ table_id: "team-a", title: "", topic: "t" })).toBe("`title` must be a non-empty string");
     expect(parseTableCreateArgs({ table_id: "team-a", title: "t" })).toBe("`topic` must be a non-empty string");
     expect(parseTableSayArgs({ table_id: "team-a", body: "" })).toBe("`body` must be a non-empty string");
@@ -325,8 +329,7 @@ describe("tables: the seven member tools", () => {
   });
 
   it("a read at the cap says that later posts may exist and how to read them; below the cap it says nothing of it", async () => {
-    const MORE =
-      "That is the most one call returns, so later posts may exist: call again with since set to the time of the last post below (that post comes again).";
+    const MORE = "Later posts exist: call again with after_seq set to next_seq to read the next page.";
     expect(TABLE_READ_MAX_POSTS).toBe(200);
     expect(TABLE_READ_MORE_TEXT).toBe(MORE);
     const posts = (n: number) =>

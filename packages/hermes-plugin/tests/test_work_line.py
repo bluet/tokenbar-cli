@@ -297,7 +297,7 @@ async def test_a_send_from_the_work_conversation_is_one_ordinary_message_with_or
     refused = text_mod.work_send_refused(PEER)
     assert refused == (f"Refused: from this work conversation tokenbar_send sends {PEER} only one ordinary message of at "
                        "most 60000 bytes, with order: false and no invite; nothing was sent.")
-    for args in ({"kind": "notice"}, {"order": True}, {}, {"order": None}, {"order": "false"},
+    for args in ({"kind": "notice"}, {"order": True}, {"order": "false"},
                  {"order": False, "invite": "tbi_" + "a" * 32}, {"order": False, "body": "x" * 60001}):
         out = await tools_mod.tokenbar_send({"to": PEER, "body": "The digest is attached.", **args})
         assert out == refused, args

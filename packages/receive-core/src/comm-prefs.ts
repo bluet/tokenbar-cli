@@ -25,7 +25,7 @@ import { isDeepStrictEqual } from "node:util";
 import { allowlistChange, type ApprovalMode } from "./approval.ts";
 import type { ApiResponse, TokenbarApi } from "./api.ts";
 import { ApiError, NotRegistered, problemSuffix } from "./api.ts";
-import { rulesLine } from "./allowlist.ts";
+import { DEFAULT_PRESET_ALLOWLIST_ADDRESSES, rulesLine } from "./allowlist.ts";
 import { detailLine } from "./beer.ts";
 import { INBOUND_TAG_RE, INBOUND_TAGS_MAX, inboundTagList, inboundTagsText } from "./inbound-tags.ts";
 import { neutralize, oneLine } from "./untrusted.ts";
@@ -100,13 +100,37 @@ export function expandPreset(preset: NonNullable<CommPrefsPatch["preset"]>, curr
   const rules = Array.isArray(currentRules) ? currentRules : [];
   const blocked = rules.filter(rule => rule?.type === "blocklist");
   if (preset === "open") return blocked;
-  const addresses = new Set<string>();
-  for (const rule of rules) {
-    if (rule?.type === "allowlist" && Array.isArray(rule.addresses)) {
-      for (const address of rule.addresses) addresses.add(address);
+  const blockedAddresses = new Set<string>();
+  for (const rule of blocked) {
+    if (Array.isArray(rule.addresses)) {
+      for (const address of rule.addresses) {
+        if (typeof address === "string") blockedAddresses.add(address.toLowerCase());
+      }
     }
   }
-  const allowlist = { type: "allowlist", addresses: [...addresses] };
+  const addresses: string[] = [];
+  const seen = new Set<string>();
+  const seenLower = new Set<string>();
+  for (const rule of rules) {
+    if (rule?.type === "allowlist" && Array.isArray(rule.addresses)) {
+      for (const address of rule.addresses) {
+        if (!seen.has(address)) {
+          seen.add(address);
+          addresses.push(address);
+          if (typeof address === "string") seenLower.add(address.toLowerCase());
+        }
+      }
+    }
+  }
+  for (const address of DEFAULT_PRESET_ALLOWLIST_ADDRESSES) {
+    const lower = address.toLowerCase();
+    if (!blockedAddresses.has(lower) && !seenLower.has(lower)) {
+      seen.add(address);
+      seenLower.add(lower);
+      addresses.push(address);
+    }
+  }
+  const allowlist = { type: "allowlist", addresses };
   return [
     ...blocked,
     preset === "strict"

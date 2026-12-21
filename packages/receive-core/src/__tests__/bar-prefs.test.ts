@@ -44,9 +44,9 @@ function harness(replies: Reply[], opts: { registered?: boolean } = {}) {
   const sent: Sent[] = [];
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
-    if (url.pathname === "/login") return Response.json({ jwt: "platform-jwt-1" });
     const signIn = bar.answerFetch(input, init);
     if (signIn !== null) return signIn;
+    if (url.pathname === "/login") return Response.json({ jwt: "platform-jwt-1" });
     const headers = new Headers(init?.headers);
     sent.push({
       key: `${(init?.method ?? "GET").toUpperCase()} ${url.pathname}`,

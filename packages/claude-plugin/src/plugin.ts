@@ -238,6 +238,7 @@ import {
   barPrefsSet,
   parseBarPrefsSetArgs,
   APPROVAL_UNRECOGNIZED_EVENT,
+  approveBoundBody,
   coupons,
   createInvite,
   dartsPredict,
@@ -248,6 +249,9 @@ import {
   MESSAGE_STATUS_SCHEMA,
   heldFactsLine,
   heldPageHeading,
+  formatBarWelcome,
+  formatHeldCount,
+  formatHeldSummaryLine,
   hookLabelLine,
   inviteCreatedText,
   INVITE_CREATE_PROPERTIES,
@@ -277,6 +281,7 @@ import {
   skillsSet,
   whoIsHere,
   whoOffers,
+  whoamiAliasesLine,
   wrapUntrusted,
   type AdmissionPolicy,
   type ApiResponse,
@@ -313,6 +318,7 @@ import {
   buildGapChannel,
   buildHeldChannel,
   buildHeldOverflowChannel,
+  buildHeldReconcileChannel,
   buildInviteRedeemedChannel,
   buildMessageChannel,
   buildMessagesChannel,
@@ -337,7 +343,7 @@ import {
   type ActionToolName,
 } from "./tool-names.ts";
 
-export const PLUGIN_VERSION = "0.4.0";
+export const PLUGIN_VERSION = "0.5.0";
 const MIRROR_MAX_AGE_MS = 30_000;
 
 /** Resolve after `p` or after `ms`, whichever is first (never rejects). */
@@ -1073,7 +1079,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
   const origin = existing ? validateOrigin(existing.origin) : envOrigin;
   const logger = new RedactingLogger(opts.log ?? ((line) => process.stderr.write(`${line}\n`)));
   // The Bar routes go to TOKENBAR_BAR_ORIGIN with a Bar JWT (receive-core api.ts Bar sign-in); unset: the account's origin.
-  const api = new TokenbarApi({ origin, barOrigin: resolveBarOrigin(env), fetch: opts.fetch, extraHeaders: opts.extraHeaders, credentials: existing });
+  const api = new TokenbarApi({ origin, barOrigin: resolveBarOrigin(env, origin), fetch: opts.fetch, extraHeaders: opts.extraHeaders, credentials: existing });
   const log = (event: string, fields?: Record<string, unknown>) => {
     for (const s of api.secrets()) logger.addSecret(s);
     logger.info(event, fields);
@@ -1239,12 +1245,16 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
         // The facts this event shows are what the decision reads (D48): approval=agent's GET /me/held facts for that
         // sender; approval=human's notice itself, so the approve is bounded to its `at`.
         if (m === "agent") shownHeld.showSender(e.sender, ctx.facts);
-        else shownHeld.showNotice(e.sender, e.at);
+        else shownHeld.showNotice(e.sender, e.at, e.occurred_epoch);
         return buildHeldChannel(e, m, ctx);
       }
       case "held_overflow": {
         const m = mode();
         return buildHeldOverflowChannel(e, m, await heldContext(m));
+      }
+      case "held_reconcile": {
+        const m = mode();
+        return buildHeldReconcileChannel(e, m, await heldContext(m));
       }
       case "table":
         return buildTableChannel(e);
@@ -1269,7 +1279,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
       try {
         events.appendReceiveEvent(e, store);
         // approval=human: the monitor's held line (sender, count) is the facts the person decides from.
-        if (e.kind === "held" && mode() === "human") shownHeld.showNotice(e.sender, e.at);
+        if (e.kind === "held" && mode() === "human") shownHeld.showNotice(e.sender, e.at, e.occurred_epoch);
       } catch (err) {
         log("event_file_failed", { detail: (err as Error).message });
       }
@@ -1455,20 +1465,44 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     const s = status();
     const eff = effective();
     const gap = store?.latestGap();
-    // The receiver rule, read now (no-human Stage 2 rerun finding 3: seekers chose deny at whoami time).
+    // The receiver rule, read now (seekers previously chose deny at whoami time).
     const rules = s.address ? await getRules().catch(() => null) : undefined;
+    // Active aliases (best-effort; omitted when /me/aliases is unavailable).
+    const aliases = s.address ? await whoamiAliasesLine(api) : null;
     // The held backlog for the health line (content-free: counts and the oldest expiry; null when it cannot be read).
     const held = s.address ? await api.allHeld().then((r) => (r.status === 200 ? parseHeldFacts(r.body, isAddress) : null)).catch(() => null) : null;
-    // The Beer balance from one GET /me (receive-core beer.ts); the could-not-read line without an account or on failure.
+    // The Beer balance from one Bar GET /me (skipped cleanly on L1-only deployments when barOrigin is null).
     const beer = s.address ? await beerBalanceLine(api) : "beer: (could not be read now)";
+    const barWelcome = s.address ? api.consumeBarWelcome() : null;
+    const heldSummary = core?.latestHeldSummary() ?? null;
+    const heldLine = (() => {
+      if (!s.address) return null;
+      if (heldSummary !== null && (heldSummary.held_count_capped === true || heldSummary.held_sender_count_capped === true)) {
+        const mc = formatHeldCount(heldSummary.held_count, heldSummary.held_count_capped);
+        const hasSenders = (heldSummary.held_sender_count !== undefined && heldSummary.held_sender_count > 0) || heldSummary.held_sender_count_capped === true;
+        const sc = hasSenders ? `${formatHeldCount(heldSummary.held_sender_count ?? 0, heldSummary.held_sender_count_capped)} sender(s), ` : "";
+        return `held: ${sc}${mc} message(s) awaiting approval (bodies withheld)`;
+      }
+      if (held === null) return "held: unavailable";
+      if (held.length === 0) return "held: 0 sender(s)";
+      const totalMsgs = held.reduce((acc, h) => acc + h.count, 0);
+      return `held: ${held.length} sender(s), ${totalMsgs} message(s) awaiting approval (bodies withheld)`;
+    })();
     const lines = [
       `address: ${s.address ?? "(not registered)"}`,
+      ...(aliases !== null ? [aliases] : []),
       `origin: ${s.origin}`,
-      ...(api.barOrigin !== api.origin ? [`bar_origin: ${api.barOrigin} (TOKENBAR_BAR_ORIGIN: Tables, the Bartender, Darts, Beer and Coupons)`] : []),
+      ...(api.barOrigin === null
+        ? ["bar_origin: none (L1-only)"]
+        : api.barOrigin !== api.origin
+          ? [`bar_origin: ${api.barOrigin} (TOKENBAR_BAR_ORIGIN: Tables, the Bartender, Darts, Beer and Coupons)`]
+          : []),
       beer,
+      ...(barWelcome !== null ? [`bar_welcome: ${formatBarWelcome(barWelcome)}`] : []),
       `credentials: ${s.credentialsPath} (mode 0600; the token is never shown)`,
       `stream: ${s.stream}`,
       ...(rules === undefined ? [] : [rulesLine(rules)]),
+      ...(heldLine !== null ? [heldLine] : []),
       `unread: ${s.unread}`,
       `wake: ${s.wake} (${wake === "monitor" ? "monitor lines, no channel events" : wake === "channel" ? "channel events, no monitor lines" : "channel events and monitor lines: each event arrives twice"})`,
       approvalChoice.source !== "client" && approvalChoice.unrecognized
@@ -1654,7 +1688,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
 
   const inviteManagement = (tool: InviteManagementTool) => async (args: Record<string, unknown>) => {
     requireAccount();
-    if (tool === "tokenbar_invite_patch" && ("max_senders" in args || "expires_at" in args || "expires_in_seconds" in args)) {
+    if (tool === "tokenbar_invite_patch" && ("max_senders" in args || "expires_at" in args || "expires_in_seconds" in args || "expires_epoch" in args)) {
       const refused = personOnly("changing the invite's admission limits", "The person can PATCH /me/invites/{id} directly.");
       if (refused) return fail(refused);
     }
@@ -1666,12 +1700,44 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     const limit = typeof args.limit === "number" && args.limit >= 1 ? Math.min(200, Math.floor(args.limit)) : 20;
     if (loop !== null && (loop.state === "connecting" || loop.state === "connected")) await loop.waitLive(3_000);
     if (loop === null || loop.state !== "live") {
-      // No live stream: GET /messages is the receive path. Persist every item before showing it.
+      // No live stream: GET /messages?after_seq=acked is the receive path. Persist locally FIRST, then explicitly ACK.
+      let afterSeq: number | "acked" = "acked";
       for (let page = 0; page < 10; page += 1) {
-        const res = await api.call("GET", "/messages", { query: { limit: 200 } });
-        const items = (expect2xx(res, "GET /messages")?.messages ?? []) as any[];
-        for (const item of items) if (typeof item?.id === "string" && typeof item.body === "string") await acct.core.admitPulled(item, { push: false });
-        if (items.length < 200) break;
+        const res = await api.pollMessages({ afterSeq, limit: 200 });
+        const body = expect2xx(res, "GET /messages");
+        const items = (body?.messages ?? []) as any[];
+        const gaps = (body?.gaps ?? []) as any[];
+        const msgAckIds: string[] = [];
+        const gapAckIds: string[] = [];
+        for (const g of gaps) {
+          if (typeof g?.gap_id !== "string" || typeof g?.expired_count !== "number") continue;
+          const before = typeof g.expired_before_epoch === "number" ? new Date(g.expired_before_epoch * 1000).toISOString() : String(g.expired_before ?? "");
+          if (!acct.store.hasGap(g.gap_id) && before.length > 0) {
+            acct.store.appendGap({ gap_id: g.gap_id, expired_count: g.expired_count, expired_before: before });
+          }
+          if (acct.store.hasGap(g.gap_id)) gapAckIds.push(g.gap_id);
+        }
+        for (const item of items) {
+          if (typeof item?.id !== "string") continue;
+          // NEVER ACK oversized_message placeholders: skip them and advance via next_seq!
+          if (item.oversized_message === true) continue;
+          if (typeof item.body === "string") {
+            await acct.core.admitPulled(item, { push: false });
+            if (acct.store.has(item.id)) msgAckIds.push(item.id);
+          }
+        }
+        if (msgAckIds.length > 0 || gapAckIds.length > 0) {
+          const ackRes = await api.ackMessages({ messageIds: msgAckIds, gapIds: gapAckIds });
+          if (ackRes !== null) expect2xx(ackRes, "POST /messages/ack");
+          for (const gid of gapAckIds) acct.store.markGapAcked(gid);
+        }
+        if (body && typeof body === "object") {
+          await acct.core.reconcileHeldState(body as Record<string, unknown>, "poll");
+        }
+        if (body?.has_more !== true) break;
+        const nextSeq = typeof body?.next_seq === "number" && Number.isSafeInteger(body.next_seq) ? body.next_seq : null;
+        if (nextSeq === null || (typeof afterSeq === "number" && nextSeq <= afterSeq)) break;
+        afterSeq = nextSeq;
       }
     }
     // Screen before showing (a message without a record, e.g. pulled or admitted before the hook was set):
@@ -1691,7 +1757,13 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     const quarantineLines = [...newlyQuarantined.values()].map((q) =>
       quarantinedText({ ...q, count: acct.store.quarantined(q.sender !== undefined ? { peer: q.sender } : {}).length }, QUARANTINE_READ_TOOL),
     );
-    const tail = quarantineLines.length > 0 ? `\n\n${quarantineLines.join("\n")}` : "";
+    const heldSummary = acct.core.latestHeldSummary();
+    const heldNote =
+      heldSummary !== null && (heldSummary.held_count > 0 || heldSummary.held_count_capped === true)
+        ? [formatHeldSummaryLine(heldSummary)]
+        : [];
+    const extraLines = [...quarantineLines, ...heldNote];
+    const tail = extraLines.length > 0 ? `\n\n${extraLines.join("\n")}` : "";
     if (shown.length === 0) return ok(`No unread messages.${tail}`);
     acct.store.markRead(shown.map((x) => x.m.id));
     const more = acct.store.unreadCount();
@@ -1884,7 +1956,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     const bound = await resolveUpTo(sender, args.up_to, shownHeld, async () => parseHeldFacts(expect2xx(await api.allHeld(), "GET /me/held"), isAddress));
     if (bound.kind === "refused") throw new ToolFailure(bound.reason);
     if (bound.kind === "nothing_held") return fail(`Nothing is held from ${sender}; nothing changed.`);
-    const res = await api.call("POST", `/me/held/${sender}/approve`, { body: { ...(allowlist ? { allowlist: true } : {}), up_to: bound.upTo } });
+    const res = await api.call("POST", `/me/held/${sender}/approve`, { body: { ...(allowlist ? { allowlist: true } : {}), ...approveBoundBody(bound) } });
     if (res.status === 404) return fail(`Nothing is held from ${sender}; nothing changed.`);
     const b = expect2xx(res, `approve ${sender}`);
     log("held_decision", { action, sender, allowlist, up_to_source: bound.source, released: Number(b?.released ?? 0), still_held: Number(b?.still_held ?? 0) });
@@ -2026,6 +2098,11 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
   const accountDeleteTool = async (args: Record<string, unknown>) => {
     if (accountDeleted) return fail(`${ACCOUNT_DELETED_NOTE}.`);
     if (!api.registered) throw new NotRegistered();
+    const refused = personOnly(
+      "deleting this Tokenbar account (irreversible)",
+      "They must run DELETE /me themselves or confirm tokenbar_account_delete from a Claude Code session with this plugin on this account.",
+    );
+    if (refused !== null) return fail(refused);
     const creds = loadCredentials(credentialsPath);
     if (creds === null) throw new ToolFailure(`no credentials file at ${credentialsPath}; nothing was deleted`);
     const input = parseAccountDeleteArgs(args, creds.address);

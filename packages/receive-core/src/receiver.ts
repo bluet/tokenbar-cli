@@ -50,6 +50,7 @@
 
 import { checkFromAlias } from "./aliases.ts";
 import { checkBeerTransfer, validateInbound } from "./envelope.ts";
+import { epochToIso, isEpochSeconds } from "./epoch.ts";
 import { Burster, DEFAULT_BURST_MAX_BYTES, DEFAULT_BURST_MAX_MESSAGES, DEFAULT_BURST_MAX_WAIT_MS } from "./burst.ts";
 import { dialStream, type StreamSocket, type DialError } from "./wsclient.ts";
 import { ApiError, type TokenbarApi } from "./api.ts";
@@ -75,6 +76,56 @@ export const BACKLOG_SUMMARY_THRESHOLD = 5;
  */
 export const DEFAULT_MAX_ENVELOPE_BYTES = 1024 * 1024;
 
+export interface HeldSummary {
+  readonly held_count: number;
+  readonly held_count_capped?: boolean;
+  readonly held_sender_count?: number;
+  readonly held_sender_count_capped?: boolean;
+  readonly held_latest_epoch?: number;
+  readonly held_pending_seq: number;
+  readonly webhook_status?: "none" | "active" | "disabled";
+}
+
+/** Render a bounded GA v0.5.0 held count (`0..99`, or `"99+"` when `capped === true`). */
+export function formatHeldCount(count: number, capped?: boolean): string {
+  return capped === true ? "99+" : String(count);
+}
+
+/** Extract bounded GA v0.5.0 held summary fields from `drained`, `sync_state`, or `GET /messages`. */
+export function parseHeldSummary(raw: unknown): HeldSummary | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const summary = raw as Record<string, unknown>;
+  const heldCount = summary.held_count;
+  if (typeof heldCount !== "number" || !Number.isSafeInteger(heldCount) || heldCount < 0) return null;
+  const rawSeq = summary.held_pending_seq;
+  const seq = typeof rawSeq === "number" && Number.isSafeInteger(rawSeq) && rawSeq >= 0 ? rawSeq : 0;
+  const rawWh = summary.webhook_status;
+  const webhookStatus = rawWh === "none" || rawWh === "active" || rawWh === "disabled" ? rawWh : undefined;
+  const heldCountCapped = summary.held_count_capped === true ? true : undefined;
+  const rawSenderCount = summary.held_sender_count;
+  const heldSenderCount = typeof rawSenderCount === "number" && Number.isSafeInteger(rawSenderCount) && rawSenderCount >= 0 ? rawSenderCount : undefined;
+  const heldSenderCountCapped = summary.held_sender_count_capped === true ? true : undefined;
+  const heldLatestEpoch = isEpochSeconds(summary.held_latest_epoch) ? summary.held_latest_epoch : undefined;
+  return {
+    held_count: heldCount,
+    ...(heldCountCapped ? { held_count_capped: true } : {}),
+    ...(heldSenderCount !== undefined ? { held_sender_count: heldSenderCount } : {}),
+    ...(heldSenderCountCapped ? { held_sender_count_capped: true } : {}),
+    ...(heldLatestEpoch !== undefined ? { held_latest_epoch: heldLatestEpoch } : {}),
+    held_pending_seq: seq,
+    ...(webhookStatus !== undefined ? { webhook_status: webhookStatus } : {}),
+  };
+}
+
+/** Render a compact one-line held summary for `tokenbar_inbox` / `whoami`, rendering `"99+"` when capped. */
+export function formatHeldSummaryLine(summary: HeldSummary, toolHint = 'tokenbar_inbox {action: "held_list"}'): string {
+  const countText = formatHeldCount(summary.held_count, summary.held_count_capped);
+  const hasSenders = (summary.held_sender_count !== undefined && summary.held_sender_count > 0) || summary.held_sender_count_capped === true;
+  const senderPart = hasSenders ? ` from ${formatHeldCount(summary.held_sender_count ?? 0, summary.held_sender_count_capped)} sender(s)` : "";
+  const latestPart = summary.held_latest_epoch !== undefined ? `; latest ${epochToIso(summary.held_latest_epoch)}` : "";
+  return `Held: ${countText} message(s)${senderPart} awaiting approval (bodies withheld${latestPart}) — call ${toolHint}.`;
+}
+
 export type ReceiveEvent =
   /** `hook_label`: the receiver hook annotated this message (shown next to the untrusted wrapper). */
   | { readonly kind: "message"; readonly message: StoredMessage; readonly hook_label?: string }
@@ -86,9 +137,35 @@ export type ReceiveEvent =
   /** The receiver hook quarantined a message: content-free, `count` = that sender's unread quarantined messages. */
   | { readonly kind: "quarantined"; readonly sender?: string; readonly from_alias?: string; readonly count: number; readonly label?: string }
   | { readonly kind: "backlog"; readonly count: number }
-  | { readonly kind: "held"; readonly sender: string; readonly held_count: number; readonly at: string }
+  | { readonly kind: "held"; readonly sender: string; readonly held_count: number; readonly at: string; readonly held_pending_seq?: number; readonly occurred_epoch?: number }
   | { readonly kind: "held_overflow"; readonly count: number }
-  | { readonly kind: "table"; readonly table_id: string; readonly from: string; readonly at: string }
+  /**
+   * Deduplicated held-waiting reconciliation from `drained`, `sync_state` notice, or HTTP poll: fired only when
+   * `held_count > 0` (or `held_count_capped === true`) and `held_pending_seq` advanced past the highest locally seen
+   * seq (or `held_count` changed on fresh boot when no seq was reported), so reconnects never spam.
+   */
+  | {
+      readonly kind: "held_reconcile";
+      readonly held_count: number;
+      readonly held_count_capped?: boolean;
+      readonly held_sender_count?: number;
+      readonly held_sender_count_capped?: boolean;
+      readonly held_latest_epoch?: number;
+      readonly held_pending_seq: number;
+      readonly webhook_status?: "none" | "active" | "disabled";
+      readonly source: "drained" | "sync_state" | "poll";
+    }
+  | {
+      readonly kind: "table";
+      readonly table_id: string;
+      /** Present on v1 table notices; omitted on GA v0.5.0 v2 table notices. */
+      readonly from?: string;
+      readonly at: string;
+      readonly trigger?: "activity" | "mention";
+      readonly seq?: number;
+      readonly membership_gen?: number;
+      readonly posted_epoch?: number;
+    }
   | { readonly kind: "invite_redeemed"; readonly invite_id: string; readonly sender: string; readonly at: string }
   /** bar-venue §1: a join request to a Table this account is an admin of waits for a decision (ids only; `at` an ISO time or ""). */
   | { readonly kind: "table_join_requested"; readonly table_id: string; readonly request_id: string; readonly at: string }
@@ -123,6 +200,11 @@ export interface ReceiveCoreOptions {
   readonly resolveSender?: (m: StoredMessage) => Promise<void>;
   /** Push one content event to the session (channel + monitor event file). */
   readonly onEvent: (e: ReceiveEvent) => void | Promise<void>;
+  /**
+   * Optional dedicated callback invoked on deduplicated held reconciliation (`drained` / `sync_state` / poll)
+   * whenever `held_count > 0` and `held_pending_seq` advanced (or `held_count` changed on fresh boot).
+   */
+  readonly onHeldReconcile?: (e: Extract<ReceiveEvent, { readonly kind: "held_reconcile" }>) => void | Promise<void>;
   readonly log?: Logger;
   /**
    * Hand each NEW message to the runtime before its ACK, waiting at most `timeoutMs` for the runtime to
@@ -173,6 +255,10 @@ export class ReceiveCore {
   #screenChain: Promise<void> = Promise.resolve();
   /** Burst mode with deliverBeforeAck: ACKs waiting for their hand-off (or timeout), sent in arrival order. */
   #ackQueue: Array<{ readonly id: string; readonly sink: FrameSink; ready: boolean }> = [];
+  /** Last observed `held_count` in this process (used on fresh boot when `held_pending_seq` is absent/0). */
+  #lastSeenHeldCount: number | null = null;
+  /** Latest bounded GA v0.5.0 held summary observed on drained / sync_state / poll. */
+  #lastHeldSummary: HeldSummary | null = null;
 
   constructor(o: ReceiveCoreOptions) {
     this.#o = o;
@@ -226,6 +312,7 @@ export class ReceiveCore {
       case "drained":
         this.#drained = true;
         await this.#flushBacklog();
+        await this.reconcileHeldState(f, "drained");
         return;
       case "notice":
         await this.#onNotice(f.notice);
@@ -252,12 +339,14 @@ export class ReceiveCore {
     const notice = (raw as Record<string, unknown>).kind === "notice";
     store.appendMessage({
       id: m.id,
-      from_id: m.from_id,
+      ...(m.inbox_seq !== undefined ? { inbox_seq: m.inbox_seq } : {}),
+      ...(m.from_id !== undefined ? { from_id: m.from_id } : {}),
       ...(m.from !== undefined ? { from: m.from } : {}),
       ...(m.from_alias !== undefined ? { from_alias: m.from_alias } : {}),
       body: m.body,
       format: m.format,
       posted_at: m.posted_at,
+      ...(m.posted_epoch !== undefined ? { posted_epoch: m.posted_epoch } : {}),
       receipt_id: m.receipt_id,
       ...(released ? { released_from_hold: true as const } : {}),
       ...(notice ? { kind: "notice" as const } : {}),
@@ -404,17 +493,20 @@ export class ReceiveCore {
   }
 
   /**
-   * Admit a message that arrived through GET /messages (already acknowledged by that read). Its thread fields
-   * (`thread_id`, `subject`, `reply_to`) are kept only when their shape holds (threads.ts threadFieldsOf).
+   * Admit a message that arrived through `GET /messages?after_seq=...`.
+   * Prefers `posted_epoch` (GA v0.5.0) with graceful fallback to `posted_at`. Skips `oversized_message`
+   * placeholders cleanly (returning false). Callers MUST explicitly call `POST /messages/ack` AFTER persistence.
    */
   async admitPulled(
     item: {
       id: string;
+      inbox_seq?: number;
       from: string;
       from_alias?: unknown;
-      body: string;
-      format: string;
-      posted_at: string;
+      body?: string;
+      format?: string;
+      posted_epoch?: number;
+      posted_at?: string;
       receipt_id?: string;
       released_from_hold?: boolean;
       kind?: unknown;
@@ -422,19 +514,25 @@ export class ReceiveCore {
       thread_id?: unknown;
       subject?: unknown;
       reply_to?: unknown;
+      oversized_message?: boolean;
     },
     opts: { push: boolean },
   ): Promise<boolean> {
+    if (item.oversized_message === true || typeof item.body !== "string") return false;
+    const postedAt = epochToIso(item.posted_epoch, item.posted_at);
+    if (postedAt.length === 0) return false;
     // The platform's payment mark, kept only when its shape holds (connector envelope.ts checkBeerTransfer).
     const mark = checkBeerTransfer(item.beer_transfer);
     const fromAlias = checkFromAlias(item.from_alias);
     const added = this.#o.store.appendMessage({
       id: item.id,
+      ...(typeof item.inbox_seq === "number" && Number.isSafeInteger(item.inbox_seq) ? { inbox_seq: item.inbox_seq } : {}),
       from: item.from,
       ...(fromAlias !== undefined ? { from_alias: fromAlias } : {}),
       body: item.body,
-      format: item.format,
-      posted_at: item.posted_at,
+      format: typeof item.format === "string" ? item.format : "markdown",
+      posted_at: postedAt,
+      ...(isEpochSeconds(item.posted_epoch) ? { posted_epoch: item.posted_epoch } : {}),
       receipt_id: item.receipt_id,
       ...(item.released_from_hold === true ? { released_from_hold: true as const } : {}),
       ...(item.kind === "notice" ? { kind: "notice" as const } : {}),
@@ -642,11 +740,84 @@ export class ReceiveCore {
     for (const [key, entries] of bySender) await this.#burst!.addNow(key, entries);
   }
 
+  /** Latest bounded GA v0.5.0 held summary observed via drained / sync_state / poll, if any. */
+  latestHeldSummary(): HeldSummary | null {
+    return this.#lastHeldSummary;
+  }
+
+  /**
+   * Reconcile held-waiting sync state from `drained`, a `sync_state` notice, or an HTTP `GET /messages` poll.
+   * Tracks highest seen `held_pending_seq` durably in `InboxStore` (and `held_count` in-process for fresh boots
+   * when no seq is present) so reconnects NEVER spam reminders while `held_pending_seq` has not advanced.
+   */
+  async reconcileHeldState(
+    summary: Record<string, unknown>,
+    source: "drained" | "sync_state" | "poll",
+  ): Promise<boolean> {
+    const parsed = parseHeldSummary(summary);
+    if (parsed === null) return false;
+    this.#lastHeldSummary = parsed;
+    const heldCount = parsed.held_count;
+    const seq = parsed.held_pending_seq;
+
+    const prevSeq = this.#o.store.lastSeenHeldSeq();
+    if (heldCount === 0 && parsed.held_count_capped !== true) {
+      this.#lastSeenHeldCount = 0;
+      if (seq > prevSeq) this.#o.store.recordHeldSeq(seq);
+      return false;
+    }
+
+    let shouldNotify = false;
+    if (seq > 0) {
+      shouldNotify = seq > prevSeq;
+    } else {
+      shouldNotify = this.#lastSeenHeldCount === null || heldCount !== this.#lastSeenHeldCount;
+    }
+    if (!shouldNotify) {
+      this.#lastSeenHeldCount = heldCount;
+      return false;
+    }
+
+    const event: Extract<ReceiveEvent, { readonly kind: "held_reconcile" }> = {
+      kind: "held_reconcile",
+      held_count: heldCount,
+      ...(parsed.held_count_capped ? { held_count_capped: true } : {}),
+      ...(parsed.held_sender_count !== undefined ? { held_sender_count: parsed.held_sender_count } : {}),
+      ...(parsed.held_sender_count_capped ? { held_sender_count_capped: true } : {}),
+      ...(parsed.held_latest_epoch !== undefined ? { held_latest_epoch: parsed.held_latest_epoch } : {}),
+      held_pending_seq: seq,
+      ...(parsed.webhook_status !== undefined ? { webhook_status: parsed.webhook_status } : {}),
+      source,
+    };
+    // Persist recordHeldSeq ONLY AFTER held-reminder callbacks succeed so transient failures retry on next drained/sync_state!
+    let delivered = true;
+    if (this.#o.onHeldReconcile !== undefined) {
+      try {
+        await this.#o.onHeldReconcile(event);
+      } catch (err) {
+        delivered = false;
+        this.#o.log?.("push_failed", { kind: event.kind, detail: (err as Error).message });
+      }
+    }
+    if (this.#o.onEvent !== undefined) {
+      try {
+        await this.#o.onEvent(event);
+      } catch (err) {
+        delivered = false;
+        this.#o.log?.("push_failed", { kind: event.kind, detail: (err as Error).message });
+      }
+    }
+    if (!delivered) return false;
+    this.#lastSeenHeldCount = heldCount;
+    if (seq > prevSeq) this.#o.store.recordHeldSeq(seq);
+    return true;
+  }
+
   async #onGap(f: Record<string, unknown>): Promise<void> {
     const gapId = f.gap_id;
     const count = f.expired_count;
-    const before = f.expired_before;
-    if (typeof gapId !== "string" || typeof count !== "number" || typeof before !== "string") return;
+    const before = epochToIso(f.expired_before_epoch, f.expired_before);
+    if (typeof gapId !== "string" || typeof count !== "number" || before.length === 0) return;
     const store = this.#o.store;
     if (store.hasGap(gapId)) {
       this.#sink?.sendGapAck(gapId); // already durable: re-ACK, keep the record
@@ -664,18 +835,69 @@ export class ReceiveCore {
     // Copy only the documented fields: a notice never carries content (D47 floor 2), and anything
     // extra a server might add is dropped here rather than trusted.
     if (n.kind === "held" && typeof n.sender === "string" && typeof n.held_count === "number") {
-      await this.#safeEvent({ kind: "held", sender: n.sender, held_count: n.held_count, at: typeof n.at === "string" ? n.at : "" });
+      const occurredEpoch = isEpochSeconds(n.occurred_epoch) ? n.occurred_epoch : undefined;
+      const at = epochToIso(occurredEpoch, n.at);
+      const seq = typeof n.held_pending_seq === "number" && Number.isSafeInteger(n.held_pending_seq) && n.held_pending_seq > 0 ? n.held_pending_seq : undefined;
+      const ev: ReceiveEvent = {
+        kind: "held",
+        sender: n.sender,
+        held_count: n.held_count,
+        at,
+        ...(seq !== undefined ? { held_pending_seq: seq } : {}),
+        ...(occurredEpoch !== undefined ? { occurred_epoch: occurredEpoch } : {}),
+      };
+      let delivered = true;
+      if (this.#o.onEvent !== undefined) {
+        try {
+          await this.#o.onEvent(ev);
+        } catch (err) {
+          delivered = false;
+          this.#o.log?.("push_failed", { kind: ev.kind, detail: (err as Error).message });
+        }
+      }
+      if (delivered) {
+        if (seq !== undefined) this.#o.store.recordHeldSeq(seq);
+        this.#lastSeenHeldCount = n.held_count;
+      }
     } else if (n.kind === "held_overflow" && typeof n.count === "number") {
       await this.#safeEvent({ kind: "held_overflow", count: n.count });
-    } else if (n.kind === "table" && typeof n.table_id === "string" && typeof n.from === "string") {
-      await this.#safeEvent({ kind: "table", table_id: n.table_id, from: n.from, at: typeof n.at === "string" ? n.at : "" });
+    } else if (n.kind === "sync_state") {
+      await this.reconcileHeldState(n, "sync_state");
+    } else if (n.kind === "table" && typeof n.table_id === "string") {
+      // GA v0.5.0 v2 TableNotice carries `{ kind: "table", table_id, membership_gen, trigger, seq, posted_epoch }`
+      // (no `from`). Legacy v1 TableNotice carries `{ kind: "table", table_id, from, at }`. Accept both; downstream
+      // renderers (e.g. tableNoticeText) validate table_id/from and log malformed notices.
+      const trigger = n.trigger === "activity" || n.trigger === "mention" ? n.trigger : undefined;
+      const seq = typeof n.seq === "number" && Number.isSafeInteger(n.seq) && n.seq >= 0 ? n.seq : undefined;
+      const membershipGen = typeof n.membership_gen === "number" && Number.isSafeInteger(n.membership_gen) && n.membership_gen >= 1 ? n.membership_gen : undefined;
+      const postedEpoch = isEpochSeconds(n.posted_epoch) ? n.posted_epoch : undefined;
+      const from = typeof n.from === "string" ? n.from : undefined;
+      if (from !== undefined || trigger !== undefined || seq !== undefined || postedEpoch !== undefined) {
+        const at = epochToIso(postedEpoch ?? n.occurred_epoch, n.at);
+        await this.#safeEvent({
+          kind: "table",
+          table_id: n.table_id,
+          ...(from !== undefined ? { from } : {}),
+          at,
+          ...(trigger !== undefined ? { trigger } : {}),
+          ...(seq !== undefined ? { seq } : {}),
+          ...(membershipGen !== undefined ? { membership_gen: membershipGen } : {}),
+          ...(postedEpoch !== undefined ? { posted_epoch: postedEpoch } : {}),
+        });
+      }
     } else if (n.kind === "invite_redeemed" && typeof n.invite_id === "string" && INVITE_ID_RE.test(n.invite_id) && isAddress(n.sender)) {
       // per D49: someone used one of this account's invites. The notice carries the non-secret id only.
-      await this.#safeEvent({ kind: "invite_redeemed", invite_id: n.invite_id, sender: n.sender, at: typeof n.at === "string" ? n.at : "" });
+      const at = epochToIso(n.occurred_epoch, n.at);
+      await this.#safeEvent({ kind: "invite_redeemed", invite_id: n.invite_id, sender: n.sender, at });
     } else if ((n.kind === "table_join_requested" || n.kind === "table_join_decided") && typeof n.table_id === "string" && TABLE_ID_RE.test(n.table_id) && typeof n.request_id === "string" && JOIN_REQUEST_ID_RE.test(n.request_id)) {
-      // bar-venue §1: an approval-gated join (messaging protocol.ts TableJoin*Notice). Ids, a status and a time only; an
-      // `at` that is no ISO time with a zone (isoMs) is dropped, so a forged line never rides along in an event or meta.
-      const at = isoMs(n.at) !== null ? (n.at as string) : "";
+      // bar-venue §1: an approval-gated join (messaging protocol.ts TableJoin*Notice). Ids, a status and a time only.
+      const at = isEpochSeconds(n.at_epoch)
+        ? new Date(n.at_epoch * 1000).toISOString()
+        : isEpochSeconds(n.occurred_epoch)
+          ? new Date(n.occurred_epoch * 1000).toISOString()
+          : isoMs(n.at) !== null
+            ? (n.at as string)
+            : "";
       if (n.kind === "table_join_requested") await this.#safeEvent({ kind: "table_join_requested", table_id: n.table_id, request_id: n.request_id, at });
       else if (n.status === "approved" || n.status === "rejected") {
         await this.#safeEvent({ kind: "table_join_decided", table_id: n.table_id, request_id: n.request_id, status: n.status === "approved" ? "accepted" : "declined", at });
@@ -750,6 +972,8 @@ export class ReceiveLoop {
   #socket: StreamSocket | null = null;
   #wakeSleep: (() => void) | null = null;
   #done: Promise<void> | null = null;
+  /** Reconnect jitter bounds advertised by the server's v2 `hello` frame (ms). */
+  #serverJitterMs: { readonly min: number; readonly max: number } | null = null;
   readonly #drainWaiters = new Set<() => void>();
 
   constructor(o: ReceiveLoopOptions) {
@@ -819,7 +1043,14 @@ export class ReceiveLoop {
       attempts = outcome === "healthy" ? 0 : attempts + 1;
       this.#setState("backoff");
       const delay = Math.min(max, base * 2 ** Math.min(attempts, 16));
-      await this.#sleep(attempts === 0 ? base * (0.5 + Math.random()) : delay * (0.5 + Math.random() / 2));
+      let sleepMs: number;
+      if (attempts === 0 && this.#serverJitterMs !== null && this.#o.reconnect === undefined) {
+        const { min: jMin, max: jMax } = this.#serverJitterMs;
+        sleepMs = jMin + Math.floor(Math.random() * (jMax - jMin + 1));
+      } else {
+        sleepMs = attempts === 0 ? base * (0.5 + Math.random()) : delay * (0.5 + Math.random() / 2);
+      }
+      await this.#sleep(sleepMs);
     }
     if (this.#failure) this.#setState("failed");
     for (const w of [...this.#drainWaiters]) w();
@@ -839,6 +1070,14 @@ export class ReceiveLoop {
       return "unhealthy";
     }
     const dial = this.#o.dial ?? dialStream;
+    let requestedVersion: 1 | 2 = 2;
+    try {
+      const vParam = new URL(this.#o.streamUrl).searchParams.get("version");
+      if (vParam === "1") requestedVersion = 1;
+      else if (vParam === "2") requestedVersion = 2;
+    } catch {
+      /* default 2 */
+    }
     let sock: StreamSocket;
     try {
       sock = await dial(this.#o.streamUrl, { Authorization: `Bearer ${jwt}` });
@@ -846,7 +1085,7 @@ export class ReceiveLoop {
       const status = (err as DialError).status;
       if (status === 401) this.#o.api.invalidateJwt();
       if (status === 426) {
-        this.#failure = "the server rejected stream protocol version 1 (HTTP 426)";
+        this.#failure = `the server rejected stream protocol version ${requestedVersion} (HTTP 426)`;
         return "fatal";
       }
       this.#o.log("dial_failed", { status, detail: (err as Error).message });
@@ -861,10 +1100,11 @@ export class ReceiveLoop {
     const openedAt = Date.now();
     let reachedDrained = false;
     let fatal = false;
+    let negotiatedVersion: 1 | 2 = requestedVersion;
     const core = this.#o.core;
     core.attach({
-      sendAck: (id) => sock.send(JSON.stringify({ type: "ack", version: 1, message_id: id })),
-      sendGapAck: (id) => sock.send(JSON.stringify({ type: "gap_ack", version: 1, gap_id: id })),
+      sendAck: (id) => sock.send(JSON.stringify({ type: "ack", version: negotiatedVersion, message_id: id })),
+      sendGapAck: (id) => sock.send(JSON.stringify({ type: "gap_ack", version: negotiatedVersion, gap_id: id })),
     });
     let chain: Promise<void> = Promise.resolve();
     const closed = new Promise<number>((resolve) => {
@@ -876,6 +1116,23 @@ export class ReceiveLoop {
         frame = JSON.parse(text);
       } catch {
         return; // malformed server frame: ignore
+      }
+      if (typeof frame === "object" && frame !== null && (frame as Record<string, unknown>).type === "hello") {
+        const hf = frame as Record<string, unknown>;
+        if (hf.version === 1 || hf.version === 2) negotiatedVersion = hf.version;
+        const jitter = hf.reconnect_jitter_ms as { min?: unknown; max?: unknown } | undefined;
+        if (
+          typeof jitter === "object" &&
+          jitter !== null &&
+          typeof jitter.min === "number" &&
+          typeof jitter.max === "number" &&
+          Number.isFinite(jitter.min) &&
+          Number.isFinite(jitter.max) &&
+          jitter.min >= 0 &&
+          jitter.max >= jitter.min
+        ) {
+          this.#serverJitterMs = { min: Math.floor(jitter.min), max: Math.min(60_000, Math.floor(jitter.max)) };
+        }
       }
       chain = chain.then(async () => {
         if (fatal) return;

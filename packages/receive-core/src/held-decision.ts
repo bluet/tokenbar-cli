@@ -12,6 +12,7 @@
 // from fresh facts. The Hermes plugin mirrors these strings byte for byte (parity test in tests/test_no_human.py).
 
 import type { HeldFacts } from "./admission.ts";
+import { isEpochSeconds } from "./epoch.ts";
 import { oneLine } from "./untrusted.ts";
 
 /** The schema text of tokenbar_held_approve's optional `up_to`. */
@@ -28,10 +29,12 @@ export const HELD_APPROVE_BOUND_NOTE =
  */
 export class ShownHeldFacts {
   readonly #lastAt = new Map<string, string>();
+  readonly #lastEpoch = new Map<string, number>();
 
   /** A tokenbar_held_list output was shown: it is now the whole picture. */
   showList(facts: readonly HeldFacts[]): void {
     this.#lastAt.clear();
+    this.#lastEpoch.clear();
     for (const f of facts) this.#set(f);
   }
 
@@ -43,25 +46,39 @@ export class ShownHeldFacts {
     if (facts === null) return;
     const key = sender.toLowerCase();
     const mine = facts.find((f) => f.sender.toLowerCase() === key);
-    if (mine === undefined) this.#lastAt.delete(key);
-    else this.#set(mine);
+    if (mine === undefined) {
+      this.#lastAt.delete(key);
+      this.#lastEpoch.delete(key);
+    } else {
+      this.#set(mine);
+    }
   }
 
   /**
    * A held notice was shown as the facts themselves (approval=human: "{sender} has {held_count} message(s)"). Its `at`
-   * is the posted_at of the hold that sent it (messaging emitHeldNotice), rendered like GET /me/held's last_at, so the
-   * release covers what that notice counted. An empty `at` changes nothing.
+   * (or GA `occurred_epoch`) is the posted time of the hold that sent it, so the release covers what that notice
+   * counted. An empty `at` changes nothing.
    */
-  showNotice(sender: string, at: string): void {
-    if (at.length > 0) this.#lastAt.set(sender.toLowerCase(), at);
+  showNotice(sender: string, at: string, occurredEpoch?: number): void {
+    const key = sender.toLowerCase();
+    if (at.length > 0) this.#lastAt.set(key, at);
+    if (isEpochSeconds(occurredEpoch)) this.#lastEpoch.set(key, occurredEpoch);
+    else this.#lastEpoch.delete(key);
   }
 
   lastAt(sender: string): string | undefined {
     return this.#lastAt.get(sender.toLowerCase());
   }
 
+  lastEpoch(sender: string): number | undefined {
+    return this.#lastEpoch.get(sender.toLowerCase());
+  }
+
   #set(f: HeldFacts): void {
-    if (f.last_at.length > 0) this.#lastAt.set(f.sender.toLowerCase(), f.last_at);
+    const key = f.sender.toLowerCase();
+    if (f.last_at.length > 0) this.#lastAt.set(key, f.last_at);
+    if (isEpochSeconds(f.last_epoch)) this.#lastEpoch.set(key, f.last_epoch);
+    else this.#lastEpoch.delete(key);
   }
 }
 
@@ -69,9 +86,18 @@ export class ShownHeldFacts {
 export type UpToSource = "argument" | "shown" | "fresh";
 
 export type UpToResolution =
-  | { readonly kind: "bound"; readonly upTo: string; readonly source: UpToSource }
+  | { readonly kind: "bound"; readonly upTo: string; readonly upToEpoch?: number; readonly source: UpToSource }
   | { readonly kind: "nothing_held" }
   | { readonly kind: "refused"; readonly reason: string };
+
+/**
+ * Request body field(s) for `POST /me/held/{sender}/approve`: sends `up_to_epoch` when the bound came from a GA
+ * `*_epoch` field (server includes `+999ms` so floor-truncated seconds never exclude a row by its own `last_epoch`),
+ * else ISO `up_to`.
+ */
+export function approveBoundBody(res: Extract<UpToResolution, { readonly kind: "bound" }>): { readonly up_to_epoch: number } | { readonly up_to: string } {
+  return res.upToEpoch !== undefined ? { up_to_epoch: res.upToEpoch } : { up_to: res.upTo };
+}
 
 /**
  * The `up_to` for one approve: the argument, else the shown facts, else a fresh GET /me/held (`readHeld`, which throws
@@ -88,10 +114,13 @@ export async function resolveUpTo(
     return { kind: "bound", upTo: explicit.trim(), source: "argument" };
   }
   const kept = shown.lastAt(sender);
-  if (kept !== undefined) return { kind: "bound", upTo: kept, source: "shown" };
+  if (kept !== undefined) {
+    const epoch = shown.lastEpoch(sender);
+    return { kind: "bound", upTo: kept, ...(epoch !== undefined ? { upToEpoch: epoch } : {}), source: "shown" };
+  }
   const mine = (await readHeld()).find((f) => f.sender.toLowerCase() === sender.toLowerCase());
   if (mine === undefined || mine.last_at.length === 0) return { kind: "nothing_held" };
-  return { kind: "bound", upTo: mine.last_at, source: "fresh" };
+  return { kind: "bound", upTo: mine.last_at, ...(isEpochSeconds(mine.last_epoch) ? { upToEpoch: mine.last_epoch } : {}), source: "fresh" };
 }
 
 const SOURCE_TEXT: Record<UpToSource, string> = {

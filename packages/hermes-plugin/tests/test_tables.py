@@ -51,8 +51,7 @@ SINCE_VALUES = [
     "2026-11-26", "2026-11-26 12:00:00Z", "2026-11-26t12:00:00z", "2026-11-26T12:00:00+0530", "2026-11-26T12:00:00+24:00",
     "2026-11-26T12:00:00Z\n", "\uff12026-11-26T12:00:00Z", "\u0662026-11-26T12:00:00Z", " 2026-11-26T12:00:00Z",
 ]
-MORE = ("That is the most one call returns, so later posts may exist: call again with since set to the time of the last "
-        "post below (that post comes again).")
+MORE = "Later posts exist: call again with after_seq set to next_seq to read the next page."
 
 
 def _posts(n: int) -> list[dict]:
@@ -332,10 +331,11 @@ def test_table_tool_names_schemas_and_texts_equal_receive_core_byte_for_byte():
         # The Bar sign-in (Step 3) answered as the server does: POST /tokens an OTK, POST /session a Bar JWT; every Table
         # route then answers the case.
         "const api = (status, json, headers) => new TokenbarApi({ origin: O, credentials: { origin: O, address: 'me-1@x.example', master_token: 'mt' },"
-        " fetch: async (u) => { const p = new URL(String(u)).pathname;"
-        " if (p === '/login') return Response.json({ jwt: 'h.e30.s' });"
-        " if (p === '/tokens') return Response.json({ otk: 'tbo_parity' }, { status: 201 });"
-        " if (p === '/session') return Response.json({ bar_jwt: 'b.e30.s', expires_at: '2100-01-01T00:00:00.000Z' });"
+        " fetch: async (u, init) => { const p = new URL(String(u)).pathname;"
+        " const b = init?.body ? JSON.parse(String(init.body)) : {};"
+        " if (p === '/login' && Object.prototype.hasOwnProperty.call(b, 'otk')) return Response.json({ bar_jwt: 'b.e30.s', expires_epoch: 4102444800, lobby_joined: false });"
+        " if (p === '/login') return Response.json({ jwt: 'h.e30.s', jwt_expires_epoch: 4102444800 });"
+        " if (p === '/tokens') return Response.json({ otk: 'tbo_parity', expires_epoch: 4102444800 }, { status: 201 });"
         " return new Response(JSON.stringify(json), { status, headers: { 'Content-Type': 'application/json', ...headers } }); } });"
         "const PARSE = {" + ",".join(f"{json.dumps(k)}: {v}" for k, v in TS_PARSE.items()) + "};"
         "const answers = []; const details = []; const secrets = [];"

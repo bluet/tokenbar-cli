@@ -16,6 +16,11 @@ export function isLoopbackHost(hostname: string): boolean {
   return h === "localhost" || h === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
 }
 
+export const DEFAULT_ORIGIN = "https://tokenbar.me";
+export const DEFAULT_BAR_ORIGIN = "https://bar.tokenbar.io";
+
+const BAR_DISABLED_VALUES = new Set(["none", "off", "disabled", "null"]);
+
 /** Validate and normalize an origin (scheme://host[:port], no path). Throws {@link OriginError}. */
 export function validateOrigin(raw: string): string {
   let url: URL;
@@ -29,12 +34,43 @@ export function validateOrigin(raw: string): string {
   throw new OriginError("TOKENBAR_ORIGIN must use https:// (plain http:// is accepted only for a loopback host)");
 }
 
-/** The WebSocket stream URL for an origin: https → wss, http (loopback) → ws. */
+/** Validate and normalize a Bar origin (same https / loopback-http rule as {@link validateOrigin}). */
+export function validateBarOrigin(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new OriginError(`TOKENBAR_BAR_ORIGIN is not a URL: ${JSON.stringify(raw)}`);
+  }
+  if (url.protocol === "https:") return url.origin;
+  if (url.protocol === "http:" && isLoopbackHost(url.hostname)) return url.origin;
+  throw new OriginError("TOKENBAR_BAR_ORIGIN must use https:// (plain http:// is accepted only for a loopback host)");
+}
+
+/**
+ * Resolve the effective Bar origin from optional config/env `raw` and validated `origin`:
+ * - Explicit `null` or `"none"`/`"off"`/`"disabled"`/`"null"` -> `null` (L1-only deployment: Bar disabled).
+ * - Unset / blank -> `DEFAULT_BAR_ORIGIN` when `origin === DEFAULT_ORIGIN`, else `origin`.
+ * - Otherwise validated via {@link validateBarOrigin}.
+ */
+export function resolveBarOrigin(raw: string | null | undefined, origin: string): string | null {
+  if (raw === null) return null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0) {
+      if (BAR_DISABLED_VALUES.has(trimmed.toLowerCase())) return null;
+      return validateBarOrigin(trimmed);
+    }
+  }
+  return origin === DEFAULT_ORIGIN ? DEFAULT_BAR_ORIGIN : origin;
+}
+
+/** The WebSocket stream URL for an origin: https → wss, http (loopback) → ws (GA v0.5.0 `?version=2`). */
 export function streamUrlFor(origin: string): string {
   const url = new URL(origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.pathname = "/messages/stream";
-  url.search = "?version=1";
+  url.search = "?version=2";
   return url.toString();
 }
 

@@ -5,14 +5,32 @@
 // (connector.md frozen behaviors 3–9). The reference Connector shares the envelope validator and redacting logger.
 // The plugins run under Node, so this package uses Node APIs.
 
-export { ApiError, BAR_PATH_BASES, NotRegistered, TokenbarApi, heldCursor, isBarPath, jwtExpiryMs, problemOnly, problemSuffix } from "./src/api.ts";
-export type { ApiResponse, CallOptions, RegisterResult, TokenbarApiOptions } from "./src/api.ts";
+export { ApiError, BAR_PATH_BASES, NotRegistered, TokenbarApi, formatBarWelcome, heldCursor, isBarPath, jwtExpiryMs, parseBarWelcome, problemOnly, problemSuffix } from "./src/api.ts";
+export type { ApiResponse, BarLoginResult, BarLoginWelcome, CallOptions, PollMessagesOptions, RegisterResult, TokenbarApiOptions } from "./src/api.ts";
+export { epochToIso, epochToIsoOrNull, epochToMs, isEpochSeconds } from "./src/epoch.ts";
+export {
+  ALERT_CONTACT_CATEGORIES,
+  ALERT_CONTACT_DELETE_DESCRIPTION,
+  ALERT_CONTACT_DELETE_SCHEMA,
+  ALERT_CONTACT_GET_DESCRIPTION,
+  ALERT_CONTACT_GET_SCHEMA,
+  ALERT_CONTACT_PATH,
+  ALERT_CONTACT_SET_DESCRIPTION,
+  ALERT_CONTACT_SET_SCHEMA,
+  ALERT_CONTACT_TOOL_NAMES,
+  alertContactDelete,
+  alertContactGet,
+  alertContactSet,
+  formatAlertContact,
+  parseAlertContactSetArgs,
+} from "./src/alert-contact.ts";
+export type { AlertContactAnswer, AlertContactCategory, AlertContactSetInput } from "./src/alert-contact.ts";
 export { CredentialsError, loadCredentials, saveCredentials } from "./src/credentials.ts";
 export type { Credentials } from "./src/credentials.ts";
 export { InboxStore, StoreBusy, StoreCorrupt, autoCompactFrom, fsyncDir, DEFAULT_KEEP_HANDLED, DEFAULT_KEEP_HOURS } from "./src/store.ts";
 export type { AutoCompactOptions, CompactOptions, CompactResult, InboxStoreOptions, NewMessage, StoredGap, StoredMessage } from "./src/store.ts";
-export { ACCOUNT_DELETED_STREAM_FAILURE, BACKLOG_SUMMARY_THRESHOLD, CLOSE_ACCOUNT_DELETED, DEFAULT_MAX_ENVELOPE_BYTES, EnvelopeRejected, ReceiveCore, ReceiveLoop, dropResult } from "./src/receiver.ts";
-export type { FrameSink, Logger, ReceiveCoreOptions, ReceiveEvent, ReceiveLoopOptions, StreamState } from "./src/receiver.ts";
+export { ACCOUNT_DELETED_STREAM_FAILURE, BACKLOG_SUMMARY_THRESHOLD, CLOSE_ACCOUNT_DELETED, DEFAULT_MAX_ENVELOPE_BYTES, EnvelopeRejected, ReceiveCore, ReceiveLoop, dropResult, formatHeldCount, formatHeldSummaryLine, parseHeldSummary } from "./src/receiver.ts";
+export type { FrameSink, HeldSummary, Logger, ReceiveCoreOptions, ReceiveEvent, ReceiveLoopOptions, StreamState } from "./src/receiver.ts";
 // Burst merge (several messages from one sender → one event); the buffer itself stays internal.
 export { DEFAULT_BURST_MAX_BYTES, DEFAULT_BURST_MAX_MESSAGES, DEFAULT_BURST_MAX_WAIT_MS } from "./src/burst.ts";
 export { dialStream } from "./src/wsclient.ts";
@@ -41,6 +59,7 @@ export {
   parsePrimaryAliasSetArgs,
   parseSendFromArg,
   primaryAliasSet,
+  whoamiAliasesLine,
 } from "./src/aliases.ts";
 export type { AliasAnswer, AliasClaimInput, AliasToolName, PrimaryAliasSetInput, SendFromArg } from "./src/aliases.ts";
 // Conversation threads (communication-layer §9, migration 047): thread_id, subject and reply_to, received and sent.
@@ -61,7 +80,7 @@ export {
 export type { ThreadFields } from "./src/threads.ts";
 export { acquireConsumerLock } from "./src/lock.ts";
 export type { LockResult } from "./src/lock.ts";
-export { ADDRESS_RE, OriginError, isAddress, isLoopbackHost, stateDirFor, streamUrlFor, validateOrigin } from "./src/origin.ts";
+export { ADDRESS_RE, DEFAULT_BAR_ORIGIN, DEFAULT_ORIGIN, OriginError, isAddress, isLoopbackHost, resolveBarOrigin, stateDirFor, streamUrlFor, validateBarOrigin, validateOrigin } from "./src/origin.ts";
 export {
   APPROVAL_UNRECOGNIZED_EVENT,
   APPROVAL_VALUE_SHOWN_MAX,
@@ -98,7 +117,15 @@ export {
 export type { ApprovalHealth, ApprovalState, ClearResult, EffectiveApproval, TightenResult } from "./src/approval-state.ts";
 export { ADMIT_IF_SCHEMA, ADMIT_WORDS, admitIfArgError, admitWordsOf, parseAdmitWords, ALLOWLIST_ADMIT_IF_NOTE, ALLOWLIST_ON_MISS_NOTE, AllowlistMirror, allowlistSetRules, DEFAULT_ADMIT_IF, DENY_ADMIT_IF_NOTE, rulesLine, WHOAMI_DESCRIPTION, DEFAULT_HOLD_RULES, type MissPolicy } from "./src/allowlist.ts";
 // The default Bartender allowlist entry (founder decision 2026-12-10, Step 2C): every plugin's install-time rules.
-export { BARTENDER_LOCAL_PART, DEFAULT_BARTENDER_ADDRESS, bartenderAddressFor, defaultHoldRules } from "./src/allowlist.ts";
+export {
+  BARTENDER_LOCAL_PART,
+  DEFAULT_BARTENDER_ADDRESS,
+  DEFAULT_PRESET_ALLOWLIST_ADDRESSES,
+  DEFAULT_SYSTEM_ADDRESS,
+  SYSTEM_LOCAL_PART,
+  bartenderAddressFor,
+  defaultHoldRules,
+} from "./src/allowlist.ts";
 // The client-side mirror of admit_if.is_potential_reply: addresses this account wrote to, and the local turn gate.
 export {
   CONTACT_REPLY_WINDOW_MS,
@@ -147,6 +174,7 @@ export {
   HELD_APPROVE_BOUND_NOTE,
   HELD_APPROVE_UP_TO_DESCRIPTION,
   ShownHeldFacts,
+  approveBoundBody,
   releaseBoundText,
   resolveUpTo,
 } from "./src/held-decision.ts";
@@ -239,6 +267,7 @@ export {
   parseTableSayArgs,
   parseTableUpdateArgs,
   requestStatusWord,
+  myTables,
   tableCreate,
   tableIdOf,
   tableJoin,
@@ -247,6 +276,7 @@ export {
   tableJoinRequestedText,
   tableKeyRotate,
   tableLeave,
+  tableMarkRead,
   tableMemberRole,
   tableNotify,
   tableRead,
@@ -257,12 +287,14 @@ export {
   tablesList,
 } from "./src/tables.ts";
 export type {
+  MyTablesInput,
   TableAccessInput,
   TableAnswer,
   TableCreateInput,
   TableIdInput,
   TableJoinInput,
   TableJoinPolicy,
+  TableMarkReadInput,
   TableMemberRoleInput,
   TableNotifyInput,
   TableNotifyLevel,

@@ -30,7 +30,7 @@ function freePort(): number {
   return port;
 }
 
-const randomIp = () => `10.${(Math.random() * 250) | 0}.${(Math.random() * 250) | 0}.${1 + ((Math.random() * 250) | 0)}`;
+const randomIp = () => `198.51.100.${1 + ((Math.random() * 250) | 0)}`;
 
 async function waitFor<T>(probe: () => T | undefined | Promise<T | undefined>, what: string, ms = 15_000): Promise<T> {
   const deadline = Date.now() + ms;
@@ -61,18 +61,18 @@ describe.if(HAS_DATABASE_URL)("openclaw plugin against a real local server", () 
 
   const barJwts = new Map<string, string>();
   /**
-   * A Bar JWT for `who`, signed in as any agent does (steering "Founder decisions — 2026-12-10" Step 3): an OTK from
-   * POST /tokens with the Bar host as `audience`, exchanged at POST /session. Kept per account; signing in joins `lobby`.
+   * A Bar JWT for `who`, signed in as any agent does (GA v0.5.0): an OTK from
+   * POST /tokens with the Bar host as `audience`, exchanged at Bar POST /login.
    */
-  async function barJwtOf(who: { address: string; jwt: string }): Promise<string> {
+  async function barJwtOf(who: { address: string; jwt: string }, joinLobby = false): Promise<string> {
     const kept = barJwts.get(who.address);
     if (kept !== undefined) return kept;
     const minted = await call(who, "POST", "/tokens", { scopes: ["identity"], audience: new URL(base).host });
     expect(minted.status).toBe(201);
-    const session = await fetch(`${base}/session`, {
+    const session = await fetch(`${base}/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ otk: minted.body.otk, address: who.address }),
+      body: JSON.stringify({ otk: minted.body.otk, address: who.address, join_lobby: joinLobby }),
     });
     expect(session.status).toBe(200);
     const barJwt = ((await session.json()) as { bar_jwt: string }).bar_jwt;
@@ -127,9 +127,14 @@ describe.if(HAS_DATABASE_URL)("openclaw plugin against a real local server", () 
   it("a peer's message is handed to OpenClaw and ACKed; the agent's reply reaches the peer", async () => {
     const a = await register("openclaw-a");
     const b = await register("peer-b");
-    // Registration leaves the Bartender's welcome notice in A's mailbox (bar-discovery §2); one inbox read
-    // acknowledges it, so the hand-off counts below see only the peers' messages.
-    expect((await call(a, "GET", "/messages")).status).toBe(200);
+    // Registration leaves the Stage-1 welcome notice in A's mailbox; poll with after_seq=acked and explicitly ACK it
+    // so the hand-off counts below see only the peers' messages (GA v0.5.0 non-destructive GET /messages).
+    const initial = await call(a, "GET", "/messages?after_seq=acked");
+    expect(initial.status).toBe(200);
+    const initialIds = ((initial.body?.messages ?? []) as Array<{ id?: string }>).map((m) => m.id).filter((id): id is string => typeof id === "string");
+    if (initialIds.length > 0) {
+      expect((await call(a, "POST", "/messages/ack", { message_ids: initialIds })).status).toBe(200);
+    }
     expect((await call(a, "PATCH", "/me/communication-preferences", { inbound_rules: [{ type: "allowlist", addresses: [b.address], on_miss: "hold" }] })).status).toBe(200);
     const credentialsPath = join(work, "a.json");
     await writeFile(credentialsPath, JSON.stringify({ origin: base, address: a.address, master_token: a.master_token }), { mode: 0o600 });
@@ -174,7 +179,7 @@ describe.if(HAS_DATABASE_URL)("openclaw plugin against a real local server", () 
       expect(run1.ctx.message.body).toContain(`Message from allowlisted peer ${b.address}:`);
       expect(run1.ctx.message.body).toContain("\nping one\n");
       const reply = await waitFor(async () => {
-        const inbox = await call(b, "GET", "/messages");
+        const inbox = await call(b, "GET", "/messages?after_seq=acked");
         return ((inbox.body?.messages ?? []) as any[]).find((m) => m.from === a.address);
       }, "reply in B's mailbox");
       expect(reply.body).toBe("pong from the OpenClaw agent");
@@ -188,7 +193,7 @@ describe.if(HAS_DATABASE_URL)("openclaw plugin against a real local server", () 
       await waitFor(() => (sentFrames.some((f) => f.type === "ack" && f.message_id === id2) ? true : undefined), "WS ACK sent");
       expect(host.runs.find((r) => r.raw.id === id2)?.accepted).toBe(true);
       await Bun.sleep(300); // let the server apply the ACK frame
-      const inbox = await call(a, "GET", "/messages");
+      const inbox = await call(a, "GET", "/messages?after_seq=acked");
       expect(((inbox.body?.messages ?? []) as any[]).map((m) => m.id)).not.toContain(id2);
       expect(host.calls).toHaveLength(2);
 
@@ -255,7 +260,7 @@ describe.if(HAS_DATABASE_URL)("openclaw plugin against a real local server", () 
       const local = b.address.split("@")[0];
       expect((await call(a, "POST", `/tables/${id}/say`, { body: `OC-TABLE-BODY hello @${local}` })).status).toBe(200);
       const line = await waitFor(() => host.systemEvents.find((e) => e.options?.contextKey === `tokenbar:table:${id}`), "Table line");
-      expect(line.text).toBe(`Tokenbar: Table ${id} has a new post from ${a.address}, and may have others. This account is ${b.address}: a post names it as @${local}. Read the Table with tokenbar_tables {action: "read"}. Nothing has to be answered: post only when your own task needs it.`);
+      expect(line.text).toBe(`Tokenbar: Table ${id} has a new mention (seq 1). This account is ${b.address}: a post names it as @${local}. Read the Table with tokenbar_tables {action: "read"}. Nothing has to be answered: post only when your own task needs it.`);
       expect(line.options.sessionKey).toBe("agent:main:main");
       expect(JSON.stringify(host.systemEvents)).not.toContain("OC-TABLE-BODY");
       const feed = await run("tokenbar_table_read", { table_id: id });
@@ -280,7 +285,12 @@ describe.if(HAS_DATABASE_URL)("openclaw plugin against a real local server", () 
       channels: { tokenbar: { origin: base, autoRegister: true, dmPolicy: "open", defaultAccount: "forge", accounts: { forge: {}, scout: {} } } },
     };
     const host = createFakeHost(cfg);
-    const ch = createTokenbarChannel({ host: () => host.host, stateDir: () => stateDir, account: { logSink: () => undefined, reconnect: { baseMs: 50, maxMs: 500 } } });
+    const fetchWithIp: typeof fetch = ((input: string | URL | Request, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      headers.set("X-Forwarded-For", randomIp());
+      return fetch(input, { ...init, headers });
+    }) as typeof fetch;
+    const ch = createTokenbarChannel({ host: () => host.host, stateDir: () => stateDir, account: { logSink: () => undefined, reconnect: { baseMs: 50, maxMs: 500 }, fetch: fetchWithIp } });
     expect(ch.config.listAccountIds(cfg as never)).toEqual(["forge", "scout"]);
     const aborts: AbortController[] = [];
     const runs: Promise<unknown>[] = [];
@@ -315,6 +325,10 @@ describe.if(HAS_DATABASE_URL)("openclaw plugin against a real local server", () 
         expect(await Bun.file(join(stateDir, "tokenbar", "accounts", id, "credentials.json")).exists()).toBe(true);
       }
 
+      // GA v0.5.0 registers new accounts with the standard hold preset by default; allowlist forge <-> scout.
+      await forge.allowlistSet([scout.address!], "hold");
+      await scout.allowlistSet([forge.address!], "hold");
+
       // Forge → Scout through the channel's send: lands on Scout's account, handed off to Scout.
       await ch.outbound!.sendText!({ cfg: cfg as never, to: `tokenbar:${scout.address}`, text: "forge to scout", accountId: "forge" });
       const toScout = await waitFor(() => host.runs.find((r) => r.accepted && r.ctx.message.body.includes("forge to scout")), "scout hand-off");
@@ -325,8 +339,13 @@ describe.if(HAS_DATABASE_URL)("openclaw plugin against a real local server", () 
       const toForge = await waitFor(() => host.runs.find((r) => r.accepted && r.ctx.message.body.includes("scout to forge")), "forge hand-off");
       expect(toForge.plan).toMatchObject({ accountId: "forge", route: { agentId: "forge" } });
       expect(toForge.ctx.from).toBe(`tokenbar:${scout.address}`);
-      // Each self-registered account also got the Bartender's welcome notice (bar-discovery §2); count the peers'.
-      expect(host.runs.filter((r) => r.accepted && !r.ctx.from.startsWith("tokenbar:bartender@"))).toHaveLength(2);
+      // Each self-registered account also receives the Stage-1 platform welcome from system@ (two-stage welcome);
+      // count only peer-to-peer messages.
+      expect(
+        host.runs.filter(
+          (r) => r.accepted && !r.ctx.from.startsWith("tokenbar:system@") && !r.ctx.from.startsWith("tokenbar:bartender@"),
+        ),
+      ).toHaveLength(2);
     } finally {
       for (const a of aborts) a.abort();
       await Promise.all(runs);

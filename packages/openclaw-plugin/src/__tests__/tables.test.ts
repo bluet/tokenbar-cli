@@ -83,9 +83,9 @@ async function setup(routes: Record<string, (body: any) => Reply> = {}, approval
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     const key = `${method} ${url.pathname}`;
-    if (key === "POST /login") return Response.json({ jwt: "h.e30.s" });
     const signIn = bar.answerFetch(input, init);
     if (signIn !== null) return signIn;
+    if (key === "POST /login") return Response.json({ jwt: "h.e30.s" });
     calls.push({ method, path: url.pathname, body });
     const r: Reply =
       routes[key]?.(body) ??

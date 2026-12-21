@@ -14,7 +14,7 @@ import { chmodSync, existsSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { loadCredentials, saveCredentials } from "@tokenbar/receive-core";
+import { DEFAULT_PRESET_ALLOWLIST_ADDRESSES, loadCredentials, saveCredentials } from "@tokenbar/receive-core";
 import { startFakeTokenbar, type FakeTokenbar } from "@tokenbar/receive-core/testing/fake-tokenbar.ts";
 import { AccountRuntime } from "../account.ts";
 import { resolveTokenbarAccount } from "../config.ts";
@@ -30,7 +30,7 @@ const NEW_MT = `tbk_live_${"N".repeat(32)}`;
 const T1 = "2026-12-14T10:00:00.000Z";
 const T2 = "2026-12-14T11:00:00.000Z";
 const STANDARD = [
-  { type: "allowlist", addresses: [PEER], on_miss: "hold", admit_if: { is_potential_reply: true, reply_window_days: 30 } },
+  { type: "allowlist", addresses: [PEER, ...DEFAULT_PRESET_ALLOWLIST_ADDRESSES], on_miss: "hold", admit_if: { is_potential_reply: true, reply_window_days: 30 } },
   { type: "rate_limit_per_sender", max_per_hour: 30 },
   { type: "max_body_size", bytes: 32768 },
 ];
@@ -162,7 +162,7 @@ describe("/tokenbar_account", () => {
     const out = await s.run("tokenbar_account", "rotate", s.caller);
     expect(bodies).toEqual([{ master_token: MT }]);
     expect(out).toBe(
-      `rotated: ${ME} has a new master token (never shown here); the old one no longer logs in. This session uses the new one now; JWTs issued before stay valid until they expire (within the hour). The new master token is saved in ${s.credentialsPath} (mode 0600).`,
+      `rotated: ${ME} has a new master token (never shown here); the old one no longer logs in. This session uses the new one now; prior JWTs are revoked immediately (revoke_sessions defaults to true). The new master token is saved in ${s.credentialsPath} (mode 0600).`,
     );
     expect(loadCredentials(s.credentialsPath)).toEqual({ origin: s.server.origin, address: ME, master_token: NEW_MT });
     expect(statSync(s.credentialsPath).mode & 0o777).toBe(0o600);
@@ -295,7 +295,7 @@ describe("/tokenbar_contacts", () => {
     expect(out).toBe(
       [
         `Tokenbar contacts of ${ME}:`,
-        `allowlist (on_miss hold, admit_if is_potential_reply reply_window_days=30): ${PEER}`,
+        `allowlist (on_miss hold, admit_if is_potential_reply reply_window_days=30): ${[PEER, ...DEFAULT_PRESET_ALLOWLIST_ADDRESSES].join(", ")}`,
         "blocklist: none",
         'other rules: {"type":"rate_limit_per_sender","max_per_hour":30}; {"type":"max_body_size","bytes":32768}',
         "receiver preset: standard",
@@ -315,7 +315,7 @@ describe("/tokenbar_contacts", () => {
     expect(await s.run("tokenbar_contacts", `untrust ${PEER}`, s.caller)).toStartWith(`Tokenbar: removed ${PEER} from the allowlist.`);
     expect(await s.run("tokenbar_contacts", `untrust ${PEER}`, s.caller)).toBe(`Tokenbar: ${PEER} is not on the allowlist; nothing changed.`);
     expect(s.server.rulePatches).toHaveLength(2);
-    expect((s.server.rules as any[])[0]).toEqual({ ...STANDARD[0], addresses: [STRANGER] });
+    expect((s.server.rules as any[])[0]).toEqual({ ...STANDARD[0], addresses: [...DEFAULT_PRESET_ALLOWLIST_ADDRESSES, STRANGER] });
     expect(s.callerChecks()).toBe(4);
   });
 
@@ -384,7 +384,7 @@ describe("/tokenbar_contacts: Pass 2", () => {
     // And a concurrent untrust + trust on the allowlist.
     await Promise.all([s.run("tokenbar_contacts", `untrust ${PEER}`, s.caller), s.run("tokenbar_contacts", `trust ${STRANGER}`, s.caller)]);
     const allow = (s.server.rules as any[]).find((r) => r.type === "allowlist");
-    expect(allow.addresses).toEqual([STRANGER]);
+    expect(allow.addresses).toEqual([...DEFAULT_PRESET_ALLOWLIST_ADDRESSES, STRANGER]);
   });
 });
 

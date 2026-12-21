@@ -57,9 +57,9 @@ function fakeApi(routes: Record<string, (body: any, url: URL) => Reply>) {
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     const auth = typeof (init?.headers as Record<string, string> | undefined)?.Authorization === "string";
-    if (`${method} ${url.pathname}` === "POST /login") return Response.json({ jwt: "h.e30.s" });
     const signIn = bar.answerFetch(input, init);
     if (signIn !== null) return signIn;
+    if (`${method} ${url.pathname}` === "POST /login") return Response.json({ jwt: "h.e30.s" });
     calls.push({ method, path: url.pathname, query: url.search, body, auth });
     const handler = routes[`${method} ${url.pathname}`];
     const r = handler ? handler(body, url) : { status: 404, json: { type: "not_found", status: 404 } };
@@ -317,8 +317,12 @@ describe("held facts and the agent step (G2, G3)", () => {
   });
 });
 
-describe("the install default (G4(c); Bartender allowlisted, founder decision 2026-12-10 Step 2C)", () => {
-  const hold = (bartender: string) => [{ type: "allowlist", addresses: [bartender], on_miss: "hold", admit_if: { is_potential_reply: true } }];
+describe("the install default (G4(c); GA v0.5.0 standard preset with Bartender allowlisted)", () => {
+  const hold = (bartender: string) => [
+    { type: "allowlist", addresses: [bartender], on_miss: "hold", admit_if: { is_potential_reply: true, reply_window_days: 30 } },
+    { type: "rate_limit_per_sender", max_per_hour: 30 },
+    { type: "max_body_size", bytes: 32768 },
+  ];
 
   it("holds strangers, admits replies from accounts this agent messaged, and allowlists the production Bartender", () => {
     expect(DEFAULT_BARTENDER_ADDRESS).toBe("bartender@id.tokenbar.me");
@@ -342,7 +346,11 @@ describe("the install default (G4(c); Bartender allowlisted, founder decision 20
       "x@bad-.example", "x@bad.example-", "x@.id.example", "x@id.example.", "x@id..example", "x@bad domain.example",
       "x@id_under.example", `x@${"a".repeat(64)}.example`, `x@${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(62)}`,
     ];
-    const holdNoOne = [{ type: "allowlist", addresses: [], on_miss: "hold", admit_if: { is_potential_reply: true } }];
+    const holdNoOne = [
+      { type: "allowlist", addresses: [], on_miss: "hold", admit_if: { is_potential_reply: true, reply_window_days: 30 } },
+      { type: "rate_limit_per_sender", max_per_hour: 30 },
+      { type: "max_body_size", bytes: 32768 },
+    ];
     for (const bad of malformed) {
       expect({ bad, rules: defaultHoldRules(bad) }).toEqual({ bad, rules: holdNoOne });
       expect({ bad, address: bartenderAddressFor(bad) }).toEqual({ bad, address: DEFAULT_BARTENDER_ADDRESS });
@@ -353,7 +361,7 @@ describe("the install default (G4(c); Bartender allowlisted, founder decision 20
     const set = allowlistSetRules(defaultHoldRules(), ["peer@id.tokenbar.me"]);
     expect("error" in set).toBe(false);
     if ("error" in set) return;
-    expect(set.next).toEqual([{ type: "allowlist", addresses: ["peer@id.tokenbar.me"], on_miss: "hold", admit_if: { is_potential_reply: true } }]);
+    expect(set.next).toEqual(hold("peer@id.tokenbar.me"));
     const mirror = new AllowlistMirror();
     mirror.setRules(defaultHoldRules());
     expect(mirror.allows("Bartender@id.tokenbar.me")).toBe(true);

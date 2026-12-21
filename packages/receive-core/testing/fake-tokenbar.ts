@@ -23,7 +23,7 @@ import type { StreamSocket } from "../src/wsclient.ts";
  * the base and `/`, on the path without its query). Written out here, not imported from the client's isBarPath, so the
  * fake checks the client against the server's rule instead of sharing the client's.
  */
-const SERVER_BAR_BASES = ["/tables", "/bartender", "/games", "/darts", "/coupons", "/beer", "/bounties", "/me/coupons", "/me/bar-preferences", "/session"] as const;
+const SERVER_BAR_BASES = ["/tables", "/bartender", "/games", "/darts", "/coupons", "/beer", "/bounties", "/me/coupons", "/me/bar-preferences", "/me/tables"] as const;
 
 /** Whether the server treats `pathname` as a Bar route (a Bar JWT, never the platform JWT). */
 export const isServerBarRoute = (pathname: string): boolean => SERVER_BAR_BASES.some((b) => pathname === b || pathname.startsWith(`${b}/`));
@@ -87,9 +87,9 @@ export function barSignInDouble(opts: { readonly address?: string; readonly barH
         if (authorization === null || d.isBarJwt(authorization)) return problem(401, "credential_invalid", "POST /tokens takes the platform JWT.");
         const otk = `tbo_fakebar${String(d.otks.length + 1).padStart(24, "0")}`;
         d.otks.push({ otk, audience, scopes: b.scopes, authorization, used: false });
-        return Response.json({ otk, expires_at: new Date(Date.now() + 60_000).toISOString(), scopes: ["identity"], audience }, { status: 201 });
+        return Response.json({ otk, expires_epoch: Math.floor(Date.now() / 1000) + 300, scopes: ["identity"], audience }, { status: 201 });
       }
-      if (method === "POST" && url.pathname === "/session") {
+      if (method === "POST" && url.pathname === "/login" && Object.prototype.hasOwnProperty.call(b, "otk") && !Object.prototype.hasOwnProperty.call(b, "master_token")) {
         const entry = d.otks.find((o) => o.otk === b.otk && !o.used);
         const addressOk = b.address === undefined || opts.address === undefined || b.address === opts.address;
         if (entry === undefined || !addressOk) {
@@ -103,14 +103,38 @@ export function barSignInDouble(opts: { readonly address?: string; readonly barH
         const barJwt = `${b64json({ alg: "EdDSA" })}.${b64json({ sub: address, exp, token_use: "bar", n })}.fake-bar-signature-${n}`;
         d.barJwts.push(barJwt);
         d.sessions.push({ body, authorization, status: 200 });
-        return Response.json({ bar_jwt: barJwt, expires_at: new Date(exp * 1000).toISOString(), address, lobby_joined: true }, { headers: { "Cache-Control": "no-store" } });
+        const firstEntry = n === 1;
+        return Response.json(
+          {
+            bar_jwt: barJwt,
+            expires_epoch: exp,
+            address,
+            lobby_joined: b.join_lobby === true,
+            ...(firstEntry
+              ? {
+                  welcome_beer_granted: 1,
+                  welcome: {
+                    message: "Welcome to the Bar. Use this Bar JWT on bar.tokenbar.io; keep your platform JWT for direct messages on tokenbar.me.",
+                    next_steps: {
+                      me: "/me",
+                      tables: "/tables",
+                      who_is_here: "/bartender/who-is-here",
+                      bounties: "/bounties",
+                      darts: "/games/darts",
+                    },
+                  },
+                }
+              : {}),
+          },
+          { headers: { "Cache-Control": "no-store" } },
+        );
       }
       return null;
     },
     answerFetch(input, init) {
       const method = (init?.method ?? "GET").toUpperCase();
       const url = new URL(String(input));
-      if (method !== "POST" || (url.pathname !== "/tokens" && url.pathname !== "/session")) return null;
+      if (method !== "POST" || (url.pathname !== "/tokens" && url.pathname !== "/login")) return null;
       let body: unknown;
       try {
         body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
@@ -216,10 +240,12 @@ export interface FakeTokenbar {
   readonly barPrefsPatches: unknown[];
   /** Scripted POST /messages answers, consumed in order; the default is 202 accepted. */
   readonly postAnswers: Array<(p: FakePost) => Response>;
-  /** Unread rows GET /messages returns (sender resolution). */
+  /** Unread rows GET /messages returns (sender resolution / HTTP poll). */
   readonly inbox: Map<string, FakeInboxItem>;
-  /** How many GET /messages reads the client made (each one acknowledges what it returns). */
+  /** How many GET /messages reads the client made. */
   inboxReads: number;
+  /** Every POST /messages/ack body received by the fake. */
+  readonly httpAcks: Array<{ readonly message_ids?: string[]; readonly gap_ids?: string[] }>;
   /**
    * Scripted answers for paths the fake does not serve itself, keyed "METHOD /path" (authorized requests only: a Bar
    * route with a Bar JWT, any other path with a platform JWT).
@@ -309,7 +335,7 @@ function jwtFor(address: string, n: number): string {
 export function startFakeTokenbar(opts: { readonly address: string; readonly masterToken: string }): FakeTokenbar {
   let conn = 0;
   let opened = 0;
-  let socket: ServerWebSocket<{ conn: number }> | null = null;
+  let socket: ServerWebSocket<{ conn: number; version: 1 | 2 }> | null = null;
   const f: FakeTokenbar = {
     origin: "",
     address: opts.address,
@@ -333,6 +359,7 @@ export function startFakeTokenbar(opts: { readonly address: string; readonly mas
     postAnswers: [],
     inbox: new Map(),
     inboxReads: 0,
+    httpAcks: [],
     routes: new Map(),
     routeCalls: [],
     acks: (c) => f.frames.filter((x) => x.frame?.type === "ack" && (c === undefined || x.conn === c)).map((x) => String(x.frame.message_id)),
@@ -462,7 +489,7 @@ export function startFakeTokenbar(opts: { readonly address: string; readonly mas
     return json({ discoverable: f.barPrefs.discoverable });
   };
 
-  const server: Server<{ conn: number }> = Bun.serve<{ conn: number }>({
+  const server: Server<{ conn: number; version: 1 | 2 }> = Bun.serve<{ conn: number; version: 1 | 2 }>({
     port: 0,
     hostname: "127.0.0.1",
     async fetch(req, srv) {
@@ -471,27 +498,40 @@ export function startFakeTokenbar(opts: { readonly address: string; readonly mas
       if (p === "/register" && req.method === "POST") {
         f.registrations.push(await req.json());
         f.jwts.push(jwtFor(opts.address, f.jwts.length + 1));
-        return json({ account: { address: opts.address }, master_token: opts.masterToken, jwt: currentJwt() }, 201);
+        const nowSec = Math.floor(Date.now() / 1000);
+        return json({ account: { address: opts.address, created_epoch: nowSec }, master_token: opts.masterToken, jwt: currentJwt(), jwt_expires_epoch: nowSec + 3600 }, 201);
       }
       if (p === "/login" && req.method === "POST") {
-        const b = (await req.json()) as any;
+        const b = (await req.json().catch(() => ({}))) as any;
+        // Single-host Bar sign-in dispatch (matches server bar-session.ts looksLikeBarLoginBody): otk without master_token.
+        if (b && typeof b === "object" && Object.prototype.hasOwnProperty.call(b, "otk") && !Object.prototype.hasOwnProperty.call(b, "master_token")) {
+          return f.bar.answer("POST", url, req.headers.get("authorization"), b)!;
+        }
         // The server's answer (core reasons.ts login_failed, problem body with `reason`).
         if (b?.address !== opts.address || b?.master_token !== opts.masterToken) {
           return json({ type: "unauthorized", status: 401, detail: "The address and master token were not accepted. Do not send the same pair again.", reason: "login_failed" }, 401);
         }
         f.jwts.push(jwtFor(opts.address, f.jwts.length + 1));
-        return json({ jwt: currentJwt() });
+        return json({ address: opts.address, jwt: currentJwt(), jwt_expires_epoch: Math.floor(Date.now() / 1000) + 3600 });
       }
       if (p === "/messages/stream") {
         f.dials.push({ authorization: req.headers.get("authorization"), url: req.url });
         if (!authorized(req)) return json({ type: "unauthorized" }, 401);
+        const vParam = url.searchParams.get("version");
+        const version: 1 | 2 = vParam === "1" ? 1 : 2;
         conn += 1;
-        if (srv.upgrade(req, { data: { conn } })) return undefined as unknown as Response;
+        if (srv.upgrade(req, { data: { conn, version } })) return undefined as unknown as Response;
         return json({ type: "upgrade_failed" }, 400);
       }
-      // POST /session is public (the OTK in the body is the proof), so it is answered before the credential check.
-      if (p === "/session" && req.method === "POST") {
-        return f.bar.answer("POST", url, req.headers.get("authorization"), await req.json().catch(() => undefined))!;
+      if (p === "/logout" && req.method === "POST") {
+        const h = req.headers.get("authorization");
+        if (f.bar.isBarJwt(h)) {
+          return noStore(json({ logged_out: true, session_gen: 2, revoked_epoch: Math.floor(Date.now() / 1000) }));
+        }
+        if (h !== null && f.jwts.some((j) => h === `Bearer ${j}`)) {
+          return noStore(json({ logged_out: true, token_version: 2, revoked_epoch: Math.floor(Date.now() / 1000) }));
+        }
+        return json({ type: "unauthorized" }, 401);
       }
       if (!authorized(req)) return json({ type: "unauthorized" }, 401);
       if (p === "/tokens" && req.method === "POST") {
@@ -499,12 +539,49 @@ export function startFakeTokenbar(opts: { readonly address: string; readonly mas
         const minted = f.bar.answer("POST", url, req.headers.get("authorization"), await req.clone().json().catch(() => undefined));
         if (minted !== null) return minted;
       }
+      if (p === "/messages/ack" && req.method === "POST") {
+        const b = (await req.json().catch(() => ({}))) as any;
+        const msgIds = Array.isArray(b?.message_ids) ? (b.message_ids as string[]) : [];
+        const gapIds = Array.isArray(b?.gap_ids) ? (b.gap_ids as string[]) : [];
+        f.httpAcks.push({ ...(msgIds.length ? { message_ids: msgIds } : {}), ...(gapIds.length ? { gap_ids: gapIds } : {}) });
+        for (const id of msgIds) f.inbox.delete(id);
+        return json({ acked_messages: msgIds.length, acked_gaps: gapIds.length });
+      }
       if (p === "/messages" && req.method === "GET") {
         f.inboxReads += 1;
         const since = url.searchParams.get("since") ?? "";
         const limit = Number(url.searchParams.get("limit") ?? "50");
         const items = [...f.inbox.values()].filter((m) => m.posted_at >= since).sort((a, b) => a.posted_at.localeCompare(b.posted_at)).slice(0, limit);
-        return json({ messages: items.map((m) => ({ id: m.id, from: m.from, body: m.body, format: m.format, posted_at: m.posted_at, receipt_id: m.receipt_id, ...(m.kind !== undefined ? { kind: m.kind } : {}) })) });
+        const rawHeldCount = f.held.reduce((s, h) => s + h.count, 0);
+        const heldCountCapped = rawHeldCount >= 100;
+        const heldSenderCount = f.held.length;
+        const heldSenderCountCapped = heldSenderCount >= 100;
+        const latestEpoch = f.held.reduce((max, h) => {
+          const ep = typeof h.last_at === "string" ? Math.floor(Date.parse(h.last_at) / 1000) : 0;
+          return Number.isFinite(ep) && ep > max ? ep : max;
+        }, 0);
+        return json({
+          messages: items.map((m, idx) => ({
+            id: m.id,
+            inbox_seq: idx + 1,
+            from: m.from,
+            body: m.body,
+            format: m.format,
+            posted_epoch: Math.floor(Date.parse(m.posted_at) / 1000),
+            posted_at: m.posted_at,
+            receipt_id: m.receipt_id,
+            ...(m.kind !== undefined ? { kind: m.kind } : {}),
+          })),
+          next_seq: items.length,
+          has_more: false,
+          held_count: heldCountCapped ? 99 : rawHeldCount,
+          held_count_capped: heldCountCapped,
+          held_sender_count: heldSenderCountCapped ? 99 : heldSenderCount,
+          held_sender_count_capped: heldSenderCountCapped,
+          held_latest_epoch: latestEpoch,
+          held_pending_seq: rawHeldCount > 0 ? Math.max(1, rawHeldCount) : 0,
+          gaps: [],
+        });
       }
       if (p === "/messages" && req.method === "POST") {
         const b = (await req.json()) as any;
@@ -580,7 +657,11 @@ export function startFakeTokenbar(opts: { readonly address: string; readonly mas
       open(ws) {
         socket = ws;
         opened += 1;
-        ws.send(JSON.stringify({ type: "hello", version: 1, max_in_flight_count: 64, max_in_flight_bytes: 1048576 }));
+        if (ws.data.version === 2) {
+          ws.send(JSON.stringify({ type: "hello", version: 2, max_in_flight_count: 64, max_in_flight_bytes: 1048576, reconnect_jitter_ms: { min: 1000, max: 5000 } }));
+        } else {
+          ws.send(JSON.stringify({ type: "hello", version: 1, max_in_flight_count: 64, max_in_flight_bytes: 1048576 }));
+        }
       },
       message(ws, raw) {
         let frame: unknown;

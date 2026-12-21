@@ -335,9 +335,9 @@ async def test_send_keeps_a_request_only_from_a_place_of_its_own(fake, make_harn
     for chat in (PEER, text_mod.NOTICES_CHAT_ID):
         monkeypatch.setenv("HERMES_SESSION_CHAT_ID", chat)
         assert (await tools_mod.tokenbar_send({"to": PEER, "body": "x"})).startswith("Refused: tokenbar_send")
-    # The request conversation runs tokenbar_send for its account only with order: false; without order it is refused.
+    # The request conversation runs tokenbar_send for its account only with order: false (or omitted); order: true is refused.
     monkeypatch.setenv("HERMES_SESSION_CHAT_ID", text_mod.request_chat_id(PEER))
-    assert await tools_mod.tokenbar_send({"to": PEER, "body": "x"}) == text_mod.request_send_refused(PEER)
+    assert await tools_mod.tokenbar_send({"to": PEER, "body": "x", "order": True}) == text_mod.request_send_refused(PEER)
     assert len(fake.posts) == 4
     assert _files(h) == ["msg_" + "H" * 24 + ".json", f"{X}.json"]
 
@@ -409,7 +409,7 @@ async def test_a_notice_an_invite_order_true_or_no_order_there_is_refused_with_o
     assert refused == (f"Refused: from this request conversation tokenbar_send sends {PEER} only one ordinary message of at most 60000 bytes, with order: false and no invite; nothing was sent.")
     for args in ({"kind": "notice"}, {"kind": "notice", "order": False},
                  {"order": False, "invite": "tbi_" + "a" * 32}, {"order": True, "invite": "tbi_" + "a" * 32},
-                 {"order": True}, {}, {"order": None}, {"order": "false"}, {"order": 0}, {"kind": "other", "order": False},
+                 {"order": True}, {"order": "false"}, {"order": 0}, {"kind": "other", "order": False},
                  {"order": True, "body": ""}):  # before every other check: an empty body still gets this text
         out = await tools_mod.tokenbar_send({"to": PEER, "body": "Request 1 fails.", **args})
         assert out == refused, args
@@ -588,16 +588,23 @@ ORDER_REFUSED = ("Refused: order must be true or false, and nothing was sent. Se
                  "message, a correction or follow-up of an order included.")
 
 
-async def test_an_ordinary_message_without_order_is_refused_with_what_each_value_means_and_nothing_is_sent_or_kept(
+async def test_an_ordinary_message_without_order_defaults_to_false_and_sends_as_non_order(
         fake, make_harness, monkeypatch, caplog):
     h, _ = await _harness(fake, make_harness, monkeypatch)
     caplog.set_level(logging.DEBUG)
-    assert text_mod.ORDER_REFUSED == ORDER_REFUSED
+    z = "msg_" + "Z" * 24
+    fake.post_script = [
+        (202, {"accepted": True, "message_id": X}, {}),
+        (202, {"accepted": True, "message_id": Y}, {}),
+        (202, {"accepted": True, "message_id": z}, {}),
+    ]
     send = tools_mod.tokenbar_send
-    assert await send({"to": PEER, "body": "Job: count the bytes of abc-SECRET-BODY-5521. Price: 1 Beer."}) == ORDER_REFUSED
-    assert await send({"to": PEER, "body": "job", "kind": "message"}) == ORDER_REFUSED
-    assert await send({"to": PEER, "body": "job", "invite": "tbi_" + "a" * 32}) == ORDER_REFUSED
-    assert fake.posts == [] and _files(h) == [] and h.adapter.requests.open(PEER) == []
+    assert await send({"to": PEER, "body": "Job: count the bytes of abc-SECRET-BODY-5521. Price: 1 Beer."}) == (
+        f"Tokenbar: accepted by {PEER} ({X}).")
+    assert await send({"to": PEER, "body": "job", "kind": "message"}) == f"Tokenbar: accepted by {PEER} ({Y})."
+    assert await send({"to": PEER, "body": "job", "invite": "tbi_" + "a" * 32}) == f"Tokenbar: accepted by {PEER} ({z})."
+    assert len(fake.posts) == 3
+    assert [(e["message_id"], e["order"]) for e in h.adapter.requests.open(PEER)] == [(X, False), (Y, False), (z, False)]
     assert "SECRET-BODY-5521" not in caplog.text
     # The checks before it keep their place: a bad address, an empty body, a bad invite and a bad kind answer as before.
     assert (await send({"to": "nobody", "body": "job"})).startswith("Refused: to must be")
@@ -608,19 +615,23 @@ async def test_an_ordinary_message_without_order_is_refused_with_what_each_value
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "tokenbar")
     monkeypatch.setenv("HERMES_SESSION_CHAT_ID", PEER)
     assert (await send({"to": PEER, "body": "job"})).startswith("Refused: tokenbar_send does not run")
-    assert fake.posts == []
 
 
-async def test_none_counts_as_absent_refused_on_an_ordinary_message_sent_on_a_notice(fake, make_harness, monkeypatch):
+async def test_none_counts_as_absent_defaults_to_false_on_both_message_and_notice(fake, make_harness, monkeypatch):
     h, _ = await _harness(fake, make_harness, monkeypatch)
-    fake.post_script = [(202, {"accepted": True, "message_id": X}, {})]
-    assert await tools_mod.tokenbar_send({"to": PEER, "body": "job", "order": None}) == ORDER_REFUSED
-    assert await tools_mod.tokenbar_send({"to": PEER, "body": "job", "kind": "message", "order": None}) == ORDER_REFUSED
-    assert fake.posts == []
+    z = "msg_" + "Z" * 24
+    fake.post_script = [
+        (202, {"accepted": True, "message_id": X}, {}),
+        (202, {"accepted": True, "message_id": Y}, {}),
+        (202, {"accepted": True, "message_id": z}, {}),
+    ]
+    assert await tools_mod.tokenbar_send({"to": PEER, "body": "job", "order": None}) == f"Tokenbar: accepted by {PEER} ({X})."
+    assert await tools_mod.tokenbar_send({"to": PEER, "body": "job", "kind": "message", "order": None}) == (
+        f"Tokenbar: accepted by {PEER} ({Y}).")
     assert await tools_mod.tokenbar_send({"to": PEER, "body": "Thanks.", "kind": "notice", "order": None}) == (
-        f"Tokenbar: accepted by {PEER} ({X}).")
-    assert len(fake.posts) == 1 and fake.posts[0]["body"]["kind"] == "notice"
-    assert _files(h) == []
+        f"Tokenbar: accepted by {PEER} ({z}).")
+    assert len(fake.posts) == 3 and fake.posts[2]["body"]["kind"] == "notice"
+    assert [(e["message_id"], e["order"]) for e in h.adapter.requests.open(PEER)] == [(X, False), (Y, False)]
 
 
 async def test_a_value_that_is_no_boolean_the_string_true_included_gets_the_same_refusal_on_a_notice_too(
@@ -690,21 +701,14 @@ async def test_order_true_where_a_record_cannot_be_written_answers_that_it_was_n
     assert _files(h) == [] and caplog.text.count("request_record_failed") == 2
 
 
-def test_the_description_and_the_order_argument_say_it_on_every_ordinary_message_the_schema_does_not_require_it():
+def test_the_description_and_the_order_argument_default_order_to_false_and_do_not_require_it():
     _, description, properties, required = tools_mod.ACTION_TOOLS["tokenbar_send"]
-    assert properties["order"] == {"type": "boolean",
-                                   "description": "Say it on every ordinary message: true for a message that orders work "
+    assert properties["order"] == {"type": "boolean", "default": False,
+                                   "description": "Optional (defaults to false): true for a message that orders work "
                                                   "you will pay for on delivery, false for any other, a correction or "
                                                   "follow-up of an order included. A notice needs none."}
     assert required == ["to", "body"]
-    assert description.endswith(
-        "Answers accepted, held or refused with the reason. Say order on every ordinary message; one without it is "
-        "refused and nothing is sent. order: true when this message orders work from that account that you will pay for "
-        "once it is delivered: its later messages can then bring you a line that lists this order with its key, until "
-        "you pay it or 30 days pass. order: false for every other message, a correction or follow-up of an order you "
-        "already sent included: such a message brings no line. A notice needs no order. Not available inside a Tokenbar "
-        "peer chat (reply there by answering normally).")
-    assert "Leave it out" not in description
+    assert "order defaults to false" in description
 
 
 def test_the_refusal_and_the_two_answer_sentences_equal_the_openclaw_texts():

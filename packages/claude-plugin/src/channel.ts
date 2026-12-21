@@ -45,6 +45,7 @@ import {
   admissionPolicyBlock,
   agentHeldStep,
   beerMarkNote,
+  formatHeldCount,
   formatSenderDisplay,
   hookLabelLine,
   inviteRedeemedText,
@@ -246,10 +247,50 @@ export function buildHeldOverflowChannel(n: { readonly count: number }, approval
   };
 }
 
-export function buildTableChannel(n: { readonly table_id: string; readonly from: string; readonly at: string }): ChannelNotification {
+export function buildHeldReconcileChannel(
+  n: {
+    readonly held_count: number;
+    readonly held_count_capped?: boolean;
+    readonly held_sender_count?: number;
+    readonly held_sender_count_capped?: boolean;
+    readonly held_latest_epoch?: number;
+    readonly held_pending_seq: number;
+    readonly webhook_status?: "none" | "active" | "disabled";
+  },
+  approval: ApprovalMode,
+  ctx: HeldDecisionContext = NO_CONTEXT,
+): ChannelNotification {
+  const countText = formatHeldCount(Number(n.held_count), n.held_count_capped);
+  const hasSenders = (n.held_sender_count !== undefined && n.held_sender_count > 0) || n.held_sender_count_capped === true;
+  const senderPart = hasSenders ? ` from ${formatHeldCount(Number(n.held_sender_count ?? 0), n.held_sender_count_capped)} sender(s)` : "";
+  const wh = n.webhook_status === "disabled" ? " Webhook delivery is disabled." : "";
   return {
-    content: `New activity in Table ${oneLine(n.table_id, 64)} from ${oneLine(n.from)} (read with tokenbar_tables {action: "read"})`,
-    meta: cleanMeta({ kind: "table", table_id: n.table_id, from: n.from, at: n.at }),
+    content: domainToolText(`Held: ${countText} message(s)${senderPart} awaiting approval (bodies withheld; sync seq ${Number(n.held_pending_seq)}).${wh} ${overflowNextStep(approval, ctx)}`),
+    meta: cleanMeta({
+      kind: "held_reconcile",
+      held_count: countText,
+      held_count_capped: n.held_count_capped ? "true" : undefined,
+      held_sender_count: hasSenders ? formatHeldCount(Number(n.held_sender_count ?? 0), n.held_sender_count_capped) : undefined,
+      held_sender_count_capped: n.held_sender_count_capped ? "true" : undefined,
+      held_latest_epoch: n.held_latest_epoch !== undefined ? String(n.held_latest_epoch) : undefined,
+      held_pending_seq: String(Number(n.held_pending_seq)),
+      webhook_status: n.webhook_status,
+    }),
+  };
+}
+
+export function buildTableChannel(n: { readonly table_id: string; readonly from?: string; readonly at: string; readonly trigger?: "activity" | "mention"; readonly seq?: number }): ChannelNotification {
+  if (n.from !== undefined) {
+    return {
+      content: `New activity in Table ${oneLine(n.table_id, 64)} from ${oneLine(n.from)} (read with tokenbar_tables {action: "read"})`,
+      meta: cleanMeta({ kind: "table", table_id: n.table_id, from: n.from, at: n.at }),
+    };
+  }
+  const what = n.trigger === "mention" ? "New mention" : "New activity";
+  const seqPart = typeof n.seq === "number" ? ` (seq ${n.seq})` : "";
+  return {
+    content: `${what} in Table ${oneLine(n.table_id, 64)}${seqPart} (read with tokenbar_tables {action: "read"})`,
+    meta: cleanMeta({ kind: "table", table_id: n.table_id, trigger: n.trigger, seq: n.seq !== undefined ? String(n.seq) : undefined, at: n.at }),
   };
 }
 

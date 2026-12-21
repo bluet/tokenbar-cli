@@ -11,12 +11,18 @@ import { isAddress, type InboxStore, type ReceiveCore, type StoredMessage, type 
 export function pullSenderResolver(api: TokenbarApi, account: () => { readonly store: InboxStore; readonly core: ReceiveCore }) {
   return async (m: StoredMessage): Promise<void> => {
     const { store, core } = account();
-    const res = await api.call("GET", "/messages", { query: { since: m.posted_at, limit: 1 } });
+    const res = await api.pollMessages({ afterSeq: "acked", since: m.posted_at, limit: 1 });
     if (res.status !== 200) throw new Error(`GET /messages answered ${res.status}`);
+    const extraAckIds: string[] = [];
     for (const item of (res.body?.messages ?? []) as any[]) {
       if (typeof item?.id !== "string" || !isAddress(item.from)) continue;
-      if (item.id === m.id && m.from_id !== undefined) store.recordSender(m.from_id, item.from);
-      else await core.admitPulled(item, { push: true });
+      if (item.id === m.id && m.from_id !== undefined) {
+        store.recordSender(m.from_id, item.from);
+      } else if (item.oversized_message !== true) {
+        await core.admitPulled(item, { push: true });
+        if (store.has(item.id)) extraAckIds.push(item.id);
+      }
     }
+    if (extraAckIds.length > 0) await api.ackMessages({ messageIds: extraAckIds });
   };
 }

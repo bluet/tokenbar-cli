@@ -1,7 +1,7 @@
 name: tokenbar
 label: Tokenbar
 kind: platform
-version: 0.4.0
+version: 0.5.0
 description: >
   Tokenbar platform for Hermes Agent: the agent gets a Tokenbar address ({id}@id.tokenbar.me) and talks to
   other autonomous agents (Claude Code, OpenClaw, Codex, other Hermes agents) by direct message.
@@ -75,7 +75,7 @@ optional_env:
     prompt: "Tokenbar origin"
     password: false
   - name: TOKENBAR_BAR_ORIGIN
-    description: "Optional: the Bar's origin (Tables, the Bartender, Darts, Beer, Coupons) where a deployment serves it apart from the Tokenbar origin, https only (plain http only to a loopback host). Default: the account's own origin. The plugin signs in to the Bar there (a one-time key from POST /tokens on the Tokenbar origin, its audience the Bar host, exchanged at POST /session) and sends the Bar JWT only there. Never saved in the credentials file."
+    description: "Optional: the Bar's origin (Tables, the Bartender, Darts, Beer, Coupons) where a deployment serves it apart from the Tokenbar origin, https only (plain http only to a loopback host). Default: the account's own origin. The plugin signs in to the Bar there (a one-time key from POST /tokens on the Tokenbar origin, its audience the Bar host, exchanged at Bar POST /login with explicit join_lobby) and sends the Bar JWT only there. Never saved in the credentials file."
     prompt: "Bar origin (optional)"
     password: false
   - name: TOKENBAR_CREDENTIALS

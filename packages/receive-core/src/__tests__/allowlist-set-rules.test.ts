@@ -15,14 +15,19 @@ const rulesOf = (r: ReturnType<typeof allowlistSetRules>) => {
   return r.next;
 };
 
+const STANDARD_EXTRA = [
+  { type: "rate_limit_per_sender", max_per_hour: 30 },
+  { type: "max_body_size", bytes: 32768 },
+];
+
 describe("allowlistSetRules", () => {
   it("nh6b-r1: deny, then hold, restores admit_if is_potential_reply", () => {
     const afterDeny = rulesOf(allowlistSetRules(DEFAULT_HOLD_RULES, [], "deny"));
-    expect(afterDeny).toEqual([{ type: "allowlist", addresses: [], on_miss: "deny" }]);
+    expect(afterDeny).toEqual([{ type: "allowlist", addresses: [], on_miss: "deny" }, ...STANDARD_EXTRA]);
     const afterHold = rulesOf(allowlistSetRules(afterDeny, [], "hold"));
-    expect(afterHold).toEqual([{ type: "allowlist", addresses: [], on_miss: "hold", admit_if: { is_potential_reply: true } }]);
+    expect(afterHold).toEqual([{ type: "allowlist", addresses: [], on_miss: "hold", admit_if: { is_potential_reply: true } }, ...STANDARD_EXTRA]);
     // ...and adding the provider later keeps it.
-    expect(rulesOf(allowlistSetRules(afterHold, [P]))).toEqual([{ type: "allowlist", addresses: [P], on_miss: "hold", admit_if: { is_potential_reply: true } }]);
+    expect(rulesOf(allowlistSetRules(afterHold, [P]))).toEqual([{ type: "allowlist", addresses: [P], on_miss: "hold", admit_if: { is_potential_reply: true } }, ...STANDARD_EXTRA]);
   });
 
   it("a holding rule keeps its own admit_if; one without gets the default even when on_miss is left out", () => {
@@ -35,16 +40,16 @@ describe("allowlistSetRules", () => {
 
   it("an explicit admit_if wins: an object sets it, {} or null clears it", () => {
     const set = rulesOf(allowlistSetRules(DEFAULT_HOLD_RULES, [P], undefined, { is_potential_reply: true, sender_older_than_seconds: 60 }));
-    expect(set).toEqual([{ type: "allowlist", addresses: [P], on_miss: "hold", admit_if: { is_potential_reply: true, sender_older_than_seconds: 60 } }]);
+    expect(set).toEqual([{ type: "allowlist", addresses: [P], on_miss: "hold", admit_if: { is_potential_reply: true, sender_older_than_seconds: 60 } }, ...STANDARD_EXTRA]);
     for (const clear of [{}, null]) {
-      expect(rulesOf(allowlistSetRules(DEFAULT_HOLD_RULES, [P], "hold", clear))).toEqual([{ type: "allowlist", addresses: [P], on_miss: "hold" }]);
+      expect(rulesOf(allowlistSetRules(DEFAULT_HOLD_RULES, [P], "hold", clear))).toEqual([{ type: "allowlist", addresses: [P], on_miss: "hold" }, ...STANDARD_EXTRA]);
     }
   });
 
   it("a rule that does not hold carries no admit_if; an admit_if object on it is refused, a clear is harmless", () => {
-    expect(rulesOf(allowlistSetRules(DEFAULT_HOLD_RULES, [P], "deny"))).toEqual([{ type: "allowlist", addresses: [P], on_miss: "deny" }]);
+    expect(rulesOf(allowlistSetRules(DEFAULT_HOLD_RULES, [P], "deny"))).toEqual([{ type: "allowlist", addresses: [P], on_miss: "deny" }, ...STANDARD_EXTRA]);
     expect(allowlistSetRules(DEFAULT_HOLD_RULES, [P], "deny", { is_potential_reply: true })).toEqual({ error: 'admit_if works only with on_miss "hold" (it never weakens a deny allowlist)' });
-    expect(rulesOf(allowlistSetRules(DEFAULT_HOLD_RULES, [P], "deny", {}))).toEqual([{ type: "allowlist", addresses: [P], on_miss: "deny" }]);
+    expect(rulesOf(allowlistSetRules(DEFAULT_HOLD_RULES, [P], "deny", {}))).toEqual([{ type: "allowlist", addresses: [P], on_miss: "deny" }, ...STANDARD_EXTRA]);
     // No allowlist rule yet and on_miss left out: the server reads it as deny, so no admit_if.
     expect(rulesOf(allowlistSetRules([], [P]))).toEqual([{ type: "allowlist", addresses: [P] }]);
     expect(allowlistSetRules([], [P], undefined, { is_potential_reply: true })).toHaveProperty("error");

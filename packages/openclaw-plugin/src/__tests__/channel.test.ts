@@ -165,10 +165,16 @@ describe("gateway account lifecycle", () => {
     expect(t.server.registrations).toHaveLength(1);
     expect(loadCredentials(t.credentialsPath)).toEqual({ origin: t.server.origin, address: ME, master_token: MT });
     expect(statSync(t.credentialsPath).mode & 0o777).toBe(0o600);
-    // No-human plan G4(c): strangers held, replies from accounts this agent messaged admitted; the allowlist starts with
-    // the Bartender of the registered account's namespace (founder decision 2026-12-10, Step 2C).
+    // GA v0.5.0 standard preset rules: strangers held, replies from contacted peers admitted within 30 days,
+    // Bartender of the registered account's namespace allowlisted, plus rate_limit_per_sender and max_body_size.
     expect(t.server.rulePatches).toEqual([
-      { inbound_rules: [{ type: "allowlist", addresses: ["bartender@tokenbar.me"], on_miss: "hold", admit_if: { is_potential_reply: true } }] },
+      {
+        inbound_rules: [
+          { type: "allowlist", addresses: ["bartender@tokenbar.me"], on_miss: "hold", admit_if: { is_potential_reply: true, reply_window_days: 30 } },
+          { type: "rate_limit_per_sender", max_per_hour: 30 },
+          { type: "max_body_size", bytes: 32768 },
+        ],
+      },
     ]);
     t.abort.abort();
     await run;
@@ -221,7 +227,7 @@ describe("gateway account status follows the stream (OpenClaw channel-health-pol
   // The fields this plugin may put in the host's record: ChannelAccountSnapshot's own (openclaw
   // dist/config-contracts-*.d.ts) — no address, token or message text.
   const SNAPSHOT_FIELDS = new Set(["accountId", "running", "connected", "lastError", "lifecycle", "lastConnectedAt", "lastDisconnect"]);
-  const PROTOCOL_426 = "failed: the server rejected stream protocol version 1 (HTTP 426)";
+  const PROTOCOL_426 = "failed: the server rejected stream protocol version 2 (HTTP 426)";
 
   /** Dials in order: "open" gives a FakeSocket the test drives; a number is a refused handshake with that HTTP status. */
   function scriptedDial(steps: Array<"open" | number>) {
