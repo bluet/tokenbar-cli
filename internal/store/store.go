@@ -224,74 +224,30 @@ func (s *SQLiteStore) VerifyOrBindAccount(canonicalOrigin, address string) error
 	return nil
 }
 
-// ArchiveSQLiteStore rotates any existing state.db (along with -wal and -shm sidecars) in dir
-// into timestamped 0600 backups (state.db.bak.<ts>[.-wal|.-shm]) so replacing credentials with
-// a different account never mixes SQLite messages or cursors across identities.
-// Returns the backup path of state.db (or "" if no state.db existed).
-func ArchiveSQLiteStore(dir string) (string, error) {
+// RemoveSQLiteStore removes any existing local SQLite cache (state.db and its -wal/-shm sidecars)
+// from dir so switching a profile to a different account or origin starts from a clean local cache.
+func RemoveSQLiteStore(dir string) error {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
-		return "", nil
+		return nil
 	}
 	dbPath := filepath.Join(dir, sqliteDBFilename)
-	walPath := dbPath + "-wal"
-	shmPath := dbPath + "-shm"
-
-	st, err := os.Lstat(dbPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			_ = os.Remove(walPath)
-			_ = os.Remove(shmPath)
-			return "", nil
-		}
-		return "", fmt.Errorf("stat existing state.db: %w", err)
-	}
-	if st.Mode()&os.ModeSymlink != 0 || st.IsDir() {
-		return "", fmt.Errorf("refused to archive non-regular state.db at %s", dbPath)
-	}
-
-	// Best-effort WAL checkpoint so archived state.db is self-contained when possible.
-	if db, oErr := sql.Open("sqlite", dbPath); oErr == nil {
-		db.SetMaxOpenConns(1)
-		db.SetMaxIdleConns(1)
-		_, _ = db.Exec("PRAGMA busy_timeout=1000;")
-		_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
-		_ = db.Close()
-	}
-
-	ts := time.Now().Unix()
-	var backupBase string
-	for i := 0; i < 100; i++ {
-		cand := fmt.Sprintf("%s.bak.%d", dbPath, ts)
-		if i > 0 {
-			cand = fmt.Sprintf("%s.bak.%d.%d", dbPath, ts, i)
-		}
-		if _, lErr := os.Lstat(cand); errors.Is(lErr, os.ErrNotExist) {
-			backupBase = cand
-			break
-		}
-	}
-	if backupBase == "" {
-		return "", fmt.Errorf("failed to allocate unique state.db backup filename in %s", dir)
-	}
-
-	if err := os.Rename(dbPath, backupBase); err != nil {
-		return "", fmt.Errorf("archive state.db to %s: %w", backupBase, err)
-	}
-	_ = os.Chmod(backupBase, 0o600)
-
-	for _, suffix := range []string{"-wal", "-shm"} {
-		src := dbPath + suffix
-		if sSt, sErr := os.Lstat(src); sErr == nil && !sSt.IsDir() && sSt.Mode()&os.ModeSymlink == 0 {
-			dst := backupBase + suffix
-			if rErr := os.Rename(src, dst); rErr == nil {
-				_ = os.Chmod(dst, 0o600)
-			} else {
-				_ = os.Remove(src)
+	for _, path := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		st, err := os.Lstat(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
 			}
+			return fmt.Errorf("stat %s: %w", path, err)
+		}
+		if st.Mode()&os.ModeSymlink != 0 || st.IsDir() {
+			return fmt.Errorf("refused to remove non-regular store file %s", path)
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", path, err)
 		}
 	}
-	return backupBase, nil
+	return nil
 }
 
 // Pragmas returns the active journal_mode, synchronous level, and foreign_keys setting.

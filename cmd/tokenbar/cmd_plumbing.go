@@ -25,100 +25,23 @@ import (
 	"github.com/bluet/tokenbar-cli/internal/store"
 )
 
-const (
-	daemonSockPathFilename = "daemon.sockpath"
-	daemonCtrlFilename     = "daemon.ctrl.json"
-)
+const daemonSockPathFilename = "daemon.sockpath"
 
-type daemonControlPaths struct {
-	Socket    string `json:"socket"`
-	TokenFile string `json:"token_file"`
-	LockFile  string `json:"lock_file"`
-	PIDFile   string `json:"pid_file"`
-	LogFile   string `json:"log_file,omitempty"`
-}
-
-func loadPersistedDaemonCtrl(profileDir string) (daemonControlPaths, bool) {
-	var ctrl daemonControlPaths
-	if strings.TrimSpace(profileDir) == "" {
-		return ctrl, false
+func resolveDaemonSocketPath(profileDir, sockFlag string, usePersisted bool) (string, error) {
+	if sp := strings.TrimSpace(sockFlag); sp != "" {
+		return sp, nil
 	}
-	ctrlPath := filepath.Join(profileDir, daemonCtrlFilename)
-	if st, err := os.Lstat(ctrlPath); err == nil && !st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
-		if raw, rErr := os.ReadFile(ctrlPath); rErr == nil {
-			if json.Unmarshal(raw, &ctrl) == nil && strings.TrimSpace(ctrl.Socket) != "" {
-				return ctrl, true
-			}
-		}
-	}
-	metaPath := filepath.Join(profileDir, daemonSockPathFilename)
-	if st, err := os.Lstat(metaPath); err == nil && !st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
-		if raw, rErr := os.ReadFile(metaPath); rErr == nil {
-			if persisted := strings.TrimSpace(string(raw)); persisted != "" {
-				ctrl.Socket = persisted
-				return ctrl, true
-			}
-		}
-	}
-	return ctrl, false
-}
-
-func resolveDaemonControlPaths(profileDir, sockFlag, tokenFlag, lockFlag, pidFlag string, usePersisted bool) (daemonControlPaths, error) {
-	var persisted daemonControlPaths
-	var hasPersisted bool
 	if usePersisted && strings.TrimSpace(profileDir) != "" {
-		persisted, hasPersisted = loadPersistedDaemonCtrl(profileDir)
-	}
-
-	sp := strings.TrimSpace(sockFlag)
-	if sp == "" && hasPersisted && strings.TrimSpace(persisted.Socket) != "" {
-		sp = strings.TrimSpace(persisted.Socket)
-	}
-	if sp == "" {
-		var err error
-		sp, err = store.ProfileSocketPath(profileDir)
-		if err != nil {
-			return daemonControlPaths{}, err
+		metaPath := filepath.Join(profileDir, daemonSockPathFilename)
+		if st, err := os.Lstat(metaPath); err == nil && !st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
+			if raw, rErr := os.ReadFile(metaPath); rErr == nil {
+				if persisted := strings.TrimSpace(string(raw)); persisted != "" {
+					return persisted, nil
+				}
+			}
 		}
 	}
-
-	defaultCtrlDir := profileDir
-	if strings.TrimSpace(defaultCtrlDir) == "" {
-		defaultCtrlDir = filepath.Dir(sp)
-	}
-
-	tp := strings.TrimSpace(tokenFlag)
-	if tp == "" && hasPersisted && strings.TrimSpace(persisted.TokenFile) != "" && (strings.TrimSpace(sockFlag) == "" || persisted.Socket == sp) {
-		tp = strings.TrimSpace(persisted.TokenFile)
-	}
-	if tp == "" {
-		tp = filepath.Join(defaultCtrlDir, "daemon.token")
-	}
-
-	lp := strings.TrimSpace(lockFlag)
-	if lp == "" && hasPersisted && strings.TrimSpace(persisted.LockFile) != "" && (strings.TrimSpace(sockFlag) == "" || persisted.Socket == sp) {
-		lp = strings.TrimSpace(persisted.LockFile)
-	}
-	if lp == "" {
-		lp = filepath.Join(defaultCtrlDir, "daemon.lock")
-	}
-
-	pp := strings.TrimSpace(pidFlag)
-	if pp == "" && hasPersisted && strings.TrimSpace(persisted.PIDFile) != "" && (strings.TrimSpace(sockFlag) == "" || persisted.Socket == sp) {
-		pp = strings.TrimSpace(persisted.PIDFile)
-	}
-	if pp == "" {
-		pp = filepath.Join(defaultCtrlDir, "daemon.pid")
-	}
-
-	logPath := filepath.Join(defaultCtrlDir, "daemon.log")
-	return daemonControlPaths{
-		Socket:    sp,
-		TokenFile: tp,
-		LockFile:  lp,
-		PIDFile:   pp,
-		LogFile:   logPath,
-	}, nil
+	return store.ProfileSocketPath(profileDir)
 }
 
 func stripEnvVars(env []string, names ...string) []string {
@@ -140,12 +63,12 @@ func notifyDaemonReload(ctx context.Context, profileDir string, stderr io.Writer
 	if strings.TrimSpace(profileDir) == "" {
 		return false
 	}
-	ctrl, err := resolveDaemonControlPaths(profileDir, "", "", "", "", true)
+	sp, err := resolveDaemonSocketPath(profileDir, "", true)
 	if err != nil {
 		return false
 	}
-	lockHeld := daemon.IsLockHeld(ctrl.LockFile)
-	tok, err := ipc.LoadCapabilityToken(ctrl.TokenFile)
+	lockHeld := daemon.IsLockHeld(filepath.Join(profileDir, "daemon.lock"))
+	tok, err := ipc.LoadCapabilityToken(filepath.Join(profileDir, "daemon.token"))
 	if err != nil {
 		if lockHeld && stderr != nil {
 			fmt.Fprintf(stderr, "warning: daemon appears to be running for %s but capability token could not be loaded: %s\n",
@@ -155,11 +78,11 @@ func notifyDaemonReload(ctx context.Context, profileDir string, stderr io.Writer
 	}
 	reloadCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	cli, err := ipc.Dial(reloadCtx, ctrl.Socket, tok, "tokenbar-reload")
+	cli, err := ipc.Dial(reloadCtx, sp, tok, "tokenbar-reload")
 	if err != nil {
 		if stderr != nil && (lockHeld || (!errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED))) {
 			fmt.Fprintf(stderr, "warning: failed to notify running daemon on %s to reload credentials: %s\n",
-				ctrl.Socket, protocol.RedactSecrets(err.Error()))
+				sp, protocol.RedactSecrets(err.Error()))
 		}
 		return false
 	}
@@ -168,7 +91,7 @@ func notifyDaemonReload(ctx context.Context, profileDir string, stderr io.Writer
 	if err := cli.Call(reloadCtx, "daemon.reload", map[string]any{}, &res); err != nil {
 		if stderr != nil {
 			fmt.Fprintf(stderr, "warning: running daemon on %s failed to reload credentials: %s\n",
-				ctrl.Socket, protocol.RedactSecrets(err.Error()))
+				sp, protocol.RedactSecrets(err.Error()))
 		}
 		return false
 	}
@@ -499,15 +422,23 @@ Subcommands:
 	}
 
 	usePersisted := sub == "status" || sub == "stop"
-	ctrl, err := resolveDaemonControlPaths(profileDir, *sockPath, *tokenPath, *lockPath, *pidPath, usePersisted)
+	sp, err := resolveDaemonSocketPath(profileDir, *sockPath, usePersisted)
 	if err != nil {
 		return err
 	}
-	sp := ctrl.Socket
-	tp := ctrl.TokenFile
-	lp := ctrl.LockFile
-	pp := ctrl.PIDFile
-	logPath := ctrl.LogFile
+	tp := strings.TrimSpace(*tokenPath)
+	if tp == "" {
+		tp = filepath.Join(profileDir, "daemon.token")
+	}
+	lp := strings.TrimSpace(*lockPath)
+	if lp == "" {
+		lp = filepath.Join(profileDir, "daemon.lock")
+	}
+	pp := strings.TrimSpace(*pidPath)
+	if pp == "" {
+		pp = filepath.Join(profileDir, "daemon.pid")
+	}
+	logPath := filepath.Join(profileDir, "daemon.log")
 
 	if sub == "status" {
 		probe, pErr := daemon.Probe(ctx, sp, tp)
@@ -762,18 +693,6 @@ Subcommands:
 	if err := store.WritePrivateFileAtomic(sockPathMeta, []byte(srv.SocketPath()+"\n")); err == nil {
 		defer func() { _ = os.Remove(sockPathMeta) }()
 	}
-	ctrlMetaPath := filepath.Join(profileDir, daemonCtrlFilename)
-	if ctrlBytes, mErr := json.Marshal(daemonControlPaths{
-		Socket:    srv.SocketPath(),
-		TokenFile: srv.TokenPath(),
-		LockFile:  lp,
-		PIDFile:   pp,
-		LogFile:   logPath,
-	}); mErr == nil {
-		if err := store.WritePrivateFileAtomic(ctrlMetaPath, ctrlBytes); err == nil {
-			defer func() { _ = os.Remove(ctrlMetaPath) }()
-		}
-	}
 
 	startOrRestartStream()
 
@@ -823,22 +742,15 @@ func cmdAttach(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		if err != nil {
 			return err
 		}
-		ctrl, err := resolveDaemonControlPaths(profileDir, sp, tp, "", "", true)
+		sp, err = resolveDaemonSocketPath(profileDir, "", true)
 		if err != nil {
 			return err
 		}
-		sp = ctrl.Socket
-		tp = ctrl.TokenFile
-	} else if tp == "" {
-		// Check if active profile persisted a token path for this socket before falling back to socket dir.
-		if profileDir, pErr := g.resolveStateDir(); pErr == nil {
-			if ctrl, cErr := resolveDaemonControlPaths(profileDir, sp, "", "", "", true); cErr == nil {
-				tp = ctrl.TokenFile
-			}
-		}
 		if tp == "" {
-			tp = filepath.Join(filepath.Dir(sp), "daemon.token")
+			tp = filepath.Join(profileDir, "daemon.token")
 		}
+	} else if tp == "" {
+		tp = filepath.Join(filepath.Dir(sp), "daemon.token")
 	}
 	tok, err := ipc.LoadCapabilityToken(tp)
 	if err != nil {

@@ -231,7 +231,7 @@ func TestAccountIdentityIsolationAndMessageViewAuthOrder(t *testing.T) {
 	}
 }
 
-func TestForceImportAndRegisterRotateSQLiteState(t *testing.T) {
+func TestForceImportAndRegisterClearSQLiteState(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/register":
@@ -266,9 +266,24 @@ func TestForceImportAndRegisterRotateSQLiteState(t *testing.T) {
 	if err := st.VerifyOrBindAccount(srv.URL, "alice@id.tokenbar.me"); err != nil {
 		t.Fatalf("bind alice: %v", err)
 	}
+	if _, err := st.PersistMessage(protocol.InboxItem{ID: "msg-alice-old", From: "x@id.tokenbar.me", Body: "old", InboxSeq: 1}); err != nil {
+		t.Fatalf("seed msg: %v", err)
+	}
 	_ = st.Close()
 
-	// profile import --force switching to bob@id.tokenbar.me rotates state.db!
+	assertNoStateDBOrBackups := func(label string) {
+		t.Helper()
+		for _, name := range []string{"state.db", "state.db-wal", "state.db-shm"} {
+			if _, err := os.Stat(filepath.Join(stateDir, name)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("%s: expected %s to be removed, stat err=%v", label, name, err)
+			}
+		}
+		if matches, _ := filepath.Glob(filepath.Join(stateDir, "state.db.bak.*")); len(matches) != 0 {
+			t.Fatalf("%s: expected no state.db.bak.* clutter, found %v", label, matches)
+		}
+	}
+
+	// profile import --force switching to bob@id.tokenbar.me removes old local state.db cache cleanly.
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"profile", "import", "--state-dir", stateDir, "--origin", srv.URL, "--address", "bob@id.tokenbar.me", "--token-stdin", "--force", "--json"}, strings.NewReader("tbk_bob\n"), &stdout, &stderr); code != ExitOK {
 		t.Fatalf("profile import --force exit=%d stderr=%s", code, stderr.String())
@@ -277,26 +292,19 @@ func TestForceImportAndRegisterRotateSQLiteState(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &impResp); err != nil {
 		t.Fatalf("decode import json: %v", err)
 	}
-	dbBak, _ := impResp["state_db_backup_file"].(string)
-	if dbBak == "" {
-		t.Fatalf("expected state_db_backup_file on account switch, got %+v", impResp)
+	if _, hasBak := impResp["state_db_backup_file"]; hasBak {
+		t.Fatalf("unexpected state_db_backup_file in import response: %+v", impResp)
 	}
-	info, err := os.Stat(dbBak)
-	if err != nil {
-		t.Fatalf("state_db_backup_file missing: %v", err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("state_db_backup_file mode=%o want=0600", info.Mode().Perm())
-	}
+	assertNoStateDBOrBackups("profile import --force")
 
 	// Bob's inbox now succeeds cleanly against a fresh DB!
 	stdout.Reset()
 	stderr.Reset()
 	if code := run([]string{"inbox", "--state-dir", stateDir, "--json"}, nil, &stdout, &stderr); code != ExitOK {
-		t.Fatalf("bob inbox after rotate exit=%d stderr=%s", code, stderr.String())
+		t.Fatalf("bob inbox after reset exit=%d stderr=%s", code, stderr.String())
 	}
 
-	// register --force switching to carol@id.tokenbar.me also rotates state.db!
+	// register --force switching to carol@id.tokenbar.me also removes old state.db cache cleanly.
 	stdout.Reset()
 	stderr.Reset()
 	if code := run([]string{"register", "--state-dir", stateDir, "--origin", srv.URL, "--force", "--json"}, nil, &stdout, &stderr); code != ExitOK {
@@ -306,11 +314,19 @@ func TestForceImportAndRegisterRotateSQLiteState(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &regResp); err != nil {
 		t.Fatalf("decode register json: %v", err)
 	}
-	if regResp["state_db_backup_file"] == nil || regResp["state_db_backup_file"] == "" {
-		t.Fatalf("expected state_db_backup_file on register --force account switch, got %+v", regResp)
+	if _, hasBak := regResp["state_db_backup_file"]; hasBak {
+		t.Fatalf("unexpected state_db_backup_file in register response: %+v", regResp)
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("register --json must not emit plain-text stderr warnings, got %q", stderr.String())
+	}
+	assertNoStateDBOrBackups("register --force")
+
+	// Carol's inbox succeeds cleanly against a fresh DB!
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"inbox", "--state-dir", stateDir, "--json"}, nil, &stdout, &stderr); code != ExitOK {
+		t.Fatalf("carol inbox after reset exit=%d stderr=%s", code, stderr.String())
 	}
 }
 
@@ -546,37 +562,29 @@ func TestFlagInjectionGroupHelpAndJSONBoolAliases(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("save creds: %v", err)
 	}
-	secretFile := filepath.Join(stateDir, "secret.txt")
-	_ = os.WriteFile(secretFile, []byte("top-secret-file"), 0o600)
+	bodyFile := filepath.Join(stateDir, "body.txt")
+	_ = os.WriteFile(bodyFile, []byte("from-body-file"), 0o600)
 
-	// 1. Flag injection: --body-file=... after positional <to> MUST be refused with exit 2!
+	// 1. Interspersed --body-file=<path> works naturally after positional <to>.
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"send", "--state-dir", stateDir, "alice@id.tokenbar.me", "--body-file=" + secretFile}, nil, &stdout, &stderr); code != ExitUsage {
-		t.Fatalf("body-file injection exit=%d want=%d stderr=%s", code, ExitUsage, stderr.String())
+	if code := run([]string{"send", "--state-dir", stateDir, "alice@id.tokenbar.me", "--body-file=" + bodyFile}, nil, &stdout, &stderr); code != ExitOK {
+		t.Fatalf("interspersed --body-file= exit=%d want=0 stderr=%s", code, stderr.String())
+	}
+	if sentBody != "from-body-file" {
+		t.Fatalf("expected body from file, got %q", sentBody)
 	}
 
 	// 2. With `--`, `--body-file=...` is sent as literal body text!
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"send", "--state-dir", stateDir, "alice@id.tokenbar.me", "--", "--body-file=" + secretFile}, nil, &stdout, &stderr); code != ExitOK {
+	if code := run([]string{"send", "--state-dir", stateDir, "alice@id.tokenbar.me", "--", "--body-file=" + bodyFile}, nil, &stdout, &stderr); code != ExitOK {
 		t.Fatalf("escaped literal body exit=%d stderr=%s", code, stderr.String())
 	}
-	if sentBody != "--body-file="+secretFile {
+	if sentBody != "--body-file="+bodyFile {
 		t.Fatalf("expected literal body, got %q", sentBody)
 	}
 
-	// 3. --body-file pointing at credentials.json or daemon.token MUST be refused!
-	tokFile := filepath.Join(stateDir, "daemon.token")
-	_ = os.WriteFile(tokFile, []byte("tok"), 0o600)
-	for _, sensitive := range []string{credsPath, tokFile} {
-		stdout.Reset()
-		stderr.Reset()
-		if code := run([]string{"send", "--state-dir", stateDir, "--body-file", sensitive, "alice@id.tokenbar.me"}, nil, &stdout, &stderr); code != ExitUsage {
-			t.Fatalf("sensitive --body-file %s exit=%d want=%d stderr=%s", sensitive, code, ExitUsage, stderr.String())
-		}
-	}
-
-	// 4. `bar say lobby --body "--no-bar"` MUST work (NOT falsely rejected by hasNoBarFlag prescan)!
+	// 3. `bar say lobby --body "--no-bar"` MUST work (NOT falsely rejected by hasNoBarFlag prescan)!
 	stdout.Reset()
 	stderr.Reset()
 	if code := run([]string{"bar", "say", "lobby", "--state-dir", stateDir, "--body", "--no-bar"}, nil, &stdout, &stderr); code != ExitOK {
@@ -799,9 +807,9 @@ func TestProfileRemoveBlockedWhileDaemonRunning(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(profDir, "credentials.json")); err != nil {
 		t.Fatalf("profile directory must NOT be deleted while daemon is running: %v", err)
 	}
-	// Lifecycle lock should be stored outside profiles/busy under baseDir/.locks/busy.lock.
-	if _, err := os.Stat(filepath.Join(baseDir, ".locks", "busy.lock")); err != nil {
-		t.Fatalf("expected external profile lifecycle lock at .locks/busy.lock: %v", err)
+	// No external .locks/ directory should be created.
+	if _, err := os.Stat(filepath.Join(baseDir, ".locks")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no .locks directory, stat err=%v", err)
 	}
 }
 

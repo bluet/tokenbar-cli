@@ -95,16 +95,8 @@ Flags:
 		}
 	}
 
-	// Acquire per-profile lifecycle lock (outside profileDir, shared with profile remove)
-	// and credentials flock covering overwrite check -> writability check ->
-	// backup (before remote register) -> POST /register -> atomic save -> state.db rotation.
-	if !g.usesDetachedCredentials() {
-		lifeLock, err := store.AcquireProfileLifecycleLock(profileDir)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = lifeLock.Release() }()
-	}
+	// Acquire per-profile credentials flock covering overwrite check -> writability check ->
+	// backup (before remote register) -> POST /register -> atomic save -> state.db cleanup.
 	credLock, err := store.AcquireCredentialsLock(credsFile)
 	if err != nil {
 		return err
@@ -170,15 +162,13 @@ Flags:
 		return fmt.Errorf("registered %s remotely, but failed to save credentials to %s: %w", res.Account.Address, credsFile, err)
 	}
 
-	var dbBackupPath string
 	if hadExisting && !g.usesDetachedCredentials() {
 		switchingAccount := prevLoadErr != nil || prevCreds == nil ||
 			!strings.EqualFold(strings.TrimSpace(prevCreds.Address), strings.TrimSpace(newCreds.Address)) ||
 			!sameCanonicalOrigin(prevCreds.Origin, newCreds.Origin)
 		if switchingAccount {
-			dbBackupPath, err = store.ArchiveSQLiteStore(profileDir)
-			if err != nil {
-				return fmt.Errorf("registered %s, saved credentials, but failed to rotate previous state.db: %w", res.Account.Address, err)
+			if err := store.RemoveSQLiteStore(profileDir); err != nil {
+				return fmt.Errorf("registered %s, saved credentials, but failed to clear previous state.db: %w", res.Account.Address, err)
 			}
 		}
 	}
@@ -204,9 +194,6 @@ Flags:
 		}
 		if backupPath != "" {
 			out["backup_file"] = backupPath
-		}
-		if dbBackupPath != "" {
-			out["state_db_backup_file"] = dbBackupPath
 		}
 		return writeJSON(stdout, out)
 	}
@@ -612,13 +599,6 @@ Flags:
 		return usageErr(err.Error())
 	}
 
-	if !g.usesDetachedCredentials() {
-		lifeLock, err := store.AcquireProfileLifecycleLock(profileDir)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = lifeLock.Release() }()
-	}
 	credLock, err := store.AcquireCredentialsLock(credsFile)
 	if err != nil {
 		return err
@@ -660,15 +640,13 @@ Flags:
 	if err := store.SaveCredentials(credsFile, newCreds); err != nil {
 		return err
 	}
-	var dbBackupPath string
 	if hadExisting && !g.usesDetachedCredentials() {
 		switchingAccount := prevLoadErr != nil || prevCreds == nil ||
 			!strings.EqualFold(strings.TrimSpace(prevCreds.Address), strings.TrimSpace(newCreds.Address)) ||
 			!sameCanonicalOrigin(prevCreds.Origin, newCreds.Origin)
 		if switchingAccount {
-			dbBackupPath, err = store.ArchiveSQLiteStore(profileDir)
-			if err != nil {
-				return fmt.Errorf("imported %s, saved credentials, but failed to rotate previous state.db: %w", addr, err)
+			if err := store.RemoveSQLiteStore(profileDir); err != nil {
+				return fmt.Errorf("imported %s, saved credentials, but failed to clear previous state.db: %w", addr, err)
 			}
 		}
 	}
@@ -695,9 +673,6 @@ Flags:
 		}
 		if backupPath != "" {
 			out["backup_file"] = backupPath
-		}
-		if dbBackupPath != "" {
-			out["state_db_backup_file"] = dbBackupPath
 		}
 		return writeJSON(stdout, out)
 	}
@@ -743,19 +718,6 @@ This deletes local files ONLY; it does not delete your remote Tokenbar account.`
 	if err != nil {
 		return err
 	}
-	// If baseDir itself does not exist, avoid creating .locks/ just to return 404.
-	if _, err := os.Lstat(baseDir); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return notFoundErr(fmt.Sprintf("local profile %q does not exist", name))
-		}
-		return err
-	}
-
-	lifeLock, err := store.AcquireProfileLifecycleLock(dir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lifeLock.Release() }()
 
 	st, err := os.Lstat(dir)
 	if err != nil {
@@ -767,18 +729,17 @@ This deletes local files ONLY; it does not delete your remote Tokenbar account.`
 	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
 		return fmt.Errorf("refused to remove non-directory profile path %s", dir)
 	}
-	// Refuse removing a profile while its daemon holds the instance lock (check default and persisted lock paths).
-	lockPaths := []string{filepath.Join(dir, "daemon.lock")}
-	if ctrl, ok := loadPersistedDaemonCtrl(dir); ok && strings.TrimSpace(ctrl.LockFile) != "" && ctrl.LockFile != lockPaths[0] {
-		lockPaths = append(lockPaths, ctrl.LockFile)
+	credLock, err := store.AcquireCredentialsLock(filepath.Join(dir, "credentials.json"))
+	if err != nil {
+		return err
 	}
-	for _, lp := range lockPaths {
-		if daemon.IsLockHeld(lp) {
-			return &CLIError{
-				ExitCode: ExitConflict,
-				Code:     "daemon_running",
-				Message:  fmt.Sprintf("cannot remove local profile %q while its daemon is running; run 'tokenbar daemon stop --profile %s' first", name, name),
-			}
+	defer func() { _ = credLock.Release() }()
+	// Refuse removing a profile while its daemon holds the instance lock.
+	if daemon.IsLockHeld(filepath.Join(dir, "daemon.lock")) {
+		return &CLIError{
+			ExitCode: ExitConflict,
+			Code:     "daemon_running",
+			Message:  fmt.Sprintf("cannot remove local profile %q while its daemon is running; run 'tokenbar daemon stop --profile %s' first", name, name),
 		}
 	}
 	if err := os.RemoveAll(dir); err != nil {

@@ -149,12 +149,6 @@ func reorderFlagsFirst(fs *flag.FlagSet, args []string) ([]string, error) {
 			continue
 		}
 		if hasValue {
-			// Defense against flag injection in positional [body] slots (e.g. `send <to> "$BODY"`
-			// where $BODY="--body-file=/path/to/secret"): reject unescaped --body-file=... after
-			// any positional argument unless preceded by literal "--".
-			if name == "body-file" && len(pos) > 0 {
-				return nil, usageErr("refused --body-file=... after positional argument (flag injection protection); place --body-file before positional args, use '--body-file <path>', or pass '--' before literal body text")
-			}
 			flags = append(flags, arg)
 			continue
 		}
@@ -852,26 +846,6 @@ func readLimitedStdin(ctx context.Context, stdin io.Reader, maxBytes int64, labe
 	}
 }
 
-func isSensitiveTokenbarFile(path string) bool {
-	checkBase := func(p string) bool {
-		base := strings.ToLower(filepath.Base(filepath.Clean(p)))
-		if base == "credentials.json" || base == "daemon.token" {
-			return true
-		}
-		if strings.HasPrefix(base, "credentials.json.bak.") || strings.HasPrefix(base, "credentials.pending.") {
-			return true
-		}
-		return false
-	}
-	if checkBase(path) {
-		return true
-	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil && checkBase(resolved) {
-		return true
-	}
-	return false
-}
-
 // bodyOptions configures explicit-stdin-only body resolution.
 type bodyOptions struct {
 	ctx          context.Context
@@ -928,9 +902,6 @@ func resolveBody(opts bodyOptions) (body string, provided bool, err error) {
 		path := strings.TrimSpace(opts.bodyFile)
 		if path == "" {
 			return "", false, usageErrorf("%s: --body-file path is empty", opts.cmdName)
-		}
-		if isSensitiveTokenbarFile(path) {
-			return "", false, usageErrorf("%s: refused to read sensitive Tokenbar file %q via --body-file", opts.cmdName, path)
 		}
 		raw, rErr := readLimitedFile(path, maxBodyInputBytes)
 		if rErr != nil {
