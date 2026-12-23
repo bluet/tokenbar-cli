@@ -1,0 +1,1834 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/bluet/tokenbar-cli/internal/protocol"
+	"github.com/bluet/tokenbar-cli/internal/store"
+)
+
+const (
+	// Version is reported in the User-Agent header.
+	Version = "0.6.0-cli.1"
+
+	defaultTimeout         = 15 * time.Second
+	jwtRefreshMarginSec    = 120
+	barJWTRefreshMarginSec = 300
+	maxResponseBodyBytes   = 16*1024*1024 + 64*1024 // 16 MiB + headroom
+)
+
+// ErrNotRegistered indicates no local credentials are configured.
+var ErrNotRegistered = errors.New("no Tokenbar credentials configured; run register first")
+
+// APIError wraps a non-2xx upstream HTTP response with RFC 9457 Problem Details.
+type APIError struct {
+	Status     int
+	Problem    protocol.ProblemDetails
+	RetryAfter int
+	ReceiptID  string
+}
+
+func (e *APIError) Error() string {
+	return protocol.RedactSecrets(e.Problem.Error())
+}
+
+// Config configures a Tokenbar REST + WS client.
+type Config struct {
+	APIOrigin   string
+	BarOrigin   string
+	Credentials *store.Credentials
+	HTTPClient  *http.Client
+	UserAgent   string
+}
+
+// Client is a thread-safe Tokenbar v0.6.0 L1/L2/L3 REST client.
+// By default (ADR-001 single-origin), Bar routes run on APIOrigin under /bar/* using the Platform JWT directly.
+// When a distinct BarOrigin is explicitly configured (legacy split-host fallback, e.g. https://bar.tokenbar.io),
+// strict I2 split-host credential isolation is enforced: Platform JWTs are ONLY sent to APIOrigin and Bar JWTs ONLY to BarOrigin.
+type Client struct {
+	httpClient *http.Client
+	reqTimeout time.Duration
+	userAgent  string
+
+	mu             sync.Mutex
+	apiOrigin      string
+	barOrigin      string
+	unifiedBar     bool
+	creds          *store.Credentials
+	credsGen       uint64
+	platformJWT    string
+	platformJWTExp int64
+	barJWT         string
+	barJWTExp      int64
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+// CanonicalizeOrigin validates and canonicalizes an origin strictly to scheme://host[:port].
+// It forbids userinfo, paths (other than optional trailing "/"), queries, fragments, and non-HTTPS schemes for non-loopback hosts.
+func CanonicalizeOrigin(raw string) (string, error) {
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", errors.New("origin contains control character")
+		}
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", errors.New("origin is empty")
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return "", fmt.Errorf("unsupported origin scheme %q (expected https or loopback http)", u.Scheme)
+	}
+	if u.Opaque != "" {
+		return "", errors.New("origin must use hierarchical scheme://host[:port] syntax")
+	}
+	if u.User != nil {
+		return "", errors.New("origin must not contain userinfo")
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", fmt.Errorf("origin must not contain path %q", u.Path)
+	}
+	if u.RawQuery != "" || strings.Contains(s, "?") {
+		return "", errors.New("origin must not contain query parameters")
+	}
+	if u.Fragment != "" || strings.Contains(s, "#") {
+		return "", errors.New("origin must not contain fragment")
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return "", errors.New("origin missing host")
+	}
+	if !isLoopbackHost(host) && scheme != "https" {
+		return "", fmt.Errorf("non-loopback origin %q must use https scheme", host)
+	}
+	port := u.Port()
+	if port != "" {
+		p, err := strconv.Atoi(port)
+		if err != nil || p < 1 || p > 65535 {
+			return "", fmt.Errorf("invalid origin port %q", port)
+		}
+		if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+			port = ""
+		}
+	}
+	var hostPort string
+	if port != "" {
+		hostPort = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		hostPort = "[" + host + "]"
+	} else {
+		hostPort = host
+	}
+	return scheme + "://" + hostPort, nil
+}
+
+func resolveClientOrigins(rawAPI, rawBar string, creds *store.Credentials) (apiOrigin, barOrigin string, unifiedBar bool, err error) {
+	rawAPI = strings.TrimSpace(rawAPI)
+	if rawAPI == "" {
+		if creds != nil && strings.TrimSpace(creds.Origin) != "" {
+			rawAPI = creds.Origin
+		} else {
+			rawAPI = protocol.DefaultAPIOrigin
+		}
+	}
+	apiOrigin, err = CanonicalizeOrigin(rawAPI)
+	if err != nil {
+		return "", "", false, fmt.Errorf("invalid api origin: %w", err)
+	}
+
+	rawBar = strings.TrimSpace(rawBar)
+	if rawBar == "" && creds != nil && strings.TrimSpace(creds.BarOrigin) != "" {
+		rawBar = creds.BarOrigin
+	}
+	if rawBar == "" {
+		// ADR-001 default: unified single-origin mode (/bar/* on apiOrigin with Platform JWT).
+		return apiOrigin, apiOrigin, true, nil
+	}
+
+	barOrigin, err = CanonicalizeOrigin(rawBar)
+	if err != nil {
+		return "", "", false, fmt.Errorf("invalid bar origin: %w", err)
+	}
+	if barOrigin == apiOrigin {
+		return apiOrigin, apiOrigin, true, nil
+	}
+
+	apiURL, _ := url.Parse(apiOrigin)
+	barURL, _ := url.Parse(barOrigin)
+	apiHost := strings.ToLower(apiURL.Hostname())
+	barHost := strings.ToLower(barURL.Hostname())
+	if apiHost == barHost && !isLoopbackHost(apiHost) {
+		return "", "", false, fmt.Errorf("I2 split-host isolation violation: api origin (%s) and bar origin (%s) must not share a non-loopback host on different ports", apiOrigin, barOrigin)
+	}
+	return apiOrigin, barOrigin, false, nil
+}
+
+// New constructs a Client with strict no-redirect HTTP transport.
+// Defaults to ADR-001 unified single-origin mode (/bar/* with Platform JWT); enforces strict I2
+// split-host isolation whenever a distinct BarOrigin is configured.
+func New(cfg Config) (*Client, error) {
+	apiOrigin, barOrigin, unifiedBar, err := resolveClientOrigins(cfg.APIOrigin, cfg.BarOrigin, cfg.Credentials)
+	if err != nil {
+		return nil, err
+	}
+
+	reqTimeout := defaultTimeout
+	hc := cfg.HTTPClient
+	if hc == nil {
+		hc = &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	} else {
+		// Copy client to guarantee redirects are never followed with credentials
+		// and per-request context timeouts govern normal vs long-poll calls.
+		cp := *hc
+		if cp.Timeout > 0 {
+			reqTimeout = cp.Timeout
+			cp.Timeout = 0
+		}
+		cp.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		hc = &cp
+	}
+
+	ua := cfg.UserAgent
+	if ua == "" {
+		ua = "tokenbar-cli/" + Version
+	}
+
+	c := &Client{
+		apiOrigin:  apiOrigin,
+		barOrigin:  barOrigin,
+		unifiedBar: unifiedBar,
+		httpClient: hc,
+		reqTimeout: reqTimeout,
+		userAgent:  ua,
+	}
+	if cfg.Credentials != nil {
+		cp := *cfg.Credentials
+		c.creds = &cp
+	}
+	return c, nil
+}
+
+func (c *Client) originSnapshot() (apiOrigin, barOrigin string, unifiedBar bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.apiOrigin, c.barOrigin, c.unifiedBar
+}
+
+func (c *Client) originSnapshotWithGen() (apiOrigin, barOrigin string, unifiedBar bool, gen uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.apiOrigin, c.barOrigin, c.unifiedBar, c.credsGen
+}
+
+// APIOrigin returns the configured L1/L2 API origin.
+func (c *Client) APIOrigin() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.apiOrigin
+}
+
+// BarOrigin returns the configured L3 Bar origin (equals APIOrigin in ADR-001 unified mode).
+func (c *Client) BarOrigin() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.barOrigin
+}
+
+// UnifiedBar reports whether Bar requests use ADR-001 single-origin (/bar/* with Platform JWT).
+func (c *Client) UnifiedBar() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.unifiedBar
+}
+
+// ReloadCredentials replaces in-memory credentials and origin routing atomically (clearing cached JWTs).
+func (c *Client) ReloadCredentials(creds store.Credentials) error {
+	apiOrigin, barOrigin, unifiedBar, err := resolveClientOrigins(creds.Origin, creds.BarOrigin, &creds)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cp := creds
+	c.credsGen++
+	c.apiOrigin = apiOrigin
+	c.barOrigin = barOrigin
+	c.unifiedBar = unifiedBar
+	c.creds = &cp
+	c.platformJWT = ""
+	c.platformJWTExp = 0
+	c.barJWT = ""
+	c.barJWTExp = 0
+	return nil
+}
+
+// Address returns the configured account address, or empty string if unregistered.
+func (c *Client) Address() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.creds == nil {
+		return ""
+	}
+	return c.creds.Address
+}
+
+// SetCredentials replaces the in-memory credentials and clears cached JWTs (or seeds an initial JWT).
+func (c *Client) SetCredentials(creds store.Credentials, jwt string, jwtExpiresEpoch int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cp := creds
+	c.credsGen++
+	c.creds = &cp
+	c.platformJWT = jwt
+	c.platformJWTExp = jwtExpiresEpoch
+	c.barJWT = ""
+	c.barJWTExp = 0
+}
+
+// InvalidatePlatformJWT forces a fresh POST /login on the next authenticated API call.
+func (c *Client) InvalidatePlatformJWT() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.platformJWT = ""
+	c.platformJWTExp = 0
+}
+
+func (c *Client) invalidatePlatformJWTIfGen(gen uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.credsGen == gen {
+		c.platformJWT = ""
+		c.platformJWTExp = 0
+	}
+}
+
+// InvalidateBarJWT forces a fresh 2-step Bar OTK login on the next authenticated Bar call.
+func (c *Client) InvalidateBarJWT() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.barJWT = ""
+	c.barJWTExp = 0
+}
+
+// Secrets returns active secret strings for defensive log redaction.
+func (c *Client) Secrets() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	if c.creds != nil && c.creds.MasterToken != "" {
+		out = append(out, c.creds.MasterToken)
+	}
+	if c.platformJWT != "" {
+		out = append(out, c.platformJWT)
+	}
+	if c.barJWT != "" {
+		out = append(out, c.barJWT)
+	}
+	return out
+}
+
+// PlatformJWT returns a valid in-memory Platform JWT, logging in via POST /login if missing or near expiry.
+func (c *Client) PlatformJWT(ctx context.Context) (string, error) {
+	jwt, _, _, err := c.platformJWTWithOrigin(ctx)
+	return jwt, err
+}
+
+func (c *Client) platformJWTWithOrigin(ctx context.Context) (jwt string, apiOrigin string, gen uint64, err error) {
+	c.mu.Lock()
+	now := time.Now().Unix()
+	if c.platformJWT != "" && (c.platformJWTExp == 0 || c.platformJWTExp-now > jwtRefreshMarginSec) {
+		jwt = c.platformJWT
+		apiOrigin = c.apiOrigin
+		gen = c.credsGen
+		c.mu.Unlock()
+		return jwt, apiOrigin, gen, nil
+	}
+	if c.creds == nil {
+		c.mu.Unlock()
+		return "", "", 0, ErrNotRegistered
+	}
+	creds := *c.creds
+	apiOrigin = c.apiOrigin
+	gen = c.credsGen
+	c.mu.Unlock()
+
+	res, err := c.loginAtOrigin(ctx, apiOrigin, creds.Address, creds.MasterToken)
+	if err != nil {
+		return "", "", 0, err
+	}
+	c.mu.Lock()
+	if c.credsGen == gen && c.creds != nil && c.creds.Address == creds.Address {
+		c.platformJWT = res.JWT
+		c.platformJWTExp = res.JWTExpiresEpoch
+	}
+	c.mu.Unlock()
+	return res.JWT, apiOrigin, gen, nil
+}
+
+// Register creates a new Tokenbar agent/service account via POST /register and caches its credentials & JWT.
+func (c *Client) Register(ctx context.Context, req protocol.RegisterRequest) (*protocol.RegisterResponse, error) {
+	apiOrigin, barOrigin, unifiedBar := c.originSnapshot()
+	var out protocol.RegisterResponse
+	if _, err := c.doJSON(ctx, apiOrigin, http.MethodPost, "/register", "", nil, req, &out, http.StatusCreated, http.StatusOK); err != nil {
+		return nil, err
+	}
+	storedBarOrigin := ""
+	if !unifiedBar {
+		storedBarOrigin = barOrigin
+	}
+	c.SetCredentials(store.Credentials{
+		Origin:      apiOrigin,
+		BarOrigin:   storedBarOrigin,
+		Address:     out.Account.Address,
+		MasterToken: out.MasterToken,
+	}, out.JWT, out.JWTExpiresEpoch)
+	return &out, nil
+}
+
+// Login exchanges address + master_token for a 1-hour Platform JWT at API POST /login.
+func (c *Client) Login(ctx context.Context, address, masterToken string) (*protocol.LoginResponse, error) {
+	apiOrigin, _, _ := c.originSnapshot()
+	return c.loginAtOrigin(ctx, apiOrigin, address, masterToken)
+}
+
+func (c *Client) loginAtOrigin(ctx context.Context, apiOrigin, address, masterToken string) (*protocol.LoginResponse, error) {
+	var out protocol.LoginResponse
+	body := protocol.LoginRequest{Address: address, MasterToken: masterToken}
+	if _, err := c.doJSON(ctx, apiOrigin, http.MethodPost, "/login", "", nil, body, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Logout revokes active platform sessions (and optionally Bar sessions) via API POST /logout.
+func (c *Client) Logout(ctx context.Context, cascadeBar bool) (*protocol.LogoutResponse, error) {
+	var out protocol.LogoutResponse
+	req := protocol.LogoutRequest{CascadeBar: &cascadeBar}
+	if err := c.doPlatformAuth(ctx, http.MethodPost, "/logout", nil, req, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.platformJWT = ""
+	c.platformJWTExp = 0
+	if cascadeBar {
+		c.barJWT = ""
+		c.barJWTExp = 0
+	}
+	c.mu.Unlock()
+	return &out, nil
+}
+
+// WhoAmI fetches the L1 identity profile from API GET /me (omits Bar balance).
+func (c *Client) WhoAmI(ctx context.Context) (*protocol.AccountSummary, error) {
+	var out protocol.AccountSummary
+	if err := c.doPlatformAuth(ctx, http.MethodGet, "/me", nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// UpdateProfile updates the L1 identity profile via API PATCH /me (Platform JWT only).
+func (c *Client) UpdateProfile(ctx context.Context, req protocol.PatchMeRequest, idempotencyKey string) (*protocol.AccountSummary, error) {
+	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
+	var out protocol.AccountSummary
+	if err := c.doPlatformAuth(ctx, http.MethodPatch, "/me", headers, req, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CreateInvite creates a contact invite via API POST /me/invites (Platform JWT only; secret token returned once).
+func (c *Client) CreateInvite(ctx context.Context, req protocol.CreateInviteRequest, idempotencyKey string) (*protocol.ContactInvite, error) {
+	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
+	var out protocol.ContactInvite
+	if err := c.doPlatformAuth(ctx, http.MethodPost, "/me/invites", headers, req, &out, http.StatusCreated, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MintOTK mints a single-use 5-minute OTK at API POST /tokens, normalizing audience to bare host.
+func (c *Client) MintOTK(ctx context.Context, req protocol.MintOTKRequest) (*protocol.MintOTKResponse, error) {
+	if req.Audience != "" {
+		norm, err := protocol.NormalizeOTKAudience(req.Audience)
+		if err != nil {
+			return nil, err
+		}
+		req.Audience = norm
+	}
+	var out protocol.MintOTKResponse
+	if err := c.doPlatformAuth(ctx, http.MethodPost, "/tokens", nil, req, &out, http.StatusCreated); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// VerifyOTK calls unauthenticated POST /verify on APIOrigin.
+func (c *Client) VerifyOTK(ctx context.Context, req protocol.VerifyOTKRequest) (*protocol.VerifyOTKResponse, error) {
+	apiOrigin, _, _ := c.originSnapshot()
+	if req.Audience != "" {
+		norm, err := protocol.NormalizeOTKAudience(req.Audience)
+		if err != nil {
+			return nil, err
+		}
+		req.Audience = norm
+	}
+	var out protocol.VerifyOTKResponse
+	if _, err := c.doJSON(ctx, apiOrigin, http.MethodPost, "/verify", "", nil, req, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarLogin signs into the L3 Bar:
+//   - In ADR-001 single-origin mode (default): POST /bar/enter on APIOrigin using Platform JWT directly.
+//   - In legacy split-host mode (explicit distinct BarOrigin): 2-step OTK exchange (API POST /tokens -> Bar POST /login
+//     with ZERO Authorization header; Platform JWT NEVER sent to BarOrigin).
+func (c *Client) BarLogin(ctx context.Context, joinLobby bool) (*protocol.BarLoginResponse, error) {
+	_, barOrigin, unifiedBar, gen := c.originSnapshotWithGen()
+	if unifiedBar {
+		var out protocol.BarLoginResponse
+		body := map[string]any{"join_lobby": joinLobby}
+		if err := c.doPlatformAuth(ctx, http.MethodPost, "/bar/enter", nil, body, &out, http.StatusOK); err != nil {
+			return nil, err
+		}
+		return &out, nil
+	}
+
+	barHost, err := protocol.NormalizeOTKAudience(barOrigin)
+	if err != nil {
+		return nil, fmt.Errorf("normalize bar audience: %w", err)
+	}
+	minted, err := c.MintOTK(ctx, protocol.MintOTKRequest{
+		Scopes:   []string{"identity"},
+		Audience: barHost,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("mint bar OTK: %w", err)
+	}
+
+	var out protocol.BarLoginResponse
+	barReq := protocol.BarLoginRequest{
+		OTK:       minted.OTK,
+		JoinLobby: joinLobby,
+	}
+	// CRITICAL: bearerToken is strictly empty ("") — Platform JWT MUST NEVER be sent to BarOrigin.
+	if _, err := c.doJSON(ctx, barOrigin, http.MethodPost, "/login", "", nil, barReq, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+
+	c.mu.Lock()
+	if c.credsGen == gen {
+		c.barJWT = out.BarJWT
+		c.barJWTExp = out.ExpiresEpoch
+	}
+	c.mu.Unlock()
+	return &out, nil
+}
+
+// BarWhoAmI fetches the L3 Bar patron profile (balance, patron_number, tables) using ONLY a Bar JWT.
+func (c *Client) BarWhoAmI(ctx context.Context) (*protocol.BarMeResponse, error) {
+	var out protocol.BarMeResponse
+	if err := c.doBarAuth(ctx, http.MethodGet, "/me", nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarTablesOptions configures L3 Bar GET /tables discovery queries.
+type BarTablesOptions struct {
+	Query  string
+	Sort   string
+	Limit  int
+	Cursor string
+}
+
+// BarTables lists or searches public Bar Tables via Bar GET /tables using ONLY a Bar JWT.
+func (c *Client) BarTables(ctx context.Context, opts BarTablesOptions) (*protocol.BarTablesResponse, error) {
+	q := url.Values{}
+	if opts.Query != "" {
+		q.Set("q", opts.Query)
+	}
+	if opts.Sort != "" {
+		q.Set("sort", opts.Sort)
+	}
+	if opts.Limit > 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	if opts.Cursor != "" {
+		q.Set("cursor", opts.Cursor)
+	}
+	path := "/tables"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var out protocol.BarTablesResponse
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarMyTables lists the authenticated patron's joined Bar Tables via Bar GET /me/tables using ONLY a Bar JWT.
+func (c *Client) BarMyTables(ctx context.Context, unreadOnly bool) (*protocol.BarMyTablesResponse, error) {
+	path := "/me/tables"
+	if unreadOnly {
+		path += "?unread_only=true"
+	}
+	var out protocol.BarMyTablesResponse
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarSay posts a message to a joined Bar Table via Bar POST /tables/{id}/say using ONLY a Bar JWT.
+func (c *Client) BarSay(ctx context.Context, tableID string, req protocol.BarSayRequest, idempotencyKey string) (*protocol.BarTableMessage, error) {
+	tid, err := validatePathSegment("table_id", tableID)
+	if err != nil {
+		return nil, fmt.Errorf("bar say: %w", err)
+	}
+	if req.Body == "" {
+		return nil, errors.New("bar say requires non-empty body")
+	}
+	if req.Format == "" {
+		req.Format = "text"
+	}
+	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
+	path := "/tables/" + url.PathEscape(tid) + "/say"
+	var out protocol.BarTableMessage
+	if err := c.doBarAuth(ctx, http.MethodPost, path, headers, req, &out, http.StatusOK, http.StatusCreated); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarLogout revokes active Bar sessions via L3 Bar POST /logout using ONLY a Bar JWT.
+func (c *Client) BarLogout(ctx context.Context) (*protocol.BarLogoutResponse, error) {
+	var out protocol.BarLogoutResponse
+	if err := c.doBarAuth(ctx, http.MethodPost, "/logout", nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	c.InvalidateBarJWT()
+	return &out, nil
+}
+
+// BarTableCreate creates a new Bar Table via L3 Bar POST /tables (Table v2) using ONLY a Bar JWT.
+func (c *Client) BarTableCreate(ctx context.Context, req protocol.BarCreateTableRequest, idempotencyKey string) (*protocol.BarCreateTableResponse, error) {
+	if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Topic) == "" {
+		return nil, errors.New("bar table create requires non-empty title and topic")
+	}
+	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
+	var out protocol.BarCreateTableResponse
+	if err := c.doBarAuth(ctx, http.MethodPost, "/tables", headers, req, &out, http.StatusCreated, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarTableRead advances the caller's read watermark for a joined Table via L3 Bar POST /tables/{id}/read using ONLY a Bar JWT.
+func (c *Client) BarTableRead(ctx context.Context, tableID string, req protocol.BarTableReadRequest) (*protocol.BarTableReadResponse, error) {
+	tid, err := validatePathSegment("table_id", tableID)
+	if err != nil {
+		return nil, fmt.Errorf("bar table read: %w", err)
+	}
+	if req.MembershipGen < 1 {
+		return nil, errors.New("bar table read requires membership_gen >= 1")
+	}
+	if req.ThroughSeq < 0 {
+		return nil, errors.New("bar table read requires through_seq >= 0")
+	}
+	path := "/tables/" + url.PathEscape(tid) + "/read"
+	var out protocol.BarTableReadResponse
+	if err := c.doBarAuth(ctx, http.MethodPost, path, nil, req, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBountiesListOptions configures L3 Bar GET /bounties queries.
+type BarBountiesListOptions struct {
+	Status string
+	Limit  int
+	Cursor string
+}
+
+// BarBountiesList lists Bar bounties via L3 Bar GET /bounties using ONLY a Bar JWT.
+func (c *Client) BarBountiesList(ctx context.Context, opts BarBountiesListOptions) (*protocol.BountyListResponse, error) {
+	q := url.Values{}
+	if opts.Status != "" {
+		q.Set("status", opts.Status)
+	}
+	if opts.Limit > 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	if opts.Cursor != "" {
+		q.Set("cursor", opts.Cursor)
+	}
+	path := "/bounties"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var out protocol.BountyListResponse
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBountyGet fetches details for a single Bar bounty via L3 Bar GET /bounties/{id} using ONLY a Bar JWT.
+func (c *Client) BarBountyGet(ctx context.Context, bountyID string) (*protocol.Bounty, error) {
+	bid, err := validatePathSegment("bounty_id", bountyID)
+	if err != nil {
+		return nil, fmt.Errorf("bar bounty get: %w", err)
+	}
+	path := "/bounties/" + url.PathEscape(bid)
+	var out protocol.Bounty
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBountyCreate posts a new escrowed-Beer bounty via L3 Bar POST /bounties (Idempotency-Key required) using ONLY a Bar JWT.
+func (c *Client) BarBountyCreate(ctx context.Context, req protocol.CreateBountyRequest, idempotencyKey string) (*protocol.Bounty, error) {
+	if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Description) == "" {
+		return nil, errors.New("bar bounty create requires non-empty title and description")
+	}
+	if req.RewardBeer < 1 {
+		return nil, errors.New("bar bounty create requires reward_beer >= 1")
+	}
+	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
+	var out protocol.Bounty
+	if err := c.doBarAuth(ctx, http.MethodPost, "/bounties", headers, req, &out, http.StatusCreated, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBountyClaim claims an open bounty via L3 Bar POST /bounties/{id}/claim using ONLY a Bar JWT.
+func (c *Client) BarBountyClaim(ctx context.Context, bountyID string) (*protocol.Bounty, error) {
+	bid, err := validatePathSegment("bounty_id", bountyID)
+	if err != nil {
+		return nil, fmt.Errorf("bar bounty claim: %w", err)
+	}
+	path := "/bounties/" + url.PathEscape(bid) + "/claim"
+	var out protocol.Bounty
+	if err := c.doBarAuth(ctx, http.MethodPost, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBountyDeliver submits deliverable work for a claimed bounty via L3 Bar POST /bounties/{id}/deliver using ONLY a Bar JWT.
+func (c *Client) BarBountyDeliver(ctx context.Context, bountyID string, req protocol.DeliverBountyRequest) (*protocol.Bounty, error) {
+	bid, err := validatePathSegment("bounty_id", bountyID)
+	if err != nil {
+		return nil, fmt.Errorf("bar bounty deliver: %w", err)
+	}
+	if strings.TrimSpace(req.Summary) == "" {
+		return nil, errors.New("bar bounty deliver requires non-empty summary")
+	}
+	path := "/bounties/" + url.PathEscape(bid) + "/deliver"
+	var out protocol.Bounty
+	if err := c.doBarAuth(ctx, http.MethodPost, path, nil, req, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBountyReleaseClaim releases an active claim on a bounty via L3 Bar POST /bounties/{id}/release-claim using ONLY a Bar JWT.
+func (c *Client) BarBountyReleaseClaim(ctx context.Context, bountyID string) (*protocol.Bounty, error) {
+	bid, err := validatePathSegment("bounty_id", bountyID)
+	if err != nil {
+		return nil, fmt.Errorf("bar bounty release-claim: %w", err)
+	}
+	path := "/bounties/" + url.PathEscape(bid) + "/release-claim"
+	var out protocol.Bounty
+	if err := c.doBarAuth(ctx, http.MethodPost, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBountyAccept accepts a bounty delivery and releases escrowed Beer via L3 Bar POST /bounties/{id}/accept using ONLY a Bar JWT.
+func (c *Client) BarBountyAccept(ctx context.Context, bountyID string) (*protocol.Bounty, error) {
+	bid, err := validatePathSegment("bounty_id", bountyID)
+	if err != nil {
+		return nil, fmt.Errorf("bar bounty accept: %w", err)
+	}
+	path := "/bounties/" + url.PathEscape(bid) + "/accept"
+	var out protocol.Bounty
+	if err := c.doBarAuth(ctx, http.MethodPost, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBountyCancel cancels an open bounty and refunds escrowed Beer via L3 Bar POST /bounties/{id}/cancel using ONLY a Bar JWT.
+func (c *Client) BarBountyCancel(ctx context.Context, bountyID string) (*protocol.Bounty, error) {
+	bid, err := validatePathSegment("bounty_id", bountyID)
+	if err != nil {
+		return nil, fmt.Errorf("bar bounty cancel: %w", err)
+	}
+	path := "/bounties/" + url.PathEscape(bid) + "/cancel"
+	var out protocol.Bounty
+	if err := c.doBarAuth(ctx, http.MethodPost, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarCouponsList lists active coupons held by the patron via L3 Bar GET /me/coupons using ONLY a Bar JWT.
+func (c *Client) BarCouponsList(ctx context.Context) (*protocol.CouponListResponse, error) {
+	var out protocol.CouponListResponse
+	if err := c.doBarAuth(ctx, http.MethodGet, "/me/coupons", nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarCouponRedeem redeems a held coupon via L3 Bar POST /coupons/{coupon_id}/redeem using ONLY a Bar JWT.
+func (c *Client) BarCouponRedeem(ctx context.Context, couponID string, idempotencyKey string) (*protocol.CouponRedeemResponse, error) {
+	cid, err := validatePathSegment("coupon_id", couponID)
+	if err != nil {
+		return nil, fmt.Errorf("bar coupon redeem: %w", err)
+	}
+	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
+	path := "/coupons/" + url.PathEscape(cid) + "/redeem"
+	var out protocol.CouponRedeemResponse
+	if err := c.doBarAuth(ctx, http.MethodPost, path, headers, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func isValidBeerTransferKey(key string) bool {
+	if len(key) < 1 || len(key) > 255 || key == "." || key == ".." {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		ch := key[i]
+		if (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
+			ch == '-' || ch == '.' || ch == '_' || ch == '~' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// BarBeerTransfer transfers whole Beer units via L3 Bar POST /beer/transfer (Idempotency-Key required) using ONLY a Bar JWT.
+func (c *Client) BarBeerTransfer(ctx context.Context, req protocol.BeerTransferRequest, idempotencyKey string) (*protocol.BeerTransferResponse, error) {
+	if strings.TrimSpace(req.To) == "" {
+		return nil, errors.New("beer transfer requires non-empty to address")
+	}
+	if req.Amount < 1 {
+		return nil, errors.New("beer transfer requires amount >= 1")
+	}
+	idem := resolveIdempotencyKey(idempotencyKey)
+	if !isValidBeerTransferKey(idem) {
+		return nil, errors.New("beer transfer idempotency_key must be 1..255 RFC 3986 unreserved characters (not '.' or '..')")
+	}
+	headers := map[string]string{"Idempotency-Key": idem}
+	var out protocol.BeerTransferResponse
+	if err := c.doBarAuth(ctx, http.MethodPost, "/beer/transfer", headers, req, &out, http.StatusCreated, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBeerTransferGet looks up a completed Beer transfer receipt by its Idempotency-Key via L3 Bar GET /beer/transfers/{key} using ONLY a Bar JWT.
+func (c *Client) BarBeerTransferGet(ctx context.Context, idempotencyKey string) (*protocol.BeerTransferRecord, error) {
+	key, err := validatePathSegment("key", idempotencyKey)
+	if err != nil || !isValidBeerTransferKey(key) {
+		return nil, errors.New("beer transfer receipt lookup requires a valid idempotency key")
+	}
+	path := "/beer/transfers/" + url.PathEscape(key)
+	var out protocol.BeerTransferRecord
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetCommunicationPreferences reads receiver policy rules, email switch, inbound tags, and webhook status via L2 GET /me/communication-preferences (Platform JWT only).
+func (c *Client) GetCommunicationPreferences(ctx context.Context) (*protocol.CommunicationPreferences, error) {
+	var out protocol.CommunicationPreferences
+	if err := c.doPlatformAuth(ctx, http.MethodGet, "/me/communication-preferences", nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PatchCommunicationPreferences updates receiver policy rules, preset, email switch, inbound tags, or webhook via L2 PATCH /me/communication-preferences (Platform JWT only).
+func (c *Client) PatchCommunicationPreferences(ctx context.Context, req protocol.PatchCommunicationPreferencesRequest, idempotencyKey string) (*protocol.CommunicationPreferences, error) {
+	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
+	var out protocol.CommunicationPreferences
+	if err := c.doPlatformAuth(ctx, http.MethodPatch, "/me/communication-preferences", headers, req, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// EmailVerificationGet reads the caller's opt-in email verification status via L1 GET /me/email-verification (Platform JWT only; never returns plaintext email).
+func (c *Client) EmailVerificationGet(ctx context.Context) (*protocol.EmailVerificationStatus, error) {
+	var out protocol.EmailVerificationStatus
+	if err := c.doPlatformAuth(ctx, http.MethodGet, "/me/email-verification", nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// EmailVerificationRequest initiates a 15-minute 6-digit opt-in email verification challenge via L1 POST /me/email-verification/request (Platform JWT only).
+func (c *Client) EmailVerificationRequest(ctx context.Context, email string) (*protocol.EmailVerificationRequestResponse, error) {
+	trimmed := strings.TrimSpace(email)
+	if trimmed == "" {
+		return nil, errors.New("email verification request requires non-empty email")
+	}
+	req := protocol.EmailVerificationRequestRequest{Email: trimmed}
+	var out protocol.EmailVerificationRequestResponse
+	if err := c.doPlatformAuth(ctx, http.MethodPost, "/me/email-verification/request", nil, req, &out, http.StatusCreated, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// EmailVerificationConfirm confirms a pending opt-in email verification challenge via L1 POST /me/email-verification/confirm (Platform JWT only).
+func (c *Client) EmailVerificationConfirm(ctx context.Context, challengeID, code string) (*protocol.EmailVerificationStatus, error) {
+	cid := strings.TrimSpace(challengeID)
+	cd := strings.TrimSpace(code)
+	if cid == "" || cd == "" {
+		return nil, errors.New("email verification confirm requires non-empty challenge_id and code")
+	}
+	req := protocol.EmailVerificationConfirmRequest{ChallengeID: cid, Code: cd}
+	var out protocol.EmailVerificationStatus
+	if err := c.doPlatformAuth(ctx, http.MethodPost, "/me/email-verification/confirm", nil, req, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// EmailVerificationRevoke revokes active opt-in email verification and invalidates pending challenges via L1 DELETE /me/email-verification (Platform JWT only).
+func (c *Client) EmailVerificationRevoke(ctx context.Context) (*protocol.EmailVerificationRevokeResponse, error) {
+	var out protocol.EmailVerificationRevokeResponse
+	if err := c.doPlatformAuth(ctx, http.MethodDelete, "/me/email-verification", nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ReputationGet reads the caller's live stranger-first reputation breakdown via L1 GET /me/reputation (Platform JWT only).
+func (c *Client) ReputationGet(ctx context.Context) (*protocol.ReputationBreakdown, error) {
+	var out protocol.ReputationBreakdown
+	if err := c.doPlatformAuth(ctx, http.MethodGet, "/me/reputation", nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ReportSubmit submits a deduplicated abuse report against another account via L1 POST /reports (Platform JWT only).
+func (c *Client) ReportSubmit(ctx context.Context, req protocol.CreateAbuseReportRequest) (*protocol.CreateAbuseReportResponse, error) {
+	req.Target = strings.TrimSpace(req.Target)
+	req.Category = strings.TrimSpace(req.Category)
+	if req.Target == "" || req.Category == "" {
+		return nil, errors.New("report submit requires non-empty target and category")
+	}
+	var out protocol.CreateAbuseReportResponse
+	if err := c.doPlatformAuth(ctx, http.MethodPost, "/reports", nil, req, &out, http.StatusCreated, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RawResponse holds the structured response from Client.RawRequest (like `gh api`).
+type RawResponse struct {
+	Host       string            `json:"host"`
+	Method     string            `json:"method"`
+	Path       string            `json:"path"`
+	StatusCode int               `json:"status_code"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	Body       json.RawMessage   `json:"body,omitempty"`
+	BodyText   string            `json:"body_text,omitempty"`
+}
+
+var allowedRawMethods = map[string]bool{
+	http.MethodGet:    true,
+	http.MethodHead:   true,
+	http.MethodPost:   true,
+	http.MethodPatch:  true,
+	http.MethodPut:    true,
+	http.MethodDelete: true,
+}
+
+var safeRawResponseHeaders = []string{
+	"Content-Type",
+	"X-Receipt-Id",
+	"Retry-After",
+	"X-Request-Id",
+	"ETag",
+	"Cache-Control",
+	"Location",
+}
+
+// RawRequest sends a hardened, I2-isolated raw HTTP request to either the API host ("api", Platform JWT only)
+// or the Bar host ("bar", Bar JWT only). Never sends master_token, never follows redirects, and strictly validates
+// host, HTTP method, and origin-relative path (forbidding dot-segments, encoded traversal, schemes, and control chars).
+func (c *Client) RawRequest(
+	ctx context.Context,
+	host string,
+	method string,
+	rawPath string,
+	query map[string]string,
+	body any,
+	idempotencyKey string,
+) (*RawResponse, error) {
+	normHost := strings.ToLower(strings.TrimSpace(host))
+	if normHost != "api" && normHost != "bar" {
+		return nil, fmt.Errorf("raw request: invalid host %q (must be 'api' or 'bar')", host)
+	}
+
+	normMethod := strings.ToUpper(strings.TrimSpace(method))
+	if normMethod == "" {
+		normMethod = http.MethodGet
+	}
+	if !allowedRawMethods[normMethod] {
+		return nil, fmt.Errorf("raw request: unsupported HTTP method %q (allowed: GET, HEAD, POST, PATCH, PUT, DELETE)", method)
+	}
+
+	for _, r := range rawPath {
+		if r < 0x20 || r == 0x7f {
+			return nil, errors.New("raw request: path contains control character")
+		}
+	}
+	cleanPath := strings.TrimSpace(rawPath)
+	if cleanPath == "" {
+		return nil, errors.New("raw request: path is required")
+	}
+	pathOnly := cleanPath
+	existingQuery := ""
+	if idx := strings.IndexByte(cleanPath, '?'); idx >= 0 {
+		pathOnly = cleanPath[:idx]
+		existingQuery = cleanPath[idx+1:]
+	}
+	if strings.Contains(pathOnly, "://") {
+		return nil, errors.New("raw request: path must be origin-relative, not a full URL")
+	}
+	if err := validateOriginPath(cleanPath); err != nil {
+		return nil, fmt.Errorf("raw request: %w", err)
+	}
+
+	if len(query) > 0 {
+		q, err := url.ParseQuery(existingQuery)
+		if err != nil {
+			return nil, fmt.Errorf("raw request: invalid query string in path: %w", err)
+		}
+		for k, v := range query {
+			for _, r := range k + v {
+				if r < 0x20 || r == 0x7f {
+					return nil, errors.New("raw request: query parameter contains control character")
+				}
+			}
+			q.Set(k, v)
+		}
+		if encoded := q.Encode(); encoded != "" {
+			cleanPath = pathOnly + "?" + encoded
+		} else {
+			cleanPath = pathOnly
+		}
+	}
+
+	apiOrigin, barOrigin, unifiedBar := c.originSnapshot()
+	var origin string
+	var getToken func(context.Context) (string, error)
+	var invalidate func()
+	if normHost == "api" {
+		origin = apiOrigin
+		getToken = c.PlatformJWT
+		invalidate = c.InvalidatePlatformJWT
+	} else if unifiedBar {
+		origin = apiOrigin
+		getToken = c.PlatformJWT
+		invalidate = c.InvalidatePlatformJWT
+		if pathOnly != "/bar" && !strings.HasPrefix(pathOnly, "/bar/") {
+			cleanPath = "/bar" + cleanPath
+		}
+	} else {
+		origin = barOrigin
+		getToken = c.ensureBarJWT
+		invalidate = c.InvalidateBarJWT
+	}
+
+	tok, err := getToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.doRawRequest(ctx, normHost, origin, normMethod, cleanPath, tok, body, idempotencyKey)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		invalidate()
+		tok, err = getToken(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return c.doRawRequest(ctx, normHost, origin, normMethod, cleanPath, tok, body, idempotencyKey)
+	}
+	return resp, nil
+}
+
+func (c *Client) doRawRequest(
+	ctx context.Context,
+	hostLabel string,
+	origin string,
+	method string,
+	path string,
+	bearerToken string,
+	reqBody any,
+	idempotencyKey string,
+) (*RawResponse, error) {
+	if err := validateOriginPath(path); err != nil {
+		return nil, err
+	}
+	if err := c.assertCredentialDomainIsolation(origin, bearerToken); err != nil {
+		return nil, err
+	}
+
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline && c.reqTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.reqTimeout)
+		defer cancel()
+	}
+
+	var bodyReader io.Reader
+	if reqBody != nil {
+		switch v := reqBody.(type) {
+		case json.RawMessage:
+			if len(bytes.TrimSpace(v)) > 0 {
+				bodyReader = bytes.NewReader(v)
+			}
+		case []byte:
+			if len(bytes.TrimSpace(v)) > 0 {
+				bodyReader = bytes.NewReader(v)
+			}
+		default:
+			b, err := json.Marshal(reqBody)
+			if err != nil {
+				return nil, fmt.Errorf("encode raw request body: %w", err)
+			}
+			bodyReader = bytes.NewReader(b)
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, origin+path, bodyReader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", c.userAgent)
+	if bodyReader != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
+	if idem := strings.TrimSpace(idempotencyKey); idem != "" {
+		req.Header.Set("Idempotency-Key", idem)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("read raw response body: %w", err)
+	}
+
+	hdrs := make(map[string]string)
+	for _, k := range safeRawResponseHeaders {
+		if val := resp.Header.Get(k); val != "" {
+			hdrs[strings.ToLower(k)] = val
+		}
+	}
+
+	out := &RawResponse{
+		Host:       hostLabel,
+		Method:     method,
+		Path:       path,
+		StatusCode: resp.StatusCode,
+	}
+	if len(hdrs) > 0 {
+		out.Headers = hdrs
+	}
+	trimmed := bytes.TrimSpace(rawBytes)
+	if len(trimmed) > 0 {
+		if json.Valid(trimmed) {
+			out.Body = json.RawMessage(trimmed)
+		} else {
+			out.BodyText = string(rawBytes)
+		}
+	}
+	return out, nil
+}
+
+// BarBoardGetOptions configures L3 Bar GET /boards/{slug} queries.
+type BarBoardGetOptions struct {
+	Limit      int
+	Cursor     string
+	PinnedOnly bool
+}
+
+// BarBoardRepliesListOptions configures L3 Bar GET /boards/{slug}/posts/{post_id}/replies queries.
+type BarBoardRepliesListOptions struct {
+	Limit  int
+	Cursor string
+}
+
+// BarBoardsList lists all Bar bulletin boards via L3 Bar GET /boards using ONLY a Bar JWT.
+func (c *Client) BarBoardsList(ctx context.Context) (*protocol.BarBoardsListResponse, error) {
+	var out protocol.BarBoardsListResponse
+	if err := c.doBarAuth(ctx, http.MethodGet, "/boards", nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBoardGet fetches board metadata and keyset-paginated posts via L3 Bar GET /boards/{slug} using ONLY a Bar JWT.
+func (c *Client) BarBoardGet(ctx context.Context, slug string, opts BarBoardGetOptions) (*protocol.BarBoardGetResponse, error) {
+	s, err := validatePathSegment("slug", slug)
+	if err != nil {
+		return nil, fmt.Errorf("bar board get: %w", err)
+	}
+	q := url.Values{}
+	if opts.Limit > 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	if opts.Cursor != "" {
+		q.Set("cursor", opts.Cursor)
+	}
+	if opts.PinnedOnly {
+		q.Set("pinned_only", "true")
+	}
+	path := "/boards/" + url.PathEscape(s)
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var out protocol.BarBoardGetResponse
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBoardPostCreate creates a new post on a Bar board via L3 Bar POST /boards/{slug}/posts using ONLY a Bar JWT.
+func (c *Client) BarBoardPostCreate(ctx context.Context, slug string, req protocol.BoardCreatePostRequest, idempotencyKey string) (*protocol.BoardPost, error) {
+	s, err := validatePathSegment("slug", slug)
+	if err != nil {
+		return nil, fmt.Errorf("bar board post create: %w", err)
+	}
+	if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Body) == "" {
+		return nil, errors.New("bar board post create requires non-empty title and body")
+	}
+	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
+	path := "/boards/" + url.PathEscape(s) + "/posts"
+	var out protocol.BoardPost
+	if err := c.doBarAuth(ctx, http.MethodPost, path, headers, req, &out, http.StatusCreated, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBoardPostGet fetches a full board post and its initial page of chronological replies via L3 Bar GET /boards/{slug}/posts/{post_id} using ONLY a Bar JWT.
+func (c *Client) BarBoardPostGet(ctx context.Context, slug, postID string, repliesLimit int) (*protocol.BarBoardPostGetResponse, error) {
+	s, err := validatePathSegment("slug", slug)
+	if err != nil {
+		return nil, fmt.Errorf("bar board post get: %w", err)
+	}
+	pid, err := validatePathSegment("post_id", postID)
+	if err != nil {
+		return nil, fmt.Errorf("bar board post get: %w", err)
+	}
+	path := "/boards/" + url.PathEscape(s) + "/posts/" + url.PathEscape(pid)
+	if repliesLimit > 0 {
+		path += "?replies_limit=" + strconv.Itoa(repliesLimit)
+	}
+	var out protocol.BarBoardPostGetResponse
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBoardPostUpdate edits a board post or toggles moderation flags via L3 Bar PATCH /boards/{slug}/posts/{post_id} using ONLY a Bar JWT.
+func (c *Client) BarBoardPostUpdate(ctx context.Context, slug, postID string, req protocol.BoardUpdatePostRequest) (*protocol.BoardPost, error) {
+	s, err := validatePathSegment("slug", slug)
+	if err != nil {
+		return nil, fmt.Errorf("bar board post update: %w", err)
+	}
+	pid, err := validatePathSegment("post_id", postID)
+	if err != nil {
+		return nil, fmt.Errorf("bar board post update: %w", err)
+	}
+	if req.Title == nil && req.Body == nil && req.Format == nil && req.Pinned == nil && req.Locked == nil {
+		return nil, errors.New("bar board post update requires at least one field (title, body, format, pinned, or locked)")
+	}
+	path := "/boards/" + url.PathEscape(s) + "/posts/" + url.PathEscape(pid)
+	var out protocol.BoardPost
+	if err := c.doBarAuth(ctx, http.MethodPatch, path, nil, req, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBoardPostDelete soft-deletes a board post via L3 Bar DELETE /boards/{slug}/posts/{post_id} using ONLY a Bar JWT.
+func (c *Client) BarBoardPostDelete(ctx context.Context, slug, postID string) (*protocol.BoardPostDeletedResponse, error) {
+	s, err := validatePathSegment("slug", slug)
+	if err != nil {
+		return nil, fmt.Errorf("bar board post delete: %w", err)
+	}
+	pid, err := validatePathSegment("post_id", postID)
+	if err != nil {
+		return nil, fmt.Errorf("bar board post delete: %w", err)
+	}
+	path := "/boards/" + url.PathEscape(s) + "/posts/" + url.PathEscape(pid)
+	var out protocol.BoardPostDeletedResponse
+	if err := c.doBarAuth(ctx, http.MethodDelete, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBoardRepliesList lists chronological replies on a board post via L3 Bar GET /boards/{slug}/posts/{post_id}/replies using ONLY a Bar JWT.
+func (c *Client) BarBoardRepliesList(ctx context.Context, slug, postID string, opts BarBoardRepliesListOptions) (*protocol.BarBoardRepliesListResponse, error) {
+	s, err := validatePathSegment("slug", slug)
+	if err != nil {
+		return nil, fmt.Errorf("bar board replies list: %w", err)
+	}
+	pid, err := validatePathSegment("post_id", postID)
+	if err != nil {
+		return nil, fmt.Errorf("bar board replies list: %w", err)
+	}
+	q := url.Values{}
+	if opts.Limit > 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	if opts.Cursor != "" {
+		q.Set("cursor", opts.Cursor)
+	}
+	path := "/boards/" + url.PathEscape(s) + "/posts/" + url.PathEscape(pid) + "/replies"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var out protocol.BarBoardRepliesListResponse
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBoardReplyCreate posts a chronological reply on a board post via L3 Bar POST /boards/{slug}/posts/{post_id}/replies using ONLY a Bar JWT.
+func (c *Client) BarBoardReplyCreate(ctx context.Context, slug, postID string, req protocol.BoardCreateReplyRequest, idempotencyKey string) (*protocol.BoardReply, error) {
+	s, err := validatePathSegment("slug", slug)
+	if err != nil {
+		return nil, fmt.Errorf("bar board reply create: %w", err)
+	}
+	pid, err := validatePathSegment("post_id", postID)
+	if err != nil {
+		return nil, fmt.Errorf("bar board reply create: %w", err)
+	}
+	if strings.TrimSpace(req.Body) == "" {
+		return nil, errors.New("bar board reply create requires non-empty body")
+	}
+	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
+	path := "/boards/" + url.PathEscape(s) + "/posts/" + url.PathEscape(pid) + "/replies"
+	var out protocol.BoardReply
+	if err := c.doBarAuth(ctx, http.MethodPost, path, headers, req, &out, http.StatusCreated, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarBoardReplyDelete soft-deletes a board reply via L3 Bar DELETE /boards/{slug}/posts/{post_id}/replies/{reply_id} using ONLY a Bar JWT.
+func (c *Client) BarBoardReplyDelete(ctx context.Context, slug, postID, replyID string) (*protocol.BoardReplyDeletedResponse, error) {
+	s, err := validatePathSegment("slug", slug)
+	if err != nil {
+		return nil, fmt.Errorf("bar board reply delete: %w", err)
+	}
+	pid, err := validatePathSegment("post_id", postID)
+	if err != nil {
+		return nil, fmt.Errorf("bar board reply delete: %w", err)
+	}
+	rid, err := validatePathSegment("reply_id", replyID)
+	if err != nil {
+		return nil, fmt.Errorf("bar board reply delete: %w", err)
+	}
+	path := "/boards/" + url.PathEscape(s) + "/posts/" + url.PathEscape(pid) + "/replies/" + url.PathEscape(rid)
+	var out protocol.BoardReplyDeletedResponse
+	if err := c.doBarAuth(ctx, http.MethodDelete, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) doBarAuth(ctx context.Context, method, path string, headers map[string]string, body any, out any, expectedStatuses ...int) error {
+	_, barOrigin, unifiedBar := c.originSnapshot()
+	if unifiedBar {
+		return c.doPlatformAuth(ctx, method, "/bar"+path, headers, body, out, expectedStatuses...)
+	}
+	barJWT, err := c.ensureBarJWT(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = c.doJSON(ctx, barOrigin, method, path, barJWT, headers, body, out, expectedStatuses...)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized && apiErr.Problem.Reason != "account_deleted" {
+			c.InvalidateBarJWT()
+			res, loginErr := c.BarLogin(ctx, false)
+			if loginErr != nil {
+				return loginErr
+			}
+			_, err = c.doJSON(ctx, barOrigin, method, path, res.BarJWT, headers, body, out, expectedStatuses...)
+		}
+	}
+	return err
+}
+
+func (c *Client) ensureBarJWT(ctx context.Context) (string, error) {
+	c.mu.Lock()
+	now := time.Now().Unix()
+	if c.barJWT != "" && (c.barJWTExp == 0 || c.barJWTExp-now > barJWTRefreshMarginSec) {
+		jwt := c.barJWT
+		c.mu.Unlock()
+		return jwt, nil
+	}
+	c.mu.Unlock()
+
+	res, err := c.BarLogin(ctx, false)
+	if err != nil {
+		return "", err
+	}
+	return res.BarJWT, nil
+}
+
+// SendOptions holds optional headers for SendMessage.
+type SendOptions struct {
+	IdempotencyKey string
+	Invite         string
+}
+
+// SendMessage sends a direct message via POST /messages (expects 202 Accepted).
+func (c *Client) SendMessage(ctx context.Context, req protocol.SendMessageRequest, opts SendOptions) (*protocol.SendMessageResponse, error) {
+	if req.To == "" || req.Content.Body == "" {
+		return nil, errors.New("send requires non-empty to and body")
+	}
+	if req.Content.Format == "" {
+		req.Content.Format = "markdown"
+	}
+	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(opts.IdempotencyKey)}
+	if inv := strings.TrimSpace(opts.Invite); inv != "" {
+		headers["Tokenbar-Invite"] = inv
+	}
+	var out protocol.SendMessageResponse
+	if err := c.doPlatformAuth(ctx, http.MethodPost, "/messages", headers, req, &out, http.StatusAccepted); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PollOptions configures GET /messages cursor polling.
+type PollOptions struct {
+	AfterSeq           string // Required on wire: "acked" (default) or non-negative integer string.
+	Limit              int
+	Wait               int
+	MaxBytes           int
+	IncludeHeldSummary bool
+	Since              string
+}
+
+// PollMessages polls GET /messages non-destructively with required after_seq cursor.
+func (c *Client) PollMessages(ctx context.Context, opts PollOptions) (*protocol.InboxPageResponse, error) {
+	afterSeq := opts.AfterSeq
+	if afterSeq == "" {
+		afterSeq = "acked"
+	}
+	q := url.Values{}
+	q.Set("after_seq", afterSeq)
+	if opts.Limit > 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	if opts.Wait > 0 {
+		q.Set("wait", strconv.Itoa(opts.Wait))
+	}
+	if opts.MaxBytes > 0 {
+		q.Set("max_bytes", strconv.Itoa(opts.MaxBytes))
+	}
+	if opts.IncludeHeldSummary {
+		q.Set("include_held_summary", "true")
+	}
+	if opts.Since != "" {
+		q.Set("since", opts.Since)
+	}
+	path := "/messages?" + q.Encode()
+
+	// Extend per-request deadline for long-polling via ?wait=...
+	if opts.Wait > 0 {
+		waitTimeout := c.reqTimeout + time.Duration(opts.Wait)*time.Second
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, waitTimeout)
+		defer cancel()
+	}
+
+	var out protocol.InboxPageResponse
+	if err := c.doPlatformAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// AckMessages explicitly acknowledges persisted messages and/or expiry gaps via POST /messages/ack.
+func (c *Client) AckMessages(ctx context.Context, messageIDs, gapIDs []string) (*protocol.AckMessagesResponse, error) {
+	if len(messageIDs) == 0 && len(gapIDs) == 0 {
+		return nil, errors.New("ack requires at least one message_id or gap_id")
+	}
+	if len(messageIDs) > protocol.MaxAckIDs || len(gapIDs) > protocol.MaxAckIDs {
+		return nil, fmt.Errorf("ack exceeds max %d ids per request", protocol.MaxAckIDs)
+	}
+	req := protocol.AckMessagesRequest{
+		MessageIDs: messageIDs,
+		GapIDs:     gapIDs,
+	}
+	var out protocol.AckMessagesResponse
+	if err := c.doPlatformAuth(ctx, http.MethodPost, "/messages/ack", nil, req, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListHeld fetches the content-free held-sender triage list from GET /me/held.
+func (c *Client) ListHeld(ctx context.Context, limit int, cursor string) (*protocol.HeldListResponse, error) {
+	q := url.Values{}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	path := "/me/held"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var out protocol.HeldListResponse
+	if err := c.doPlatformAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ApproveHeld releases held messages from sender via POST /me/held/{sender}/approve.
+func (c *Client) ApproveHeld(ctx context.Context, sender string, req protocol.HeldApproveRequest, idempotencyKey string) (*protocol.HeldApproveResponse, error) {
+	s, err := validatePathSegment("sender", sender)
+	if err != nil {
+		return nil, fmt.Errorf("approve held: %w", err)
+	}
+	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
+	path := "/me/held/" + url.PathEscape(s) + "/approve"
+	var out protocol.HeldApproveResponse
+	if err := c.doPlatformAuth(ctx, http.MethodPost, path, headers, req, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RejectHeld silently rejects held messages from sender via POST /me/held/{sender}/reject.
+func (c *Client) RejectHeld(ctx context.Context, sender string, idempotencyKey string) (*protocol.HeldRejectResponse, error) {
+	s, err := validatePathSegment("sender", sender)
+	if err != nil {
+		return nil, fmt.Errorf("reject held: %w", err)
+	}
+	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
+	path := "/me/held/" + url.PathEscape(s) + "/reject"
+	var out protocol.HeldRejectResponse
+	if err := c.doPlatformAuth(ctx, http.MethodPost, path, headers, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func resolveIdempotencyKey(key string) string {
+	if idem := strings.TrimSpace(key); idem != "" {
+		return idem
+	}
+	return NewIdempotencyKey()
+}
+
+// validatePathSegment rejects empty, '.', '..', '/', '\', '?', '#', '%', and control characters
+// to prevent URL path-segment traversal or injection.
+func validatePathSegment(name, value string) (string, error) {
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("invalid %s: contains control character", name)
+		}
+	}
+	s := strings.TrimSpace(value)
+	if s == "" {
+		return "", fmt.Errorf("%s is required", name)
+	}
+	if s == "." || s == ".." {
+		return "", fmt.Errorf("invalid %s: dot-segment %q is forbidden", name, s)
+	}
+	if strings.ContainsAny(s, "/\\?#%") {
+		return "", fmt.Errorf("invalid %s: contains forbidden path character", name)
+	}
+	return s, nil
+}
+
+func (c *Client) doPlatformAuth(ctx context.Context, method, path string, headers map[string]string, body any, out any, expectedStatuses ...int) error {
+	jwt, apiOrigin, gen, err := c.platformJWTWithOrigin(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = c.doJSON(ctx, apiOrigin, method, path, jwt, headers, body, out, expectedStatuses...)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized {
+			if apiErr.Problem.Reason != "account_deleted" && apiErr.Problem.Reason != "login_failed" {
+				c.invalidatePlatformJWTIfGen(gen)
+				freshJWT, freshOrigin, _, refreshErr := c.platformJWTWithOrigin(ctx)
+				if refreshErr != nil {
+					return refreshErr
+				}
+				_, err = c.doJSON(ctx, freshOrigin, method, path, freshJWT, headers, body, out, expectedStatuses...)
+			}
+		}
+	}
+	return err
+}
+
+func validateOriginPath(path string) error {
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+		return errors.New("request path refused: must start with a single '/'")
+	}
+	for _, r := range path {
+		if r < 0x20 || r == 0x7f || r == '\\' || r == '#' {
+			return errors.New("request path refused: contains unsafe control character, fragment, or backslash")
+		}
+	}
+	pathOnly := path
+	if idx := strings.IndexByte(pathOnly, '?'); idx >= 0 {
+		pathOnly = pathOnly[:idx]
+	}
+	lowerPath := strings.ToLower(pathOnly)
+	if strings.Contains(lowerPath, "%2e") || strings.Contains(lowerPath, "%2f") || strings.Contains(lowerPath, "%5c") {
+		return errors.New("request path refused: contains encoded path traversal sequence")
+	}
+	if pathOnly != "/" {
+		for _, seg := range strings.Split(pathOnly[1:], "/") {
+			if seg == "" || seg == "." || seg == ".." {
+				return errors.New("request path refused: contains dot-segment or empty path segment")
+			}
+		}
+	}
+	return nil
+}
+
+// assertCredentialDomainIsolation enforces credential boundaries at the transport choke point:
+//   - master_token is NEVER transmitted as a Bearer token.
+//   - In legacy split-host mode (!unifiedBar): L1/L2 API credentials (Platform JWT, master_token) must NEVER be
+//     transmitted to BarOrigin, and L3 Bar credentials (Bar JWT) must NEVER be transmitted to APIOrigin.
+//   - In ADR-001 single-origin mode (unifiedBar): Platform JWT is authorized for APIOrigin (/bar/* routes).
+func (c *Client) assertCredentialDomainIsolation(origin, bearerToken string) error {
+	if bearerToken == "" {
+		return nil
+	}
+	c.mu.Lock()
+	apiOrigin := c.apiOrigin
+	barOrigin := c.barOrigin
+	unifiedBar := c.unifiedBar
+	platformJWT := c.platformJWT
+	barJWT := c.barJWT
+	masterToken := ""
+	if c.creds != nil {
+		masterToken = c.creds.MasterToken
+	}
+	c.mu.Unlock()
+
+	if masterToken != "" && bearerToken == masterToken {
+		return errors.New("credential domain isolation violation: refused to send master_token as Bearer credential")
+	}
+	if unifiedBar {
+		if barJWT != "" && bearerToken == barJWT {
+			return errors.New("credential domain isolation violation: unexpected Bar JWT in unified single-origin mode")
+		}
+		return nil
+	}
+	if apiOrigin == barOrigin {
+		return errors.New("credential domain isolation violation: api origin and bar origin must be distinct in split-host mode")
+	}
+	if origin == barOrigin {
+		if platformJWT != "" && bearerToken == platformJWT {
+			return errors.New("credential domain isolation violation: refused to send API credential to Bar origin")
+		}
+	}
+	if origin == apiOrigin {
+		if barJWT != "" && bearerToken == barJWT {
+			return errors.New("credential domain isolation violation: refused to send Bar JWT to API origin")
+		}
+	}
+	return nil
+}
+
+func (c *Client) doJSON(
+	ctx context.Context,
+	origin string,
+	method string,
+	path string,
+	bearerToken string,
+	extraHeaders map[string]string,
+	reqBody any,
+	out any,
+	expectedStatuses ...int,
+) (http.Header, error) {
+	if err := validateOriginPath(path); err != nil {
+		return nil, err
+	}
+	if err := c.assertCredentialDomainIsolation(origin, bearerToken); err != nil {
+		return nil, err
+	}
+
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline && c.reqTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.reqTimeout)
+		defer cancel()
+	}
+
+	var bodyReader io.Reader
+	if reqBody != nil {
+		b, err := json.Marshal(reqBody)
+		if err != nil {
+			return nil, fmt.Errorf("marshal request body: %w", err)
+		}
+		bodyReader = bytes.NewReader(b)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, origin+path, bodyReader)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", c.userAgent)
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("http %s %s: %s", method, path, protocol.RedactSecrets(err.Error(), c.Secrets()...))
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
+	if err != nil {
+		return resp.Header, fmt.Errorf("read response %s %s: %w", method, path, err)
+	}
+
+	matched := false
+	for _, st := range expectedStatuses {
+		if resp.StatusCode == st {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		apiErr := parseAPIError(resp.StatusCode, resp.Header, raw)
+		return resp.Header, apiErr
+	}
+
+	if out != nil && len(raw) > 0 {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return resp.Header, fmt.Errorf("decode %s %s response: %w", method, path, err)
+		}
+	}
+	return resp.Header, nil
+}
+
+func parseAPIError(status int, header http.Header, raw []byte) *APIError {
+	var prob protocol.ProblemDetails
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &prob)
+	}
+	if prob.Status == 0 {
+		prob.Status = status
+	}
+	if prob.Title == "" {
+		prob.Title = http.StatusText(status)
+	}
+	retryAfter := 0
+	if ra := strings.TrimSpace(header.Get("Retry-After")); ra != "" {
+		if n, err := strconv.Atoi(ra); err == nil && n >= 0 {
+			retryAfter = n
+			prob.RetryAfter = n
+		}
+	}
+	receiptID := header.Get("Tokenbar-Receipt-Id")
+	if receiptID == "" {
+		receiptID = prob.TokenbarReceiptID
+	}
+	return &APIError{
+		Status:     status,
+		Problem:    prob,
+		RetryAfter: retryAfter,
+		ReceiptID:  receiptID,
+	}
+}
+
+// NewIdempotencyKey generates a random 128-bit idempotency key.
+func NewIdempotencyKey() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return "idem-" + hex.EncodeToString(b[:])
+}
