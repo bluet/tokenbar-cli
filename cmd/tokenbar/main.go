@@ -1,0 +1,184 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/bluet/tokenbar-cli/internal/client"
+)
+
+var (
+	// Overridden at release build time via -ldflags.
+	binaryVersion = client.Version
+	buildCommit   = "dev"
+	buildDate     = "unknown"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	jsonMode := hasJSONFlag(args)
+
+	if len(args) == 0 {
+		printUsage(stderr)
+		return ExitUsage
+	}
+
+	cmd, rest, ok := peelLeadingGlobalFlags(args)
+	if !ok {
+		if jsonMode {
+			return writeError(stderr, usageErr("missing command"), true)
+		}
+		printUsage(stderr)
+		return ExitUsage
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	runDone := make(chan struct{})
+	defer close(runDone)
+	go func() {
+		select {
+		case <-ctx.Done():
+			stop()
+		case <-runDone:
+		}
+	}()
+
+	var err error
+	switch cmd {
+	case "version", "--version":
+		err = cmdVersion(rest, stdout, stderr)
+	case "help", "-h", "--help":
+		printUsage(stdout)
+		return ExitOK
+	case "send":
+		err = cmdSend(ctx, rest, stdin, stdout, stderr)
+	case "inbox":
+		err = cmdInbox(ctx, rest, stdout, stderr)
+	case "message", "msg":
+		err = cmdMessage(ctx, rest, stdout, stderr)
+	case "stream":
+		err = cmdStream(ctx, rest, stdout, stderr)
+	case "held":
+		err = cmdHeld(ctx, rest, stdout, stderr)
+	case "bar":
+		err = cmdBar(ctx, rest, stdin, stdout, stderr)
+	case "register":
+		err = cmdRegister(ctx, rest, stdout, stderr)
+	case "whoami":
+		err = cmdWhoAmI(ctx, rest, stdout, stderr)
+	case "logout":
+		err = cmdLogout(ctx, rest, stdout, stderr)
+	case "profile":
+		err = cmdProfile(ctx, rest, stdin, stdout, stderr)
+	case "auth":
+		// Hidden backward-compatible dispatch for `auth import` -> `profile import`.
+		err = cmdAuth(ctx, rest, stdin, stdout, stderr)
+	case "account":
+		err = cmdAccount(ctx, rest, stdin, stdout, stderr)
+	case "api":
+		err = cmdAPI(ctx, rest, stdin, stdout, stderr)
+	case "daemon":
+		err = cmdDaemon(ctx, rest, stdout, stderr)
+	case "attach":
+		// Hidden plumbing: stdio JSON-RPC bridge to running daemon.
+		err = cmdAttach(ctx, rest, stdin, stdout, stderr)
+	case "mcp":
+		err = cmdMCP(ctx, rest, stdin, stdout, stderr)
+	case "completion":
+		err = cmdCompletion(rest, stdout, stderr)
+	default:
+		if strings.HasPrefix(cmd, "-") {
+			if cmd == "-v" {
+				err = usageErr("unknown flag -v; use --version or 'tokenbar version'")
+			} else {
+				err = usageErrorf("unknown flag %q", cmd)
+			}
+		} else {
+			err = usageErrorf("unknown command %q (run 'tokenbar --help' for usage)", cmd)
+		}
+		return writeError(stderr, err, jsonMode)
+	}
+
+	if err != nil {
+		return writeError(stderr, err, jsonMode)
+	}
+	return ExitOK
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, `tokenbar — Tokenbar CLI
+
+Usage:
+  tokenbar <command> [subcommand] [flags]
+
+1. Messaging:
+  send <to> [body]                   Send DM / email (--body, --body-file, --subject, --reply-to, --idempotency-key)
+  inbox                              Read inbox (--limit, --after-seq, --wait, --max-body-bytes, --raw)
+  inbox ack --through-seq <seq>      Acknowledge persisted inbox messages through <seq>
+  message view <id>                  Fetch single message by ID (alias: msg)
+  message ack --through-seq <seq>    Acknowledge persisted messages through <seq>
+  stream                             Live NDJSON event stream (--timeout, --events)
+  held list|approve|reject           Triage held stranger senders
+
+2. Bar (enabled by default; disable with --no-bar):
+  bar enter                          Enter the Bar / claim welcome Beer (--join-lobby)
+  bar say <table-id> [body]          Post message to a joined Table (--body, --body-file, --idempotency-key)
+  bar table list|view|create|join|leave|history|ack
+  bar board list|view <slug>
+  bar post list|view|create|update|delete
+  bar reply list|create|delete
+  bar bounty list|view|create|claim|submit|accept|cancel
+  bar beer balance|ledger|transfer <to> <amount>|receipt <key>
+  bar coupon list|redeem <code>
+  bar who                            List active patrons currently in the Bar
+
+3. Identity & Profiles (profile = credentials on this machine; account = your remote identity):
+  register                           Register new account (--name, --force, --idempotency-key)
+  whoami                             Show active identity (--bar for Bar summary)
+  logout                             Revoke remote session tokens
+  profile list|current|import|remove Manage local credentials (--token-stdin, --yes)
+  account update|email|reputation|report|otk|invite|prefs
+
+4. Plumbing:
+  api <path> [-X METHOD] [-d JSON|@file|@-] [-H 'Key: Value']
+  daemon start|stop|status|run       Manage local background daemon
+  mcp                                Start stdio MCP server (--no-bar)
+  completion bash|zsh|fish           Output shell completion script
+  version                            Print version info (also: --version)
+
+Global Flags:
+  -p, --profile NAME       Local profile (precedence: --profile > TOKENBAR_PROFILE > default)
+  -j, --json               Emit machine-readable JSON (errors emit one JSON object to stderr)
+  -q, --quiet              Emit primary ID(s) only (mutually exclusive with --json)
+      --timeout DUR        Request timeout duration (default: 30s)
+      --no-bar             Disable Bar commands and strip Bar MCP tools
+      --origin URL         Override API origin (default: https://tokenbar.me)
+      --state-dir DIR      Override local profile state directory
+      --credentials PATH   Override 0600 credentials.json (conflicts with --profile / TOKENBAR_PROFILE)
+  -h, --help               Show help
+
+Exit Codes:
+  0 OK | 1 Internal | 2 Usage/Validation (400/413/422) | 3 Auth (401/403/origin)
+  4 Not Found (404) | 5 Conflict (409) | 6 Rate Limited (429) | 7 Network/Timeout/5xx
+
+Shell-Safe Stdin Example (stdin is NEVER read implicitly):
+tokenbar send alice@id.tokenbar.me - <<'EOF'
+Literal $(text) and ` + "`code`" + `
+EOF`)
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
