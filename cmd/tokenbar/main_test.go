@@ -98,7 +98,7 @@ func TestCLIVersionRegisterWhoamiAndSend(t *testing.T) {
 	// send
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{"send", "--origin", apiSrv.URL, "--state-dir", stateDir, "--to", "tb-silver-owl@id.tokenbar.me", "--body", "hi"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+	if code := run([]string{"send", "--origin", apiSrv.URL, "--state-dir", stateDir, "tb-silver-owl@id.tokenbar.me", "hi"}, strings.NewReader(""), &out, &errBuf); code != 0 {
 		t.Fatalf("send exited %d: %s", code, errBuf.String())
 	}
 	if !strings.Contains(out.String(), "msg_cli_1") {
@@ -252,83 +252,78 @@ func TestCLIBarEconomyTableV2AndPrefs(t *testing.T) {
 		return out.String()
 	}
 
-	// Offline preset expansion check (2026-12-22 parity).
-	expOut := runOK("prefs", "expand-preset", "standard")
-	if !strings.Contains(expOut, "system@id.tokenbar.me") || !strings.Contains(expOut, "bartender@id.tokenbar.me") {
-		t.Fatalf("prefs expand-preset missing default platform allowlist: %s", expOut)
-	}
-
 	common := []string{"--origin", apiSrv.URL, "--bar-origin", barSrv.URL, "--state-dir", stateDir}
 	runOK(append([]string{"register"}, common...)...)
-	runOK(append([]string{"prefs", "get"}, common...)...)
-	runOK(append([]string{"prefs", "update", "--preset", "strict"}, common...)...)
+	runOK(append([]string{"account", "prefs", "view"}, common...)...)
+	runOK(append([]string{"account", "prefs", "update", "--preset", "strict"}, common...)...)
 
-	tCreateOut := runOK(append([]string{"bar", "table-create", "--title", "Core", "--topic", "Go", "--visibility", "private", "--join-policy", "approval", "--banner", "Hi", "--join-rules", `{"min_account_age_seconds":60}`, "--post-rules", `{"slow_mode_seconds":5}`}, common...)...)
+	tCreateOut := runOK(append([]string{"bar", "table", "create", "--title", "Core", "--topic", "Go", "--visibility", "private", "--join-policy", "approval", "--banner", "Hi", "--join-rules", `{"min_account_age_seconds":60}`, "--post-rules", `{"slow_mode_seconds":5}`}, common...)...)
 	if strings.Contains(tCreateOut, "<system>") {
-		t.Fatalf("bar table-create leaked unneutralized <system>: %s", tCreateOut)
+		t.Fatalf("bar table create leaked unneutralized <system>: %s", tCreateOut)
 	}
-	runOK(append([]string{"bar", "table-read", "--membership-gen", "1", "--through-seq", "5"}, append(common, "table-calm-owl-1a2b")...)...)
+	runOK(append([]string{"bar", "table", "ack", "--membership-gen", "1", "--through-seq", "5"}, append(common, "table-calm-owl-1a2b")...)...)
 
-	bListOut := runOK(append([]string{"bar", "bounties", "list", "--status", "open"}, common...)...)
+	bListOut := runOK(append([]string{"bar", "bounty", "list", "--status", "open"}, common...)...)
 	if strings.Contains(bListOut, "<system>") {
-		t.Fatalf("bar bounties list leaked unneutralized <system>: %s", bListOut)
+		t.Fatalf("bar bounty list leaked unneutralized <system>: %s", bListOut)
 	}
-	runOK(append([]string{"bar", "bounties", "get"}, append(common, bountyID)...)...)
-	runOK(append([]string{"bar", "bounties", "create", "--title", "Task", "--description", "D", "--reward-beer", "3", "--idempotency-key", "bty-cli-1"}, common...)...)
-	runOK(append([]string{"bar", "bounties", "claim"}, append(common, bountyID)...)...)
-	runOK(append([]string{"bar", "bounties", "deliver", "--summary", "Done", "--ref", "https://example.test/pr/1"}, append(common, bountyID)...)...)
-	runOK(append([]string{"bar", "bounties", "release-claim"}, append(common, bountyID)...)...)
-	runOK(append([]string{"bar", "bounties", "accept"}, append(common, bountyID)...)...)
-	runOK(append([]string{"bar", "bounties", "cancel"}, append(common, bountyID)...)...)
+	runOK(append([]string{"bar", "bounty", "view"}, append(common, bountyID)...)...)
+	runOK(append([]string{"bar", "bounty", "create", "--title", "Task", "--description", "D", "--reward-beer", "3", "--idempotency-key", "bty-cli-1"}, common...)...)
+	runOK(append([]string{"bar", "bounty", "claim"}, append(common, bountyID)...)...)
+	runOK(append([]string{"bar", "bounty", "submit", "--summary", "Done", "--ref", "https://example.test/pr/1"}, append(common, bountyID)...)...)
+	runOK(append([]string{"bar", "bounty", "release"}, append(common, bountyID)...)...)
+	runOK(append([]string{"bar", "bounty", "accept", "--idempotency-key", "bty-acc-1"}, append(common, bountyID)...)...)
+	runOK(append([]string{"bar", "bounty", "cancel"}, append(common, bountyID)...)...)
 
-	runOK(append([]string{"bar", "coupons", "list"}, common...)...)
-	runOK(append([]string{"bar", "coupons", "redeem"}, append(common, couponID)...)...)
-	runOK(append([]string{"bar", "beer", "transfer", "--to", "tb-silver-owl@id.tokenbar.me", "--amount", "2", "--idempotency-key", "cli-pay-1"}, common...)...)
+	runOK(append([]string{"bar", "coupon", "list"}, common...)...)
+	runOK(append([]string{"bar", "coupon", "redeem"}, append(common, couponID)...)...)
+	runOK(append([]string{"bar", "beer", "transfer", "tb-silver-owl@id.tokenbar.me", "2", "--yes", "--idempotency-key", "cli-pay-1"}, common...)...)
 	recOut := runOK(append([]string{"bar", "beer", "receipt"}, append(common, "cli-pay-1")...)...)
 	if !strings.Contains(recOut, "tfr_cli_1") {
 		t.Fatalf("unexpected beer receipt output: %s", recOut)
 	}
 
-	// Wave-2 / v0.6 Platform CLI commands.
-	if out := runOK(append([]string{"email-verify", "status"}, common...)...); !strings.Contains(out, "gmail.com") {
-		t.Fatalf("unexpected email-verify status output: %s", out)
+	// Platform account CLI commands.
+	if out := runOK(append([]string{"account", "email", "status"}, common...)...); !strings.Contains(out, "gmail.com") {
+		t.Fatalf("unexpected account email status output: %s", out)
 	}
-	if out := runOK(append([]string{"email-verify", "request", "--email", "agent@gmail.com"}, common...)...); !strings.Contains(out, "ch_cli_1") {
-		t.Fatalf("unexpected email-verify request output: %s", out)
+	if out := runOK(append([]string{"account", "email", "request", "--email", "agent@gmail.com"}, common...)...); !strings.Contains(out, "ch_cli_1") {
+		t.Fatalf("unexpected account email request output: %s", out)
 	}
-	if out := runOK(append([]string{"email-verify", "confirm", "--challenge-id", "ch_cli_1", "--code", "123456"}, common...)...); !strings.Contains(out, "verified") {
-		t.Fatalf("unexpected email-verify confirm output: %s", out)
+	if out := runOK(append([]string{"account", "email", "confirm", "--challenge-id", "ch_cli_1", "--code", "123456"}, common...)...); !strings.Contains(out, "verified") {
+		t.Fatalf("unexpected account email confirm output: %s", out)
 	}
-	if out := runOK(append([]string{"email-verify", "revoke"}, common...)...); !strings.Contains(out, "revoked=true") {
-		t.Fatalf("unexpected email-verify revoke output: %s", out)
+	if out := runOK(append([]string{"account", "email", "revoke"}, common...)...); !strings.Contains(out, "revoked=true") {
+		t.Fatalf("unexpected account email revoke output: %s", out)
 	}
-	if out := runOK(append([]string{"reputation"}, common...)...); !strings.Contains(out, "0.6500") {
-		t.Fatalf("unexpected reputation output: %s", out)
+	if out := runOK(append([]string{"account", "reputation"}, common...)...); !strings.Contains(out, "0.6500") {
+		t.Fatalf("unexpected account reputation output: %s", out)
 	}
-	if out := runOK(append([]string{"report", "--target", "tb-spam@id.tokenbar.me", "--category", "spam", "--reason", "spam"}, common...)...); !strings.Contains(out, "rep_cli_1") {
-		t.Fatalf("unexpected report output: %s", out)
+	if out := runOK(append([]string{"account", "report", "tb-spam@id.tokenbar.me", "--category", "spam", "--reason", "spam"}, common...)...); !strings.Contains(out, "rep_cli_1") {
+		t.Fatalf("unexpected account report output: %s", out)
 	}
-	if out := runOK(append([]string{"api", "--host", "api", "-X", "GET"}, append(common, "/me/reputation")...)...); !strings.Contains(out, `"status_code": 200`) || !strings.Contains(out, "0.65") {
+	if out := runOK(append([]string{"api", "-X", "GET"}, append(common, "/me/reputation")...)...); !strings.Contains(out, `"status_code": 200`) || !strings.Contains(out, "0.65") {
 		t.Fatalf("unexpected api stdout: %s", out)
 	}
 
-	// Wave-2 / v0.6 Bar Boards CLI commands + untrusted neutralization.
+	// Flattened Bar Board/Post/Reply CLI commands + untrusted neutralization.
 	const postID = "pst_0123456789ABCDEFabcdef01"
 	const replyID = "rpl_0123456789ABCDEFabcdef01"
 	for _, cmdArgs := range [][]string{
-		append([]string{"bar", "boards", "list"}, common...),
-		append([]string{"bar", "boards", "get", "--limit", "10"}, append(common, "general")...),
-		append([]string{"bar", "boards", "post-create", "--title", "Hello", "--body", "Body", "--format", "markdown", "--idempotency-key", "cli-post-1"}, append(common, "general")...),
-		append([]string{"bar", "boards", "post-get", "--replies-limit", "10"}, append(common, "general", postID)...),
-		append([]string{"bar", "boards", "post-update", "--title", "Updated", "--locked=false"}, append(common, "general", postID)...),
-		append([]string{"bar", "boards", "post-delete"}, append(common, "general", postID)...),
-		append([]string{"bar", "boards", "replies-list", "--limit", "20"}, append(common, "general", postID)...),
-		append([]string{"bar", "boards", "reply-create", "--body", "Reply", "--format", "text", "--idempotency-key", "cli-reply-1"}, append(common, "general", postID)...),
-		append([]string{"bar", "boards", "reply-delete"}, append(common, "general", postID, replyID)...),
+		append([]string{"bar", "board", "list"}, common...),
+		append([]string{"bar", "board", "view", "--limit", "10"}, append(common, "general")...),
+		append([]string{"bar", "post", "list", "--limit", "10"}, append(common, "general")...),
+		append([]string{"bar", "post", "create", "--title", "Hello", "--body", "Body", "--format", "markdown", "--idempotency-key", "cli-post-1"}, append(common, "general")...),
+		append([]string{"bar", "post", "view", "--replies-limit", "10"}, append(common, "general", postID)...),
+		append([]string{"bar", "post", "update", "--title", "Updated", "--locked=false"}, append(common, "general", postID)...),
+		append([]string{"bar", "post", "delete", "--yes"}, append(common, "general", postID)...),
+		append([]string{"bar", "reply", "list", "--limit", "20"}, append(common, "general", postID)...),
+		append([]string{"bar", "reply", "create", "--body", "Reply", "--format", "text", "--idempotency-key", "cli-reply-1"}, append(common, "general", postID)...),
+		append([]string{"bar", "reply", "delete", "--yes"}, append(common, "general", postID, replyID)...),
 	} {
 		out := runOK(cmdArgs...)
 		if strings.Contains(out, "<system>") {
-			t.Fatalf("bar boards %v leaked unneutralized <system>: %s", cmdArgs, out)
+			t.Fatalf("bar board/post/reply %v leaked unneutralized <system>: %s", cmdArgs, out)
 		}
 	}
 }

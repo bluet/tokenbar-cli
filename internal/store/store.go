@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,10 +20,16 @@ import (
 const (
 	sqliteDBFilename = "state.db"
 
-	metaKeyAfterSeq     = "after_seq"
-	metaKeyHeldSummary  = "held_summary"
-	metaKeyUpdatedEpoch = "updated_epoch"
+	metaKeyAfterSeq       = "after_seq"
+	metaKeyHeldSummary    = "held_summary"
+	metaKeyUpdatedEpoch   = "updated_epoch"
+	metaKeyAccountAddress = "account_address"
+	metaKeyAccountOrigin  = "account_origin"
 )
+
+// ErrAccountMismatch indicates an existing local SQLite store is bound to a different
+// (account_address, canonical_origin) identity than the active credentials.
+var ErrAccountMismatch = errors.New("local store account identity mismatch")
 
 // StoredMessage wraps a durably persisted inbound message with local metadata.
 type StoredMessage struct {
@@ -148,6 +155,143 @@ CREATE TABLE IF NOT EXISTS meta (
 // DBPath returns the full path to the SQLite database file.
 func (s *SQLiteStore) DBPath() string {
 	return s.dbPath
+}
+
+// VerifyOrBindAccount ensures this SQLite store is bound exclusively to (canonicalOrigin, address).
+// If the store has not yet been bound, it persists (account_origin, account_address) into the meta table.
+// If the store is already bound to a different account or origin (or partially bound), it fails closed
+// with ErrAccountMismatch so two accounts never mix local SQLite state.
+func (s *SQLiteStore) VerifyOrBindAccount(canonicalOrigin, address string) error {
+	origin := strings.TrimRight(strings.ToLower(strings.TrimSpace(canonicalOrigin)), "/")
+	addr := strings.ToLower(strings.TrimSpace(address))
+	if origin == "" || addr == "" {
+		return errors.New("canonical origin and account address are required to bind local store")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return errors.New("store is closed")
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin account binding tx: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	var storedAddr, storedOrigin string
+	addrErr := tx.QueryRow("SELECT value FROM meta WHERE key = ? LIMIT 1", metaKeyAccountAddress).Scan(&storedAddr)
+	if addrErr != nil && !errors.Is(addrErr, sql.ErrNoRows) {
+		return fmt.Errorf("read store account_address: %w", addrErr)
+	}
+	originErr := tx.QueryRow("SELECT value FROM meta WHERE key = ? LIMIT 1", metaKeyAccountOrigin).Scan(&storedOrigin)
+	if originErr != nil && !errors.Is(originErr, sql.ErrNoRows) {
+		return fmt.Errorf("read store account_origin: %w", originErr)
+	}
+
+	hasAddr := addrErr == nil && strings.TrimSpace(storedAddr) != ""
+	hasOrigin := originErr == nil && strings.TrimSpace(storedOrigin) != ""
+
+	if hasAddr || hasOrigin {
+		normStoredAddr := strings.ToLower(strings.TrimSpace(storedAddr))
+		normStoredOrigin := strings.TrimRight(strings.ToLower(strings.TrimSpace(storedOrigin)), "/")
+		if !hasAddr || !hasOrigin || normStoredAddr != addr || normStoredOrigin != origin {
+			return fmt.Errorf(
+				"%w: local store %s is bound to %s (%s), refusing access as %s (%s)",
+				ErrAccountMismatch, s.dbPath, normStoredAddr, normStoredOrigin, addr, origin,
+			)
+		}
+		return nil
+	}
+
+	if _, err := tx.Exec("INSERT INTO meta (key, value) VALUES (?, ?)", metaKeyAccountAddress, addr); err != nil {
+		return fmt.Errorf("bind store account_address: %w", err)
+	}
+	if _, err := tx.Exec("INSERT INTO meta (key, value) VALUES (?, ?)", metaKeyAccountOrigin, origin); err != nil {
+		return fmt.Errorf("bind store account_origin: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit store account binding: %w", err)
+	}
+	committed = true
+	s.tightenDBFilePermsLocked()
+	return nil
+}
+
+// ArchiveSQLiteStore rotates any existing state.db (along with -wal and -shm sidecars) in dir
+// into timestamped 0600 backups (state.db.bak.<ts>[.-wal|.-shm]) so replacing credentials with
+// a different account never mixes SQLite messages or cursors across identities.
+// Returns the backup path of state.db (or "" if no state.db existed).
+func ArchiveSQLiteStore(dir string) (string, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return "", nil
+	}
+	dbPath := filepath.Join(dir, sqliteDBFilename)
+	walPath := dbPath + "-wal"
+	shmPath := dbPath + "-shm"
+
+	st, err := os.Lstat(dbPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			_ = os.Remove(walPath)
+			_ = os.Remove(shmPath)
+			return "", nil
+		}
+		return "", fmt.Errorf("stat existing state.db: %w", err)
+	}
+	if st.Mode()&os.ModeSymlink != 0 || st.IsDir() {
+		return "", fmt.Errorf("refused to archive non-regular state.db at %s", dbPath)
+	}
+
+	// Best-effort WAL checkpoint so archived state.db is self-contained when possible.
+	if db, oErr := sql.Open("sqlite", dbPath); oErr == nil {
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+		_, _ = db.Exec("PRAGMA busy_timeout=1000;")
+		_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
+		_ = db.Close()
+	}
+
+	ts := time.Now().Unix()
+	var backupBase string
+	for i := 0; i < 100; i++ {
+		cand := fmt.Sprintf("%s.bak.%d", dbPath, ts)
+		if i > 0 {
+			cand = fmt.Sprintf("%s.bak.%d.%d", dbPath, ts, i)
+		}
+		if _, lErr := os.Lstat(cand); errors.Is(lErr, os.ErrNotExist) {
+			backupBase = cand
+			break
+		}
+	}
+	if backupBase == "" {
+		return "", fmt.Errorf("failed to allocate unique state.db backup filename in %s", dir)
+	}
+
+	if err := os.Rename(dbPath, backupBase); err != nil {
+		return "", fmt.Errorf("archive state.db to %s: %w", backupBase, err)
+	}
+	_ = os.Chmod(backupBase, 0o600)
+
+	for _, suffix := range []string{"-wal", "-shm"} {
+		src := dbPath + suffix
+		if sSt, sErr := os.Lstat(src); sErr == nil && !sSt.IsDir() && sSt.Mode()&os.ModeSymlink == 0 {
+			dst := backupBase + suffix
+			if rErr := os.Rename(src, dst); rErr == nil {
+				_ = os.Chmod(dst, 0o600)
+			} else {
+				_ = os.Remove(src)
+			}
+		}
+	}
+	return backupBase, nil
 }
 
 // Pragmas returns the active journal_mode, synchronous level, and foreign_keys setting.
@@ -451,6 +595,66 @@ func (s *SQLiteStore) ListMessages(limit int, unackedOnly bool) []StoredMessage 
 		})
 	}
 	return out
+}
+
+// GetMessage returns a single persisted message by message_id, or (nil, nil) if not found locally.
+func (s *SQLiteStore) GetMessage(messageID string) (*StoredMessage, error) {
+	if messageID == "" {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return nil, errors.New("store is closed")
+	}
+	var payload string
+	var receivedAt int64
+	var unread int
+	err := s.db.QueryRow(
+		"SELECT payload_json, received_at, unread FROM messages WHERE message_id = ? LIMIT 1",
+		messageID,
+	).Scan(&payload, &receivedAt, &unread)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("query message %s: %w", messageID, err)
+	}
+	var item protocol.InboxItem
+	if err := json.Unmarshal([]byte(payload), &item); err != nil {
+		return nil, fmt.Errorf("decode stored message %s: %w", messageID, err)
+	}
+	return &StoredMessage{
+		Message:    item,
+		ReceivedAt: receivedAt,
+		Acked:      unread == 0,
+	}, nil
+}
+
+// UnackedIDsThroughSeq returns unacked persisted message IDs with inbox_seq <= throughSeq (in inbox_seq order).
+func (s *SQLiteStore) UnackedIDsThroughSeq(throughSeq int64) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return nil, errors.New("store is closed")
+	}
+	rows, err := s.db.Query(
+		"SELECT message_id FROM messages WHERE unread = 1 AND inbox_seq <= ? ORDER BY inbox_seq ASC, seq_order ASC",
+		throughSeq,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query unacked messages through seq %d: %w", throughSeq, err)
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan unacked message through seq %d: %w", throughSeq, err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // GetState returns a snapshot of the durable cursor, acked message IDs, pending gaps, and held summary.

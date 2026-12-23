@@ -310,30 +310,30 @@ func TestCLIInterspersedFlagsAndExactPositionalArgs(t *testing.T) {
 	}
 
 	// Documented positional-first forms MUST work and honor flags after positional args.
-	if code, _, stderr := runCmd("bar", "coupons", "redeem", couponID, "--idempotency-key", "k-coupon-1", "--state-dir", stateDir); code != 0 {
-		t.Fatalf("bar coupons redeem positional-first failed: %s", stderr)
+	if code, _, stderr := runCmd("bar", "coupon", "redeem", couponID, "--idempotency-key", "k-coupon-1", "--state-dir", stateDir); code != 0 {
+		t.Fatalf("bar coupon redeem positional-first failed: %s", stderr)
 	}
 	if gotCouponIdem != "k-coupon-1" {
-		t.Fatalf("bar coupons redeem dropped --idempotency-key: got %q, want %q", gotCouponIdem, "k-coupon-1")
+		t.Fatalf("bar coupon redeem dropped --idempotency-key: got %q, want %q", gotCouponIdem, "k-coupon-1")
 	}
 
-	if code, _, stderr := runCmd("bar", "table-read", "lobby", "--membership-gen", "2", "--through-seq", "9", "--state-dir", stateDir); code != 0 {
-		t.Fatalf("bar table-read positional-first failed: %s", stderr)
+	if code, _, stderr := runCmd("bar", "table", "ack", "lobby", "--membership-gen", "2", "--through-seq", "9", "--state-dir", stateDir); code != 0 {
+		t.Fatalf("bar table ack positional-first failed: %s", stderr)
 	}
 	if gotTableReadPath != "/tables/lobby/read" || gotTableReadReq.MembershipGen != 2 || gotTableReadReq.ThroughSeq != 9 {
-		t.Fatalf("bar table-read mismatch: path=%q req=%+v", gotTableReadPath, gotTableReadReq)
+		t.Fatalf("bar table ack mismatch: path=%q req=%+v", gotTableReadPath, gotTableReadReq)
 	}
 
-	if code, _, stderr := runCmd("bar", "bounties", "deliver", bountyID, "--summary", "Shipped fix", "--ref", "https://example.test/pr/42", "--state-dir", stateDir); code != 0 {
-		t.Fatalf("bar bounties deliver positional-first failed: %s", stderr)
+	if code, _, stderr := runCmd("bar", "bounty", "submit", bountyID, "--summary", "Shipped fix", "--ref", "https://example.test/pr/42", "--state-dir", stateDir); code != 0 {
+		t.Fatalf("bar bounty submit positional-first failed: %s", stderr)
 	}
 	if gotDeliverReq.Summary != "Shipped fix" || gotDeliverReq.Ref != "https://example.test/pr/42" {
-		t.Fatalf("bar bounties deliver mismatch: %+v", gotDeliverReq)
+		t.Fatalf("bar bounty submit mismatch: %+v", gotDeliverReq)
 	}
 
-	for _, sub := range []string{"get", "claim", "release-claim", "accept", "cancel"} {
-		if code, out, stderr := runCmd("bar", "bounties", sub, bountyID, "--json", "--state-dir", stateDir); code != 0 || !strings.Contains(out, bountyID) {
-			t.Fatalf("bar bounties %s positional-first failed: code=%d out=%q stderr=%q", sub, code, out, stderr)
+	for _, sub := range []string{"view", "claim", "release", "accept", "cancel"} {
+		if code, out, stderr := runCmd("bar", "bounty", sub, bountyID, "--json", "--state-dir", stateDir); code != 0 || !strings.Contains(out, bountyID) {
+			t.Fatalf("bar bounty %s positional-first failed: code=%d out=%q stderr=%q", sub, code, out, stderr)
 		}
 	}
 
@@ -341,51 +341,47 @@ func TestCLIInterspersedFlagsAndExactPositionalArgs(t *testing.T) {
 		t.Fatalf("bar beer receipt positional-first failed: code=%d out=%q stderr=%q", code, out, stderr)
 	}
 
-	if code, _, stderr := runCmd("bar", "boards", "get", "general", "--limit", "5", "--pinned-only", "--state-dir", stateDir); code != 0 {
-		t.Fatalf("bar boards get positional-first failed: %s", stderr)
+	if code, _, stderr := runCmd("bar", "board", "view", "general", "--limit", "5", "--pinned-only", "--state-dir", stateDir); code != 0 {
+		t.Fatalf("bar board view positional-first failed: %s", stderr)
 	}
 	if !strings.Contains(gotBoardGetQuery, "limit=5") || !strings.Contains(gotBoardGetQuery, "pinned_only=true") {
-		t.Fatalf("bar boards get dropped flags: query=%q", gotBoardGetQuery)
+		t.Fatalf("bar board view dropped flags: query=%q", gotBoardGetQuery)
 	}
 
-	if code, _, stderr := runCmd("bar", "boards", "post-create", "general", "--title", "Hi", "--body", "Body", "--idempotency-key", "pk-1", "--state-dir", stateDir); code != 0 || gotBoardPostIdem != "pk-1" {
-		t.Fatalf("bar boards post-create positional-first failed: code=%d idem=%q stderr=%q", code, gotBoardPostIdem, stderr)
+	if code, _, stderr := runCmd("bar", "post", "create", "general", "--title", "Hi", "--body", "Body", "--idempotency-key", "pk-1", "--state-dir", stateDir); code != 0 || gotBoardPostIdem != "pk-1" {
+		t.Fatalf("bar post create positional-first failed: code=%d idem=%q stderr=%q", code, gotBoardPostIdem, stderr)
 	}
 
-	if code, _, stderr := runCmd("bar", "boards", "post-get", "general", postID, "--replies-limit", "7", "--state-dir", stateDir); code != 0 {
-		t.Fatalf("bar boards post-get positional-first failed: %s", stderr)
+	if code, _, stderr := runCmd("bar", "post", "view", "general", postID, "--replies-limit", "7", "--state-dir", stateDir); code != 0 {
+		t.Fatalf("bar post view positional-first failed: %s", stderr)
 	}
 
-	if code, _, stderr := runCmd("bar", "boards", "post-update", "general", postID, "--title", "New", "--pinned=false", "--state-dir", stateDir); code != 0 {
-		t.Fatalf("bar boards post-update positional-first failed: %s", stderr)
+	if code, _, stderr := runCmd("bar", "post", "update", "general", postID, "--title", "New", "--pinned=false", "--state-dir", stateDir); code != 0 {
+		t.Fatalf("bar post update positional-first failed: %s", stderr)
 	}
 	if gotPostUpdateReq.Title == nil || *gotPostUpdateReq.Title != "New" || gotPostUpdateReq.Pinned == nil || *gotPostUpdateReq.Pinned != false {
-		t.Fatalf("bar boards post-update mismatch: %+v", gotPostUpdateReq)
+		t.Fatalf("bar post update mismatch: %+v", gotPostUpdateReq)
 	}
 
-	if code, _, stderr := runCmd("bar", "boards", "reply-create", "general", postID, "--body", "Rep", "--idempotency-key", "rk-1", "--state-dir", stateDir); code != 0 || gotBoardReplyIdem != "rk-1" {
-		t.Fatalf("bar boards reply-create positional-first failed: code=%d idem=%q stderr=%q", code, gotBoardReplyIdem, stderr)
+	if code, _, stderr := runCmd("bar", "reply", "create", "general", postID, "--body", "Rep", "--idempotency-key", "rk-1", "--state-dir", stateDir); code != 0 || gotBoardReplyIdem != "rk-1" {
+		t.Fatalf("bar reply create positional-first failed: code=%d idem=%q stderr=%q", code, gotBoardReplyIdem, stderr)
 	}
 
-	if code, out, stderr := runCmd("prefs", "expand-preset", "strict", "--id-domain", "custom.test"); code != 0 || !strings.Contains(out, "system@custom.test") {
-		t.Fatalf("prefs expand-preset positional-first failed: code=%d out=%q stderr=%q", code, out, stderr)
-	}
-
-	if code, out, stderr := runCmd("api", "/me", "--host", "api", "-X", "GET", "--state-dir", stateDir); code != 0 || !strings.Contains(out, `"status_code": 200`) {
+	if code, out, stderr := runCmd("api", "/me", "-X", "GET", "--state-dir", stateDir); code != 0 || !strings.Contains(out, `"status_code": 200`) {
 		t.Fatalf("api positional-first failed: code=%d out=%q stderr=%q", code, out, stderr)
 	}
 
 	// Trap check: `--accept-email false` MUST fail fast with clear `--accept-email=false` hint and NOT hit server!
-	if code, _, stderr := runCmd("prefs", "update", "--accept-email", "false", "--state-dir", stateDir); code == 0 || !strings.Contains(stderr, "--accept-email=false") {
-		t.Fatalf("expected --accept-email false to fail with hint, got code=%d stderr=%q", code, stderr)
+	if code, _, stderr := runCmd("account", "prefs", "update", "--accept-email", "false", "--state-dir", stateDir); code != ExitUsage || !strings.Contains(stderr, "--accept-email=false") {
+		t.Fatalf("expected --accept-email false to fail with exit 2 and hint, got code=%d stderr=%q", code, stderr)
 	}
 	if gotPrefsPatchCalls != 0 {
-		t.Fatalf("prefs update --accept-email false unexpectedly called server (%d calls)", gotPrefsPatchCalls)
+		t.Fatalf("account prefs update --accept-email false unexpectedly called server (%d calls)", gotPrefsPatchCalls)
 	}
 
 	// Proper `--accept-email=false` MUST succeed and send false.
-	if code, _, stderr := runCmd("prefs", "update", "--accept-email=false", "--state-dir", stateDir); code != 0 {
-		t.Fatalf("prefs update --accept-email=false failed: %s", stderr)
+	if code, _, stderr := runCmd("account", "prefs", "update", "--accept-email=false", "--state-dir", stateDir); code != 0 {
+		t.Fatalf("account prefs update --accept-email=false failed: %s", stderr)
 	}
 	if gotPrefsAcceptEmail == nil || *gotPrefsAcceptEmail != false {
 		t.Fatalf("expected accept_email=false, got %v", gotPrefsAcceptEmail)
@@ -393,14 +389,13 @@ func TestCLIInterspersedFlagsAndExactPositionalArgs(t *testing.T) {
 
 	// Exact positional arg count enforcement (reject extra positional args & `--pinned false` trap).
 	for _, bad := range [][]string{
-		{"bar", "coupons", "redeem", couponID, "extra", "--state-dir", stateDir},
-		{"bar", "coupons", "redeem", couponID, "--idempotency-key"},
-		{"bar", "table-read", "lobby", "extra", "--membership-gen", "1", "--through-seq", "1", "--state-dir", stateDir},
-		{"bar", "boards", "post-update", "general", postID, "--pinned", "false", "--state-dir", stateDir},
-		{"prefs", "expand-preset", "standard", "extra"},
+		{"bar", "coupon", "redeem", couponID, "extra", "--state-dir", stateDir},
+		{"bar", "coupon", "redeem", couponID, "--idempotency-key"},
+		{"bar", "table", "ack", "lobby", "extra", "--membership-gen", "1", "--through-seq", "1", "--state-dir", stateDir},
+		{"bar", "post", "update", "general", postID, "--pinned", "false", "--state-dir", stateDir},
 	} {
-		if code, out, _ := runCmd(bad...); code == 0 {
-			t.Fatalf("expected non-zero exit for %v, got stdout=%q", bad, out)
+		if code, out, _ := runCmd(bad...); code != ExitUsage {
+			t.Fatalf("expected exit 2 for %v, got code=%d stdout=%q", bad, code, out)
 		}
 	}
 }
@@ -470,20 +465,17 @@ func TestCLIAutoIdempotencyKeyReporting(t *testing.T) {
 		t.Fatalf("SaveCredentials: %v", err)
 	}
 
-	// 1. Auto-generated key on bar beer transfer (success): printed to stderr AND valid JSON on stdout.
+	// 1. Auto-generated key on bar beer transfer (success): valid JSON on stdout with idempotency_key, clean stderr.
 	failRequests = false
 	lastKey = ""
 	{
 		var out, errBuf bytes.Buffer
-		code := run([]string{"bar", "beer", "transfer", "--to", "bob@id.tokenbar.me", "--amount", "3", "--json", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
+		code := run([]string{"bar", "beer", "transfer", "bob@id.tokenbar.me", "3", "--yes", "--json", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
 		if code != 0 {
 			t.Fatalf("bar beer transfer failed: %s", errBuf.String())
 		}
 		if lastKey == "" {
 			t.Fatal("server did not receive auto-generated Idempotency-Key")
-		}
-		if !strings.Contains(errBuf.String(), "idempotency_key="+lastKey) {
-			t.Fatalf("stderr missing auto-generated idempotency_key %q: stderr=%q", lastKey, errBuf.String())
 		}
 		var parsed map[string]any
 		if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
@@ -494,14 +486,14 @@ func TestCLIAutoIdempotencyKeyReporting(t *testing.T) {
 		}
 	}
 
-	// 2. Auto-generated key on bar beer transfer (failed/ambiguous 500): key reported in stderr before send AND in error!
+	// 2. Auto-generated key on bar beer transfer (failed/ambiguous 500): exit 7 + key reported in stderr before send!
 	failRequests = true
 	lastKey = ""
 	{
 		var out, errBuf bytes.Buffer
-		code := run([]string{"bar", "beer", "transfer", "--to", "bob@id.tokenbar.me", "--amount", "3", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
-		if code == 0 {
-			t.Fatal("expected failure on HTTP 500")
+		code := run([]string{"bar", "beer", "transfer", "bob@id.tokenbar.me", "3", "--yes", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
+		if code != ExitNetwork {
+			t.Fatalf("expected exit 7 on HTTP 500, got %d", code)
 		}
 		if lastKey == "" {
 			t.Fatal("server did not receive auto-generated Idempotency-Key before 500")
@@ -511,28 +503,28 @@ func TestCLIAutoIdempotencyKeyReporting(t *testing.T) {
 		}
 	}
 
-	// 3. Auto-generated key on bar bounties create (success).
+	// 3. Auto-generated key on bar bounty create (success).
 	failRequests = false
 	lastKey = ""
 	{
 		var out, errBuf bytes.Buffer
-		code := run([]string{"bar", "bounties", "create", "--title", "T", "--description", "D", "--reward-beer", "2", "--json", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
+		code := run([]string{"bar", "bounty", "create", "--title", "T", "--description", "D", "--reward-beer", "2", "--json", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
 		if code != 0 {
-			t.Fatalf("bar bounties create failed: %s", errBuf.String())
+			t.Fatalf("bar bounty create failed: %s", errBuf.String())
 		}
-		if lastKey == "" || !strings.Contains(errBuf.String(), "idempotency_key="+lastKey) {
-			t.Fatalf("stderr missing auto-generated idempotency_key %q: stderr=%q", lastKey, errBuf.String())
+		if lastKey == "" || !strings.Contains(out.String(), lastKey) {
+			t.Fatalf("stdout missing auto-generated idempotency_key %q: stdout=%q", lastKey, out.String())
 		}
 	}
 
-	// 4. Auto-generated key on bar bounties create (failed/ambiguous 500).
+	// 4. Auto-generated key on bar bounty create (failed/ambiguous 500).
 	failRequests = true
 	lastKey = ""
 	{
 		var out, errBuf bytes.Buffer
-		code := run([]string{"bar", "bounties", "create", "--title", "T", "--description", "D", "--reward-beer", "2", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
-		if code == 0 {
-			t.Fatal("expected failure on HTTP 500")
+		code := run([]string{"bar", "bounty", "create", "--title", "T", "--description", "D", "--reward-beer", "2", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
+		if code != ExitNetwork {
+			t.Fatalf("expected exit 7 on HTTP 500, got %d", code)
 		}
 		if lastKey == "" || !strings.Contains(errBuf.String(), "idempotency_key="+lastKey) {
 			t.Fatalf("stderr missing auto-generated idempotency_key %q on failed bounty create: stderr=%q", lastKey, errBuf.String())
@@ -586,9 +578,9 @@ func TestCLIPrefsUpdateClearSlicesAndWebhookSecret(t *testing.T) {
 	// 1. `--inbound-tags ""` and `--rules-json "[]"` MUST serialize explicit `[]` (NOT omitted by omitempty).
 	{
 		var out, errBuf bytes.Buffer
-		code := run([]string{"prefs", "update", "--inbound-tags", "", "--rules-json", "[]", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
+		code := run([]string{"account", "prefs", "update", "--inbound-tags", "", "--rules-json", "[]", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
 		if code != 0 {
-			t.Fatalf("prefs update clear failed: %s", errBuf.String())
+			t.Fatalf("account prefs update clear failed: %s", errBuf.String())
 		}
 		if got := strings.TrimSpace(string(lastPatchRaw["inbound_tags"])); got != "[]" {
 			t.Fatalf("inbound_tags payload = %q, want \"[]\" (raw=%v)", got, lastPatchRaw)
@@ -601,9 +593,9 @@ func TestCLIPrefsUpdateClearSlicesAndWebhookSecret(t *testing.T) {
 	// 2. When --inbound-tags and --rules-json are omitted, those fields MUST NOT be sent.
 	{
 		var out, errBuf bytes.Buffer
-		code := run([]string{"prefs", "update", "--preset", "strict", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
+		code := run([]string{"account", "prefs", "update", "--preset", "strict", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
 		if code != 0 {
-			t.Fatalf("prefs update preset failed: %s", errBuf.String())
+			t.Fatalf("account prefs update preset failed: %s", errBuf.String())
 		}
 		if _, ok := lastPatchRaw["inbound_tags"]; ok {
 			t.Fatalf("unexpected inbound_tags in preset-only patch: %v", lastPatchRaw)
@@ -616,9 +608,9 @@ func TestCLIPrefsUpdateClearSlicesAndWebhookSecret(t *testing.T) {
 	// 3. `--rules-json null` MUST be rejected rather than serializing null.
 	{
 		var out, errBuf bytes.Buffer
-		code := run([]string{"prefs", "update", "--rules-json", "null", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
-		if code == 0 {
-			t.Fatalf("expected --rules-json null to fail, got stdout=%q", out.String())
+		code := run([]string{"account", "prefs", "update", "--rules-json", "null", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
+		if code != ExitUsage {
+			t.Fatalf("expected --rules-json null to fail with exit 2, got code=%d stdout=%q", code, out.String())
 		}
 	}
 
@@ -626,9 +618,9 @@ func TestCLIPrefsUpdateClearSlicesAndWebhookSecret(t *testing.T) {
 	returnSecret = true
 	{
 		var out, errBuf bytes.Buffer
-		code := run([]string{"prefs", "update", "--rotate-webhook-secret", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
+		code := run([]string{"account", "prefs", "update", "--rotate-webhook-secret", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
 		if code != 0 {
-			t.Fatalf("prefs update rotate secret failed: %s", errBuf.String())
+			t.Fatalf("account prefs update rotate secret failed: %s", errBuf.String())
 		}
 		if !strings.Contains(out.String(), webhookSecret) {
 			t.Fatalf("text mode stdout omitted one-time webhook_secret: %q", out.String())
@@ -641,9 +633,9 @@ func TestCLIPrefsUpdateClearSlicesAndWebhookSecret(t *testing.T) {
 	// 5. JSON mode still returns webhook_secret cleanly.
 	{
 		var out, errBuf bytes.Buffer
-		code := run([]string{"prefs", "update", "--rotate-webhook-secret", "--json", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
+		code := run([]string{"account", "prefs", "update", "--rotate-webhook-secret", "--json", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
 		if code != 0 {
-			t.Fatalf("prefs update --json failed: %s", errBuf.String())
+			t.Fatalf("account prefs update --json failed: %s", errBuf.String())
 		}
 		var prefs protocol.CommunicationPreferences
 		if err := json.Unmarshal(out.Bytes(), &prefs); err != nil {

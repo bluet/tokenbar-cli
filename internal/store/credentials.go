@@ -19,8 +19,21 @@ type Credentials struct {
 }
 
 // LoadCredentials loads credentials from path, returning (nil, nil) when the file does not exist.
-// Malformed files return an error that never echoes token material.
+// Malformed files, symlinks, or directories return an error that never echoes token material.
 func LoadCredentials(path string) (*Credentials, error) {
+	st, statErr := os.Lstat(path)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("stat credentials file: %w", statErr)
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("refused credentials symlink %s", path)
+	}
+	if st.IsDir() {
+		return nil, fmt.Errorf("credentials path %s is a directory", path)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

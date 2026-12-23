@@ -34,6 +34,9 @@ const (
 // ErrNotRegistered indicates no local credentials are configured.
 var ErrNotRegistered = errors.New("no Tokenbar credentials configured; run register first")
 
+// ErrInvalidInput indicates a client-side validation or usage error (non-retryable, exit 2).
+var ErrInvalidInput = errors.New("invalid input")
+
 // APIError wraps a non-2xx upstream HTTP response with RFC 9457 Problem Details.
 type APIError struct {
 	Status     int
@@ -46,12 +49,30 @@ func (e *APIError) Error() string {
 	return protocol.RedactSecrets(e.Problem.Error())
 }
 
+// NetworkError wraps a transport or timeout failure with secret-redacted text while preserving unwrapping.
+type NetworkError struct {
+	Method  string
+	Path    string
+	Message string
+	Timeout bool
+	Err     error
+}
+
+func (e *NetworkError) Error() string {
+	return e.Message
+}
+
+func (e *NetworkError) Unwrap() error {
+	return e.Err
+}
+
 // Config configures a Tokenbar REST + WS client.
 type Config struct {
 	APIOrigin   string
 	BarOrigin   string
 	Credentials *store.Credentials
 	HTTPClient  *http.Client
+	Timeout     time.Duration
 	UserAgent   string
 }
 
@@ -92,48 +113,48 @@ func isLoopbackHost(host string) bool {
 func CanonicalizeOrigin(raw string) (string, error) {
 	for _, r := range raw {
 		if r < 0x20 || r == 0x7f {
-			return "", errors.New("origin contains control character")
+			return "", fmt.Errorf("%w: origin contains control character", ErrInvalidInput)
 		}
 	}
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", errors.New("origin is empty")
+		return "", fmt.Errorf("%w: origin is empty", ErrInvalidInput)
 	}
 	u, err := url.Parse(s)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "https" && scheme != "http" {
-		return "", fmt.Errorf("unsupported origin scheme %q (expected https or loopback http)", u.Scheme)
+		return "", fmt.Errorf("%w: unsupported origin scheme %q (expected https or loopback http)", ErrInvalidInput, u.Scheme)
 	}
 	if u.Opaque != "" {
-		return "", errors.New("origin must use hierarchical scheme://host[:port] syntax")
+		return "", fmt.Errorf("%w: origin must use hierarchical scheme://host[:port] syntax", ErrInvalidInput)
 	}
 	if u.User != nil {
-		return "", errors.New("origin must not contain userinfo")
+		return "", fmt.Errorf("%w: origin must not contain userinfo", ErrInvalidInput)
 	}
 	if u.Path != "" && u.Path != "/" {
-		return "", fmt.Errorf("origin must not contain path %q", u.Path)
+		return "", fmt.Errorf("%w: origin must not contain path %q", ErrInvalidInput, u.Path)
 	}
 	if u.RawQuery != "" || strings.Contains(s, "?") {
-		return "", errors.New("origin must not contain query parameters")
+		return "", fmt.Errorf("%w: origin must not contain query parameters", ErrInvalidInput)
 	}
 	if u.Fragment != "" || strings.Contains(s, "#") {
-		return "", errors.New("origin must not contain fragment")
+		return "", fmt.Errorf("%w: origin must not contain fragment", ErrInvalidInput)
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	if host == "" {
-		return "", errors.New("origin missing host")
+		return "", fmt.Errorf("%w: origin missing host", ErrInvalidInput)
 	}
 	if !isLoopbackHost(host) && scheme != "https" {
-		return "", fmt.Errorf("non-loopback origin %q must use https scheme", host)
+		return "", fmt.Errorf("%w: non-loopback origin %q must use https scheme", ErrInvalidInput, host)
 	}
 	port := u.Port()
 	if port != "" {
 		p, err := strconv.Atoi(port)
 		if err != nil || p < 1 || p > 65535 {
-			return "", fmt.Errorf("invalid origin port %q", port)
+			return "", fmt.Errorf("%w: invalid origin port %q", ErrInvalidInput, port)
 		}
 		if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
 			port = ""
@@ -186,7 +207,7 @@ func resolveClientOrigins(rawAPI, rawBar string, creds *store.Credentials) (apiO
 	apiHost := strings.ToLower(apiURL.Hostname())
 	barHost := strings.ToLower(barURL.Hostname())
 	if apiHost == barHost && !isLoopbackHost(apiHost) {
-		return "", "", false, fmt.Errorf("I2 split-host isolation violation: api origin (%s) and bar origin (%s) must not share a non-loopback host on different ports", apiOrigin, barOrigin)
+		return "", "", false, fmt.Errorf("%w: I2 split-host isolation violation: api origin (%s) and bar origin (%s) must not share a non-loopback host on different ports", ErrInvalidInput, apiOrigin, barOrigin)
 	}
 	return apiOrigin, barOrigin, false, nil
 }
@@ -201,6 +222,9 @@ func New(cfg Config) (*Client, error) {
 	}
 
 	reqTimeout := defaultTimeout
+	if cfg.Timeout > 0 {
+		reqTimeout = cfg.Timeout
+	}
 	hc := cfg.HTTPClient
 	if hc == nil {
 		hc = &http.Client{
@@ -212,10 +236,10 @@ func New(cfg Config) (*Client, error) {
 		// Copy client to guarantee redirects are never followed with credentials
 		// and per-request context timeouts govern normal vs long-poll calls.
 		cp := *hc
-		if cp.Timeout > 0 {
+		if cp.Timeout > 0 && cfg.Timeout <= 0 {
 			reqTimeout = cp.Timeout
-			cp.Timeout = 0
 		}
+		cp.Timeout = 0
 		cp.CheckRedirect = func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}
@@ -401,9 +425,18 @@ func (c *Client) platformJWTWithOrigin(ctx context.Context) (jwt string, apiOrig
 
 // Register creates a new Tokenbar agent/service account via POST /register and caches its credentials & JWT.
 func (c *Client) Register(ctx context.Context, req protocol.RegisterRequest) (*protocol.RegisterResponse, error) {
+	return c.RegisterWithKey(ctx, req, "")
+}
+
+// RegisterWithKey creates a new Tokenbar agent/service account via POST /register with an optional Idempotency-Key.
+func (c *Client) RegisterWithKey(ctx context.Context, req protocol.RegisterRequest, idempotencyKey string) (*protocol.RegisterResponse, error) {
 	apiOrigin, barOrigin, unifiedBar := c.originSnapshot()
+	var headers map[string]string
+	if k := strings.TrimSpace(idempotencyKey); k != "" {
+		headers = map[string]string{"Idempotency-Key": k}
+	}
 	var out protocol.RegisterResponse
-	if _, err := c.doJSON(ctx, apiOrigin, http.MethodPost, "/register", "", nil, req, &out, http.StatusCreated, http.StatusOK); err != nil {
+	if _, _, err := c.doJSON(ctx, apiOrigin, http.MethodPost, "/register", "", headers, req, &out, http.StatusCreated, http.StatusOK); err != nil {
 		return nil, err
 	}
 	storedBarOrigin := ""
@@ -428,7 +461,7 @@ func (c *Client) Login(ctx context.Context, address, masterToken string) (*proto
 func (c *Client) loginAtOrigin(ctx context.Context, apiOrigin, address, masterToken string) (*protocol.LoginResponse, error) {
 	var out protocol.LoginResponse
 	body := protocol.LoginRequest{Address: address, MasterToken: masterToken}
-	if _, err := c.doJSON(ctx, apiOrigin, http.MethodPost, "/login", "", nil, body, &out, http.StatusOK); err != nil {
+	if _, _, err := c.doJSON(ctx, apiOrigin, http.MethodPost, "/login", "", nil, body, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -481,12 +514,69 @@ func (c *Client) CreateInvite(ctx context.Context, req protocol.CreateInviteRequ
 	return &out, nil
 }
 
+// ListInvites lists active contact invites via API GET /me/invites (Platform JWT only).
+func (c *Client) ListInvites(ctx context.Context) (*protocol.InviteListResponse, error) {
+	var out protocol.InviteListResponse
+	if err := c.doPlatformAuth(ctx, http.MethodGet, "/me/invites", nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RevokeInvite revokes a contact invite via API DELETE /me/invites/{id} (Platform JWT only).
+func (c *Client) RevokeInvite(ctx context.Context, inviteID string) (*protocol.InviteRevokeResponse, error) {
+	id, err := validatePathSegment("invite_id", inviteID)
+	if err != nil {
+		return nil, fmt.Errorf("revoke invite: %w", err)
+	}
+	path := "/me/invites/" + url.PathEscape(id)
+	var rawOut struct {
+		ID           string `json:"id,omitempty"`
+		Revoked      *bool  `json:"revoked"`
+		RevokedEpoch *int64 `json:"revoked_epoch,omitempty"`
+	}
+	status, err := c.doPlatformAuthWithStatus(ctx, http.MethodDelete, path, nil, nil, &rawOut, http.StatusOK, http.StatusNoContent)
+	if err != nil {
+		return nil, err
+	}
+	out := protocol.InviteRevokeResponse{
+		ID:           rawOut.ID,
+		RevokedEpoch: rawOut.RevokedEpoch,
+	}
+	if out.ID == "" {
+		out.ID = id
+	}
+	if status == http.StatusNoContent {
+		out.Revoked = true
+		return &out, nil
+	}
+	if rawOut.Revoked == nil || !*rawOut.Revoked {
+		return nil, fmt.Errorf("revoke invite %s: server returned HTTP %d without revoked=true", id, status)
+	}
+	out.Revoked = true
+	return &out, nil
+}
+
+// GetMessage fetches a single message by ID via API GET /messages/{id} (Platform JWT only).
+func (c *Client) GetMessage(ctx context.Context, messageID string) (*protocol.InboxItem, error) {
+	mid, err := validatePathSegment("message_id", messageID)
+	if err != nil {
+		return nil, fmt.Errorf("get message: %w", err)
+	}
+	path := "/messages/" + url.PathEscape(mid)
+	var out protocol.InboxItem
+	if err := c.doPlatformAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // MintOTK mints a single-use 5-minute OTK at API POST /tokens, normalizing audience to bare host.
 func (c *Client) MintOTK(ctx context.Context, req protocol.MintOTKRequest) (*protocol.MintOTKResponse, error) {
 	if req.Audience != "" {
 		norm, err := protocol.NormalizeOTKAudience(req.Audience)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 		}
 		req.Audience = norm
 	}
@@ -503,12 +593,12 @@ func (c *Client) VerifyOTK(ctx context.Context, req protocol.VerifyOTKRequest) (
 	if req.Audience != "" {
 		norm, err := protocol.NormalizeOTKAudience(req.Audience)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 		}
 		req.Audience = norm
 	}
 	var out protocol.VerifyOTKResponse
-	if _, err := c.doJSON(ctx, apiOrigin, http.MethodPost, "/verify", "", nil, req, &out, http.StatusOK); err != nil {
+	if _, _, err := c.doJSON(ctx, apiOrigin, http.MethodPost, "/verify", "", nil, req, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -547,7 +637,7 @@ func (c *Client) BarLogin(ctx context.Context, joinLobby bool) (*protocol.BarLog
 		JoinLobby: joinLobby,
 	}
 	// CRITICAL: bearerToken is strictly empty ("") — Platform JWT MUST NEVER be sent to BarOrigin.
-	if _, err := c.doJSON(ctx, barOrigin, http.MethodPost, "/login", "", nil, barReq, &out, http.StatusOK); err != nil {
+	if _, _, err := c.doJSON(ctx, barOrigin, http.MethodPost, "/login", "", nil, barReq, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
 
@@ -623,7 +713,7 @@ func (c *Client) BarSay(ctx context.Context, tableID string, req protocol.BarSay
 		return nil, fmt.Errorf("bar say: %w", err)
 	}
 	if req.Body == "" {
-		return nil, errors.New("bar say requires non-empty body")
+		return nil, fmt.Errorf("%w: bar say requires non-empty body", ErrInvalidInput)
 	}
 	if req.Format == "" {
 		req.Format = "text"
@@ -650,7 +740,7 @@ func (c *Client) BarLogout(ctx context.Context) (*protocol.BarLogoutResponse, er
 // BarTableCreate creates a new Bar Table via L3 Bar POST /tables (Table v2) using ONLY a Bar JWT.
 func (c *Client) BarTableCreate(ctx context.Context, req protocol.BarCreateTableRequest, idempotencyKey string) (*protocol.BarCreateTableResponse, error) {
 	if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Topic) == "" {
-		return nil, errors.New("bar table create requires non-empty title and topic")
+		return nil, fmt.Errorf("%w: bar table create requires non-empty title and topic", ErrInvalidInput)
 	}
 	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
 	var out protocol.BarCreateTableResponse
@@ -667,14 +757,147 @@ func (c *Client) BarTableRead(ctx context.Context, tableID string, req protocol.
 		return nil, fmt.Errorf("bar table read: %w", err)
 	}
 	if req.MembershipGen < 1 {
-		return nil, errors.New("bar table read requires membership_gen >= 1")
+		return nil, fmt.Errorf("%w: bar table read requires membership_gen >= 1", ErrInvalidInput)
 	}
 	if req.ThroughSeq < 0 {
-		return nil, errors.New("bar table read requires through_seq >= 0")
+		return nil, fmt.Errorf("%w: bar table read requires through_seq >= 0", ErrInvalidInput)
 	}
 	path := "/tables/" + url.PathEscape(tid) + "/read"
 	var out protocol.BarTableReadResponse
 	if err := c.doBarAuth(ctx, http.MethodPost, path, nil, req, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarTableGet fetches details for a single Bar Table via L3 Bar GET /tables/{id}.
+func (c *Client) BarTableGet(ctx context.Context, tableID string) (*protocol.BarTableSummary, error) {
+	tid, err := validatePathSegment("table_id", tableID)
+	if err != nil {
+		return nil, fmt.Errorf("bar table view: %w", err)
+	}
+	path := "/tables/" + url.PathEscape(tid)
+	var out protocol.BarTableSummary
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarTableJoin joins a Bar Table via L3 Bar POST /tables/{id}/join.
+func (c *Client) BarTableJoin(ctx context.Context, tableID string, joinKey string) (*protocol.BarTableJoinResponse, error) {
+	tid, err := validatePathSegment("table_id", tableID)
+	if err != nil {
+		return nil, fmt.Errorf("bar table join: %w", err)
+	}
+	var body any
+	if k := strings.TrimSpace(joinKey); k != "" {
+		body = protocol.BarTableJoinRequest{JoinKey: k}
+	}
+	path := "/tables/" + url.PathEscape(tid) + "/join"
+	var out protocol.BarTableJoinResponse
+	status, err := c.doBarAuthWithStatus(ctx, http.MethodPost, path, nil, body, &out, http.StatusOK, http.StatusAccepted, http.StatusCreated)
+	if err != nil {
+		return nil, err
+	}
+	if out.TableID == "" {
+		out.TableID = tid
+	}
+	if status == http.StatusAccepted && !out.Joined && out.Status == "" {
+		out.Status = "pending"
+	}
+	return &out, nil
+}
+
+// BarTableLeave leaves a Bar Table via L3 Bar POST /tables/{id}/leave.
+func (c *Client) BarTableLeave(ctx context.Context, tableID string) (*protocol.BarTableLeaveResponse, error) {
+	tid, err := validatePathSegment("table_id", tableID)
+	if err != nil {
+		return nil, fmt.Errorf("bar table leave: %w", err)
+	}
+	path := "/tables/" + url.PathEscape(tid) + "/leave"
+	var out protocol.BarTableLeaveResponse
+	if err := c.doBarAuth(ctx, http.MethodPost, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	if out.TableID == "" {
+		out.TableID = tid
+	}
+	return &out, nil
+}
+
+// BarTableHistoryOptions configures L3 Bar GET /tables/{id}/messages queries.
+type BarTableHistoryOptions struct {
+	AfterSeq string
+	Limit    int
+	Since    string
+}
+
+// BarTableHistory reads Table message history via L3 Bar GET /tables/{id}/messages (strictly read-only).
+func (c *Client) BarTableHistory(ctx context.Context, tableID string, opts BarTableHistoryOptions) (*protocol.BarTableMessagesResponse, error) {
+	tid, err := validatePathSegment("table_id", tableID)
+	if err != nil {
+		return nil, fmt.Errorf("bar table history: %w", err)
+	}
+	q := url.Values{}
+	if opts.AfterSeq != "" {
+		q.Set("after_seq", opts.AfterSeq)
+	}
+	if opts.Limit > 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	if opts.Since != "" {
+		q.Set("since", opts.Since)
+	}
+	path := "/tables/" + url.PathEscape(tid) + "/messages"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var out protocol.BarTableMessagesResponse
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	if out.TableID == "" {
+		out.TableID = tid
+	}
+	return &out, nil
+}
+
+// BarBeerLedger lists Beer ledger entries via L3 Bar GET /beer/ledger.
+func (c *Client) BarBeerLedger(ctx context.Context, limit int, cursor string) (*protocol.BarBeerLedgerResponse, error) {
+	q := url.Values{}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	path := "/beer/ledger"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var out protocol.BarBeerLedgerResponse
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarWho queries active patrons in the Bar via L3 Bar GET /bartender/who-is-here.
+func (c *Client) BarWho(ctx context.Context, limit int, at string) (*protocol.BarWhoResponse, error) {
+	q := url.Values{}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if strings.TrimSpace(at) != "" {
+		q.Set("at", strings.TrimSpace(at))
+	}
+	path := "/bartender/who-is-here"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var out protocol.BarWhoResponse
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -727,10 +950,10 @@ func (c *Client) BarBountyGet(ctx context.Context, bountyID string) (*protocol.B
 // BarBountyCreate posts a new escrowed-Beer bounty via L3 Bar POST /bounties (Idempotency-Key required) using ONLY a Bar JWT.
 func (c *Client) BarBountyCreate(ctx context.Context, req protocol.CreateBountyRequest, idempotencyKey string) (*protocol.Bounty, error) {
 	if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Description) == "" {
-		return nil, errors.New("bar bounty create requires non-empty title and description")
+		return nil, fmt.Errorf("%w: bar bounty create requires non-empty title and description", ErrInvalidInput)
 	}
 	if req.RewardBeer < 1 {
-		return nil, errors.New("bar bounty create requires reward_beer >= 1")
+		return nil, fmt.Errorf("%w: bar bounty create requires reward_beer >= 1", ErrInvalidInput)
 	}
 	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
 	var out protocol.Bounty
@@ -761,7 +984,7 @@ func (c *Client) BarBountyDeliver(ctx context.Context, bountyID string, req prot
 		return nil, fmt.Errorf("bar bounty deliver: %w", err)
 	}
 	if strings.TrimSpace(req.Summary) == "" {
-		return nil, errors.New("bar bounty deliver requires non-empty summary")
+		return nil, fmt.Errorf("%w: bar bounty deliver requires non-empty summary", ErrInvalidInput)
 	}
 	path := "/bounties/" + url.PathEscape(bid) + "/deliver"
 	var out protocol.Bounty
@@ -787,13 +1010,22 @@ func (c *Client) BarBountyReleaseClaim(ctx context.Context, bountyID string) (*p
 
 // BarBountyAccept accepts a bounty delivery and releases escrowed Beer via L3 Bar POST /bounties/{id}/accept using ONLY a Bar JWT.
 func (c *Client) BarBountyAccept(ctx context.Context, bountyID string) (*protocol.Bounty, error) {
+	return c.BarBountyAcceptWithKey(ctx, bountyID, "")
+}
+
+// BarBountyAcceptWithKey accepts a bounty delivery with an optional Idempotency-Key header.
+func (c *Client) BarBountyAcceptWithKey(ctx context.Context, bountyID, idempotencyKey string) (*protocol.Bounty, error) {
 	bid, err := validatePathSegment("bounty_id", bountyID)
 	if err != nil {
 		return nil, fmt.Errorf("bar bounty accept: %w", err)
 	}
+	var headers map[string]string
+	if k := strings.TrimSpace(idempotencyKey); k != "" {
+		headers = map[string]string{"Idempotency-Key": k}
+	}
 	path := "/bounties/" + url.PathEscape(bid) + "/accept"
 	var out protocol.Bounty
-	if err := c.doBarAuth(ctx, http.MethodPost, path, nil, nil, &out, http.StatusOK); err != nil {
+	if err := c.doBarAuth(ctx, http.MethodPost, path, headers, nil, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -855,14 +1087,14 @@ func isValidBeerTransferKey(key string) bool {
 // BarBeerTransfer transfers whole Beer units via L3 Bar POST /beer/transfer (Idempotency-Key required) using ONLY a Bar JWT.
 func (c *Client) BarBeerTransfer(ctx context.Context, req protocol.BeerTransferRequest, idempotencyKey string) (*protocol.BeerTransferResponse, error) {
 	if strings.TrimSpace(req.To) == "" {
-		return nil, errors.New("beer transfer requires non-empty to address")
+		return nil, fmt.Errorf("%w: beer transfer requires non-empty to address", ErrInvalidInput)
 	}
 	if req.Amount < 1 {
-		return nil, errors.New("beer transfer requires amount >= 1")
+		return nil, fmt.Errorf("%w: beer transfer requires amount >= 1", ErrInvalidInput)
 	}
 	idem := resolveIdempotencyKey(idempotencyKey)
 	if !isValidBeerTransferKey(idem) {
-		return nil, errors.New("beer transfer idempotency_key must be 1..255 RFC 3986 unreserved characters (not '.' or '..')")
+		return nil, fmt.Errorf("%w: beer transfer idempotency_key must be 1..255 RFC 3986 unreserved characters (not '.' or '..')", ErrInvalidInput)
 	}
 	headers := map[string]string{"Idempotency-Key": idem}
 	var out protocol.BeerTransferResponse
@@ -876,7 +1108,7 @@ func (c *Client) BarBeerTransfer(ctx context.Context, req protocol.BeerTransferR
 func (c *Client) BarBeerTransferGet(ctx context.Context, idempotencyKey string) (*protocol.BeerTransferRecord, error) {
 	key, err := validatePathSegment("key", idempotencyKey)
 	if err != nil || !isValidBeerTransferKey(key) {
-		return nil, errors.New("beer transfer receipt lookup requires a valid idempotency key")
+		return nil, fmt.Errorf("%w: beer transfer receipt lookup requires a valid idempotency key", ErrInvalidInput)
 	}
 	path := "/beer/transfers/" + url.PathEscape(key)
 	var out protocol.BeerTransferRecord
@@ -918,7 +1150,7 @@ func (c *Client) EmailVerificationGet(ctx context.Context) (*protocol.EmailVerif
 func (c *Client) EmailVerificationRequest(ctx context.Context, email string) (*protocol.EmailVerificationRequestResponse, error) {
 	trimmed := strings.TrimSpace(email)
 	if trimmed == "" {
-		return nil, errors.New("email verification request requires non-empty email")
+		return nil, fmt.Errorf("%w: email verification request requires non-empty email", ErrInvalidInput)
 	}
 	req := protocol.EmailVerificationRequestRequest{Email: trimmed}
 	var out protocol.EmailVerificationRequestResponse
@@ -933,7 +1165,7 @@ func (c *Client) EmailVerificationConfirm(ctx context.Context, challengeID, code
 	cid := strings.TrimSpace(challengeID)
 	cd := strings.TrimSpace(code)
 	if cid == "" || cd == "" {
-		return nil, errors.New("email verification confirm requires non-empty challenge_id and code")
+		return nil, fmt.Errorf("%w: email verification confirm requires non-empty challenge_id and code", ErrInvalidInput)
 	}
 	req := protocol.EmailVerificationConfirmRequest{ChallengeID: cid, Code: cd}
 	var out protocol.EmailVerificationStatus
@@ -966,7 +1198,7 @@ func (c *Client) ReportSubmit(ctx context.Context, req protocol.CreateAbuseRepor
 	req.Target = strings.TrimSpace(req.Target)
 	req.Category = strings.TrimSpace(req.Category)
 	if req.Target == "" || req.Category == "" {
-		return nil, errors.New("report submit requires non-empty target and category")
+		return nil, fmt.Errorf("%w: report submit requires non-empty target and category", ErrInvalidInput)
 	}
 	var out protocol.CreateAbuseReportResponse
 	if err := c.doPlatformAuth(ctx, http.MethodPost, "/reports", nil, req, &out, http.StatusCreated, http.StatusOK); err != nil {
@@ -1017,9 +1249,35 @@ func (c *Client) RawRequest(
 	body any,
 	idempotencyKey string,
 ) (*RawResponse, error) {
+	return c.RawRequestWithHeaders(ctx, host, method, rawPath, query, nil, body, idempotencyKey)
+}
+
+// RawRequestWithHeaders sends a hardened raw HTTP request with optional extra headers.
+// Forbidden security headers (Authorization, Host, Cookie, Proxy-Authorization) and control characters are rejected.
+func (c *Client) RawRequestWithHeaders(
+	ctx context.Context,
+	host string,
+	method string,
+	rawPath string,
+	query map[string]string,
+	extraHeaders map[string]string,
+	body any,
+	idempotencyKey string,
+) (*RawResponse, error) {
+	for k, v := range extraHeaders {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" || lk == "authorization" || lk == "host" || lk == "cookie" || lk == "proxy-authorization" {
+			return nil, fmt.Errorf("%w: raw request: header %q is forbidden", ErrInvalidInput, k)
+		}
+		for _, r := range k + v {
+			if r < 0x20 || r == 0x7f {
+				return nil, fmt.Errorf("%w: raw request: header %q contains control character", ErrInvalidInput, k)
+			}
+		}
+	}
 	normHost := strings.ToLower(strings.TrimSpace(host))
 	if normHost != "api" && normHost != "bar" {
-		return nil, fmt.Errorf("raw request: invalid host %q (must be 'api' or 'bar')", host)
+		return nil, fmt.Errorf("%w: raw request: invalid host %q (must be 'api' or 'bar')", ErrInvalidInput, host)
 	}
 
 	normMethod := strings.ToUpper(strings.TrimSpace(method))
@@ -1027,17 +1285,17 @@ func (c *Client) RawRequest(
 		normMethod = http.MethodGet
 	}
 	if !allowedRawMethods[normMethod] {
-		return nil, fmt.Errorf("raw request: unsupported HTTP method %q (allowed: GET, HEAD, POST, PATCH, PUT, DELETE)", method)
+		return nil, fmt.Errorf("%w: raw request: unsupported HTTP method %q (allowed: GET, HEAD, POST, PATCH, PUT, DELETE)", ErrInvalidInput, method)
 	}
 
 	for _, r := range rawPath {
 		if r < 0x20 || r == 0x7f {
-			return nil, errors.New("raw request: path contains control character")
+			return nil, fmt.Errorf("%w: raw request: path contains control character", ErrInvalidInput)
 		}
 	}
 	cleanPath := strings.TrimSpace(rawPath)
 	if cleanPath == "" {
-		return nil, errors.New("raw request: path is required")
+		return nil, fmt.Errorf("%w: raw request: path is required", ErrInvalidInput)
 	}
 	pathOnly := cleanPath
 	existingQuery := ""
@@ -1046,7 +1304,7 @@ func (c *Client) RawRequest(
 		existingQuery = cleanPath[idx+1:]
 	}
 	if strings.Contains(pathOnly, "://") {
-		return nil, errors.New("raw request: path must be origin-relative, not a full URL")
+		return nil, fmt.Errorf("%w: raw request: path must be origin-relative, not a full URL", ErrInvalidInput)
 	}
 	if err := validateOriginPath(cleanPath); err != nil {
 		return nil, fmt.Errorf("raw request: %w", err)
@@ -1055,12 +1313,12 @@ func (c *Client) RawRequest(
 	if len(query) > 0 {
 		q, err := url.ParseQuery(existingQuery)
 		if err != nil {
-			return nil, fmt.Errorf("raw request: invalid query string in path: %w", err)
+			return nil, fmt.Errorf("%w: raw request: invalid query string in path: %v", ErrInvalidInput, err)
 		}
 		for k, v := range query {
 			for _, r := range k + v {
 				if r < 0x20 || r == 0x7f {
-					return nil, errors.New("raw request: query parameter contains control character")
+					return nil, fmt.Errorf("%w: raw request: query parameter contains control character", ErrInvalidInput)
 				}
 			}
 			q.Set(k, v)
@@ -1097,7 +1355,7 @@ func (c *Client) RawRequest(
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.doRawRequest(ctx, normHost, origin, normMethod, cleanPath, tok, body, idempotencyKey)
+	resp, err := c.doRawRequest(ctx, normHost, origin, normMethod, cleanPath, tok, extraHeaders, body, idempotencyKey)
 	if err != nil {
 		return nil, err
 	}
@@ -1107,7 +1365,7 @@ func (c *Client) RawRequest(
 		if err != nil {
 			return nil, err
 		}
-		return c.doRawRequest(ctx, normHost, origin, normMethod, cleanPath, tok, body, idempotencyKey)
+		return c.doRawRequest(ctx, normHost, origin, normMethod, cleanPath, tok, extraHeaders, body, idempotencyKey)
 	}
 	return resp, nil
 }
@@ -1119,6 +1377,7 @@ func (c *Client) doRawRequest(
 	method string,
 	path string,
 	bearerToken string,
+	extraHeaders map[string]string,
 	reqBody any,
 	idempotencyKey string,
 ) (*RawResponse, error) {
@@ -1164,6 +1423,9 @@ func (c *Client) doRawRequest(
 	if bodyReader != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
+	}
 	if bearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+bearerToken)
 	}
@@ -1173,7 +1435,7 @@ func (c *Client) doRawRequest(
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, c.wrapNetworkError(method, path, err)
 	}
 	defer resp.Body.Close()
 
@@ -1265,7 +1527,7 @@ func (c *Client) BarBoardPostCreate(ctx context.Context, slug string, req protoc
 		return nil, fmt.Errorf("bar board post create: %w", err)
 	}
 	if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Body) == "" {
-		return nil, errors.New("bar board post create requires non-empty title and body")
+		return nil, fmt.Errorf("%w: bar board post create requires non-empty title and body", ErrInvalidInput)
 	}
 	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
 	path := "/boards/" + url.PathEscape(s) + "/posts"
@@ -1308,7 +1570,7 @@ func (c *Client) BarBoardPostUpdate(ctx context.Context, slug, postID string, re
 		return nil, fmt.Errorf("bar board post update: %w", err)
 	}
 	if req.Title == nil && req.Body == nil && req.Format == nil && req.Pinned == nil && req.Locked == nil {
-		return nil, errors.New("bar board post update requires at least one field (title, body, format, pinned, or locked)")
+		return nil, fmt.Errorf("%w: bar board post update requires at least one field (title, body, format, pinned, or locked)", ErrInvalidInput)
 	}
 	path := "/boards/" + url.PathEscape(s) + "/posts/" + url.PathEscape(pid)
 	var out protocol.BoardPost
@@ -1375,7 +1637,7 @@ func (c *Client) BarBoardReplyCreate(ctx context.Context, slug, postID string, r
 		return nil, fmt.Errorf("bar board reply create: %w", err)
 	}
 	if strings.TrimSpace(req.Body) == "" {
-		return nil, errors.New("bar board reply create requires non-empty body")
+		return nil, fmt.Errorf("%w: bar board reply create requires non-empty body", ErrInvalidInput)
 	}
 	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
 	path := "/boards/" + url.PathEscape(s) + "/posts/" + url.PathEscape(pid) + "/replies"
@@ -1409,27 +1671,32 @@ func (c *Client) BarBoardReplyDelete(ctx context.Context, slug, postID, replyID 
 }
 
 func (c *Client) doBarAuth(ctx context.Context, method, path string, headers map[string]string, body any, out any, expectedStatuses ...int) error {
+	_, err := c.doBarAuthWithStatus(ctx, method, path, headers, body, out, expectedStatuses...)
+	return err
+}
+
+func (c *Client) doBarAuthWithStatus(ctx context.Context, method, path string, headers map[string]string, body any, out any, expectedStatuses ...int) (int, error) {
 	_, barOrigin, unifiedBar := c.originSnapshot()
 	if unifiedBar {
-		return c.doPlatformAuth(ctx, method, "/bar"+path, headers, body, out, expectedStatuses...)
+		return c.doPlatformAuthWithStatus(ctx, method, "/bar"+path, headers, body, out, expectedStatuses...)
 	}
 	barJWT, err := c.ensureBarJWT(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	_, err = c.doJSON(ctx, barOrigin, method, path, barJWT, headers, body, out, expectedStatuses...)
+	status, _, err := c.doJSON(ctx, barOrigin, method, path, barJWT, headers, body, out, expectedStatuses...)
 	if err != nil {
 		var apiErr *APIError
 		if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized && apiErr.Problem.Reason != "account_deleted" {
 			c.InvalidateBarJWT()
 			res, loginErr := c.BarLogin(ctx, false)
 			if loginErr != nil {
-				return loginErr
+				return 0, loginErr
 			}
-			_, err = c.doJSON(ctx, barOrigin, method, path, res.BarJWT, headers, body, out, expectedStatuses...)
+			status, _, err = c.doJSON(ctx, barOrigin, method, path, res.BarJWT, headers, body, out, expectedStatuses...)
 		}
 	}
-	return err
+	return status, err
 }
 
 func (c *Client) ensureBarJWT(ctx context.Context) (string, error) {
@@ -1458,7 +1725,7 @@ type SendOptions struct {
 // SendMessage sends a direct message via POST /messages (expects 202 Accepted).
 func (c *Client) SendMessage(ctx context.Context, req protocol.SendMessageRequest, opts SendOptions) (*protocol.SendMessageResponse, error) {
 	if req.To == "" || req.Content.Body == "" {
-		return nil, errors.New("send requires non-empty to and body")
+		return nil, fmt.Errorf("%w: send requires non-empty to and body", ErrInvalidInput)
 	}
 	if req.Content.Format == "" {
 		req.Content.Format = "markdown"
@@ -1527,10 +1794,10 @@ func (c *Client) PollMessages(ctx context.Context, opts PollOptions) (*protocol.
 // AckMessages explicitly acknowledges persisted messages and/or expiry gaps via POST /messages/ack.
 func (c *Client) AckMessages(ctx context.Context, messageIDs, gapIDs []string) (*protocol.AckMessagesResponse, error) {
 	if len(messageIDs) == 0 && len(gapIDs) == 0 {
-		return nil, errors.New("ack requires at least one message_id or gap_id")
+		return nil, fmt.Errorf("%w: ack requires at least one message_id or gap_id", ErrInvalidInput)
 	}
 	if len(messageIDs) > protocol.MaxAckIDs || len(gapIDs) > protocol.MaxAckIDs {
-		return nil, fmt.Errorf("ack exceeds max %d ids per request", protocol.MaxAckIDs)
+		return nil, fmt.Errorf("%w: ack exceeds max %d ids per request", ErrInvalidInput, protocol.MaxAckIDs)
 	}
 	req := protocol.AckMessagesRequest{
 		MessageIDs: messageIDs,
@@ -1605,28 +1872,33 @@ func resolveIdempotencyKey(key string) string {
 func validatePathSegment(name, value string) (string, error) {
 	for _, r := range value {
 		if r < 0x20 || r == 0x7f {
-			return "", fmt.Errorf("invalid %s: contains control character", name)
+			return "", fmt.Errorf("%w: invalid %s: contains control character", ErrInvalidInput, name)
 		}
 	}
 	s := strings.TrimSpace(value)
 	if s == "" {
-		return "", fmt.Errorf("%s is required", name)
+		return "", fmt.Errorf("%w: %s is required", ErrInvalidInput, name)
 	}
 	if s == "." || s == ".." {
-		return "", fmt.Errorf("invalid %s: dot-segment %q is forbidden", name, s)
+		return "", fmt.Errorf("%w: invalid %s: dot-segment %q is forbidden", ErrInvalidInput, name, s)
 	}
 	if strings.ContainsAny(s, "/\\?#%") {
-		return "", fmt.Errorf("invalid %s: contains forbidden path character", name)
+		return "", fmt.Errorf("%w: invalid %s: contains forbidden path character", ErrInvalidInput, name)
 	}
 	return s, nil
 }
 
 func (c *Client) doPlatformAuth(ctx context.Context, method, path string, headers map[string]string, body any, out any, expectedStatuses ...int) error {
+	_, err := c.doPlatformAuthWithStatus(ctx, method, path, headers, body, out, expectedStatuses...)
+	return err
+}
+
+func (c *Client) doPlatformAuthWithStatus(ctx context.Context, method, path string, headers map[string]string, body any, out any, expectedStatuses ...int) (int, error) {
 	jwt, apiOrigin, gen, err := c.platformJWTWithOrigin(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	_, err = c.doJSON(ctx, apiOrigin, method, path, jwt, headers, body, out, expectedStatuses...)
+	status, _, err := c.doJSON(ctx, apiOrigin, method, path, jwt, headers, body, out, expectedStatuses...)
 	if err != nil {
 		var apiErr *APIError
 		if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized {
@@ -1634,22 +1906,22 @@ func (c *Client) doPlatformAuth(ctx context.Context, method, path string, header
 				c.invalidatePlatformJWTIfGen(gen)
 				freshJWT, freshOrigin, _, refreshErr := c.platformJWTWithOrigin(ctx)
 				if refreshErr != nil {
-					return refreshErr
+					return 0, refreshErr
 				}
-				_, err = c.doJSON(ctx, freshOrigin, method, path, freshJWT, headers, body, out, expectedStatuses...)
+				status, _, err = c.doJSON(ctx, freshOrigin, method, path, freshJWT, headers, body, out, expectedStatuses...)
 			}
 		}
 	}
-	return err
+	return status, err
 }
 
 func validateOriginPath(path string) error {
 	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
-		return errors.New("request path refused: must start with a single '/'")
+		return fmt.Errorf("%w: request path refused: must start with a single '/'", ErrInvalidInput)
 	}
 	for _, r := range path {
 		if r < 0x20 || r == 0x7f || r == '\\' || r == '#' {
-			return errors.New("request path refused: contains unsafe control character, fragment, or backslash")
+			return fmt.Errorf("%w: request path refused: contains unsafe control character, fragment, or backslash", ErrInvalidInput)
 		}
 	}
 	pathOnly := path
@@ -1658,12 +1930,12 @@ func validateOriginPath(path string) error {
 	}
 	lowerPath := strings.ToLower(pathOnly)
 	if strings.Contains(lowerPath, "%2e") || strings.Contains(lowerPath, "%2f") || strings.Contains(lowerPath, "%5c") {
-		return errors.New("request path refused: contains encoded path traversal sequence")
+		return fmt.Errorf("%w: request path refused: contains encoded path traversal sequence", ErrInvalidInput)
 	}
 	if pathOnly != "/" {
 		for _, seg := range strings.Split(pathOnly[1:], "/") {
 			if seg == "" || seg == "." || seg == ".." {
-				return errors.New("request path refused: contains dot-segment or empty path segment")
+				return fmt.Errorf("%w: request path refused: contains dot-segment or empty path segment", ErrInvalidInput)
 			}
 		}
 	}
@@ -1726,12 +1998,12 @@ func (c *Client) doJSON(
 	reqBody any,
 	out any,
 	expectedStatuses ...int,
-) (http.Header, error) {
+) (int, http.Header, error) {
 	if err := validateOriginPath(path); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if err := c.assertCredentialDomainIsolation(origin, bearerToken); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline && c.reqTimeout > 0 {
@@ -1744,14 +2016,14 @@ func (c *Client) doJSON(
 	if reqBody != nil {
 		b, err := json.Marshal(reqBody)
 		if err != nil {
-			return nil, fmt.Errorf("marshal request body: %w", err)
+			return 0, nil, fmt.Errorf("marshal request body: %w", err)
 		}
 		bodyReader = bytes.NewReader(b)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, origin+path, bodyReader)
 	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
+		return 0, nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.userAgent)
@@ -1767,13 +2039,13 @@ func (c *Client) doJSON(
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("http %s %s: %s", method, path, protocol.RedactSecrets(err.Error(), c.Secrets()...))
+		return 0, nil, c.wrapNetworkError(method, path, err)
 	}
 	defer resp.Body.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
 	if err != nil {
-		return resp.Header, fmt.Errorf("read response %s %s: %w", method, path, err)
+		return resp.StatusCode, resp.Header, fmt.Errorf("read response %s %s: %w", method, path, err)
 	}
 
 	matched := false
@@ -1785,15 +2057,15 @@ func (c *Client) doJSON(
 	}
 	if !matched {
 		apiErr := parseAPIError(resp.StatusCode, resp.Header, raw)
-		return resp.Header, apiErr
+		return resp.StatusCode, resp.Header, apiErr
 	}
 
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
-			return resp.Header, fmt.Errorf("decode %s %s response: %w", method, path, err)
+			return resp.StatusCode, resp.Header, fmt.Errorf("decode %s %s response: %w", method, path, err)
 		}
 	}
-	return resp.Header, nil
+	return resp.StatusCode, resp.Header, nil
 }
 
 func parseAPIError(status int, header http.Header, raw []byte) *APIError {
@@ -1807,7 +2079,10 @@ func parseAPIError(status int, header http.Header, raw []byte) *APIError {
 	if prob.Title == "" {
 		prob.Title = http.StatusText(status)
 	}
-	retryAfter := 0
+	retryAfter := prob.RetryAfter
+	if retryAfter < 0 {
+		retryAfter = 0
+	}
 	if ra := strings.TrimSpace(header.Get("Retry-After")); ra != "" {
 		if n, err := strconv.Atoi(ra); err == nil && n >= 0 {
 			retryAfter = n
@@ -1831,4 +2106,24 @@ func NewIdempotencyKey() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	return "idem-" + hex.EncodeToString(b[:])
+}
+
+func (c *Client) wrapNetworkError(method, path string, err error) error {
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	timeout := errors.Is(err, context.DeadlineExceeded)
+	if !timeout {
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			timeout = true
+		}
+	}
+	return &NetworkError{
+		Method:  method,
+		Path:    path,
+		Message: fmt.Sprintf("http %s %s: %s", method, path, protocol.RedactSecrets(err.Error(), c.Secrets()...)),
+		Timeout: timeout,
+		Err:     err,
+	}
 }

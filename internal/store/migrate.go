@@ -32,7 +32,7 @@ func (e *MigrationConflictError) Error() string {
 				"  1. %s\n"+
 				"  2. %s\n"+
 				"Refusing to guess. Import the active master token explicitly, e.g.:\n"+
-				"  tokenbar auth import --profile default --address %s --master-token-stdin",
+				"  tokenbar profile import --profile default --address %s --token-stdin",
 			ErrMigrationConflict.Error(),
 			e.FirstAddress,
 			e.FirstPath,
@@ -45,8 +45,8 @@ func (e *MigrationConflictError) Error() string {
 			"  1. %s (%s)\n"+
 			"  2. %s (%s)\n"+
 			"Refusing to guess or merge. Import each into separate profiles, e.g.:\n"+
-			"  tokenbar auth import --profile default --address %s --master-token-stdin\n"+
-			"  tokenbar auth import --profile secondary --address %s --master-token-stdin",
+			"  tokenbar profile import --profile default --address %s --token-stdin\n"+
+			"  tokenbar profile import --profile secondary --address %s --token-stdin",
 		ErrMigrationConflict.Error(),
 		e.FirstPath, e.FirstAddress,
 		e.SecondPath, e.SecondAddress,

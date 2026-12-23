@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/bluet/tokenbar-cli/internal/ipc"
@@ -22,6 +24,10 @@ var (
 
 	// ErrAlreadyRunning indicates another live tokenbar daemon instance already holds the lockfile.
 	ErrAlreadyRunning = errors.New("tokenbar daemon is already running")
+
+	// ErrDaemonNotRunning indicates no daemon is listening on the expected socket
+	// (socket does not exist or connection was refused).
+	ErrDaemonNotRunning = errors.New("tokenbar daemon is not running")
 )
 
 // AlreadyRunningError wraps ErrAlreadyRunning with the live PID (if available) and lock path.
@@ -190,17 +196,51 @@ type ProbeResult struct {
 	Address       string `json:"address,omitempty"`
 }
 
+func isSocketNotRunningErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)
+}
+
 // Probe connects to sockPath using the capability token at tokenPath and verifies auth.hello succeeds.
+// Returns an error wrapping ErrDaemonNotRunning ONLY when the socket does not exist or refuses connections
+// (stale/stopped daemon). Permission errors, auth failures, protocol errors, timeouts, and context
+// cancellations are returned directly without wrapping ErrDaemonNotRunning.
 func Probe(ctx context.Context, sockPath, tokenPath string) (*ProbeResult, error) {
-	tok, err := ipc.LoadCapabilityToken(tokenPath)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if _, statErr := os.Lstat(sockPath); statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) || errors.Is(statErr, syscall.ENOENT) {
+			return nil, fmt.Errorf("%w: %w", ErrDaemonNotRunning, statErr)
+		}
+		return nil, fmt.Errorf("stat daemon socket %s: %w", sockPath, statErr)
+	}
+
 	probeCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
 	defer cancel()
 
+	tok, tokErr := ipc.LoadCapabilityToken(tokenPath)
+	if tokErr != nil {
+		if errors.Is(tokErr, os.ErrNotExist) {
+			var d net.Dialer
+			conn, dialErr := d.DialContext(probeCtx, "unix", sockPath)
+			if dialErr != nil && isSocketNotRunningErr(dialErr) {
+				return nil, fmt.Errorf("%w: %w", ErrDaemonNotRunning, dialErr)
+			}
+			if conn != nil {
+				_ = conn.Close()
+			}
+		}
+		return nil, tokErr
+	}
+
 	cli, err := ipc.Dial(probeCtx, sockPath, tok, "tokenbar-ensure-probe")
 	if err != nil {
+		if isSocketNotRunningErr(err) {
+			return nil, fmt.Errorf("%w: %w", ErrDaemonNotRunning, err)
+		}
 		return nil, err
 	}
 	hello := cli.Hello()
@@ -220,6 +260,7 @@ func Probe(ctx context.Context, sockPath, tokenPath string) (*ProbeResult, error
 type EnsureOptions struct {
 	Executable   string
 	DaemonArgs   []string
+	Env          []string
 	SocketPath   string
 	TokenPath    string
 	LockPath     string
@@ -287,6 +328,9 @@ func Ensure(ctx context.Context, opts EnsureOptions) (*EnsureResult, error) {
 	}
 	if err := ensureSecureDir(filepath.Dir(opts.LockPath)); err != nil {
 		return nil, fmt.Errorf("create lock dir: %w", err)
+	}
+	if err := ensureSecureDir(filepath.Dir(opts.LogPath)); err != nil {
+		return nil, fmt.Errorf("create daemon log dir: %w", err)
 	}
 
 	// 1b. Serialize concurrent Ensure callers via a separate .ensure flock so stale cleanup,
@@ -384,6 +428,9 @@ func Ensure(ctx context.Context, opts EnsureOptions) (*EnsureResult, error) {
 		_ = logFile.Chmod(0o600)
 
 		cmd := exec.Command(exe, opts.DaemonArgs...)
+		if opts.Env != nil {
+			cmd.Env = opts.Env
+		}
 		cmd.Stdin = nil
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile

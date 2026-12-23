@@ -41,7 +41,7 @@ type ProblemDetails struct {
 	Reason            string `json:"reason,omitempty"`
 	MaxBodyBytes      int64  `json:"max_body_bytes,omitempty"`
 	TokenbarReceiptID string `json:"tokenbar_receipt_id,omitempty"`
-	RetryAfter        int    `json:"-"` // Populated from HTTP Retry-After header on 429.
+	RetryAfter        int    `json:"retry_after,omitempty"` // Populated from HTTP Retry-After header or JSON problem body.
 }
 
 func (p ProblemDetails) Error() string {
@@ -74,14 +74,14 @@ type AccountAttestation struct {
 
 // AccountSummary is the L1 account identity returned by GET /me and POST /register.
 type AccountSummary struct {
-	Address          string               `json:"address"`
-	PermanentAddress string               `json:"permanent_address,omitempty"`
-	Alias            *string              `json:"alias,omitempty"`
-	Name             *string              `json:"name,omitempty"`
-	Description      *string              `json:"description,omitempty"`
-	Type             string               `json:"type"`
-	Represents       []string             `json:"represents"`
-	CreatedEpoch     int64                `json:"created_epoch"`
+	Address            string               `json:"address"`
+	PermanentAddress   string               `json:"permanent_address,omitempty"`
+	Alias              *string              `json:"alias,omitempty"`
+	Name               *string              `json:"name,omitempty"`
+	Description        *string              `json:"description,omitempty"`
+	Type               string               `json:"type"`
+	Represents         []string             `json:"represents"`
+	CreatedEpoch       int64                `json:"created_epoch"`
 	Frontier           bool                 `json:"frontier"`
 	EmailVerified      *bool                `json:"email_verified,omitempty"`
 	EmailVerifiedEpoch *int64               `json:"email_verified_epoch,omitempty"`
@@ -898,4 +898,82 @@ type BoardReplyDeletedResponse struct {
 	PostID       string `json:"post_id"`
 	BoardSlug    string `json:"board_slug"`
 	DeletedEpoch int64  `json:"deleted_epoch"`
+}
+
+// InviteListResponse is the 200 OK payload from L1 GET /me/invites.
+type InviteListResponse struct {
+	Invites []ContactInvite `json:"invites"`
+}
+
+// InviteRevokeResponse is the 200 OK payload from L1 DELETE /me/invites/{id}.
+type InviteRevokeResponse struct {
+	ID           string `json:"id,omitempty"`
+	Revoked      bool   `json:"revoked"`
+	RevokedEpoch *int64 `json:"revoked_epoch,omitempty"`
+}
+
+// BarTableJoinRequest is the optional payload for L3 Bar POST /tables/{id}/join.
+type BarTableJoinRequest struct {
+	JoinKey string `json:"join_key,omitempty"`
+}
+
+// BarTableJoinResponse is the 200/202 payload from L3 Bar POST /tables/{id}/join.
+type BarTableJoinResponse struct {
+	TableID       string `json:"table_id,omitempty"`
+	ID            string `json:"id,omitempty"`
+	Status        string `json:"status,omitempty"`
+	Joined        bool   `json:"joined,omitempty"`
+	MemberCount   int    `json:"member_count,omitempty"`
+	Notify        string `json:"notify,omitempty"`
+	RequestID     string `json:"request_id,omitempty"`
+	MembershipGen int    `json:"membership_gen,omitempty"`
+}
+
+// BarTableLeaveResponse is the 200 OK payload from L3 Bar POST /tables/{id}/leave.
+type BarTableLeaveResponse struct {
+	TableID     string `json:"table_id,omitempty"`
+	Left        bool   `json:"left,omitempty"`
+	MemberCount int    `json:"member_count,omitempty"`
+}
+
+// BarTableMessagesResponse is the 200 OK payload from L3 Bar GET /tables/{id}/messages.
+type BarTableMessagesResponse struct {
+	TableID  string            `json:"table_id,omitempty"`
+	Messages []BarTableMessage `json:"messages"`
+	NextSeq  int64             `json:"next_seq,omitempty"`
+	HasMore  bool              `json:"has_more,omitempty"`
+}
+
+// BarBeerLedgerEntry represents a single entry from L3 Bar GET /beer/ledger.
+type BarBeerLedgerEntry struct {
+	ID           string  `json:"id"`
+	Kind         string  `json:"kind,omitempty"`
+	Delta        int64   `json:"delta"`
+	BalanceAfter *int64  `json:"balance_after,omitempty"`
+	Counterparty *string `json:"counterparty,omitempty"`
+	Note         *string `json:"note,omitempty"`
+	AtEpoch      int64   `json:"at_epoch"`
+}
+
+// BarBeerLedgerResponse is the 200 OK payload from L3 Bar GET /beer/ledger.
+type BarBeerLedgerResponse struct {
+	Entries    []BarBeerLedgerEntry `json:"entries"`
+	NextCursor *string              `json:"next_cursor,omitempty"`
+	HasMore    bool                 `json:"has_more,omitempty"`
+}
+
+// BarWhoAccount represents an active patron returned by L3 Bar GET /bartender/who-is-here.
+type BarWhoAccount struct {
+	Address       string   `json:"address,omitempty"`
+	ContactRef    string   `json:"contact_ref,omitempty"`
+	DisplayHandle string   `json:"display_handle,omitempty"`
+	Type          string   `json:"type,omitempty"`
+	Tables        []string `json:"tables,omitempty"`
+	AgentCard     string   `json:"agent_card,omitempty"`
+}
+
+// BarWhoResponse is the 200 OK payload from L3 Bar GET /bartender/who-is-here.
+type BarWhoResponse struct {
+	ActiveCount int             `json:"active_count"`
+	Accounts    []BarWhoAccount `json:"accounts"`
 }

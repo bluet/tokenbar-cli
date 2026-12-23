@@ -354,6 +354,32 @@ func SanitizeBarTableMessage(m BarTableMessage) BarTableMessage {
 	return m
 }
 
+// SanitizeBarWhoAccount returns a copy of a with untrusted patron identity and card fields neutralized.
+func SanitizeBarWhoAccount(a BarWhoAccount) BarWhoAccount {
+	a.Address = Neutralize(a.Address)
+	a.ContactRef = Neutralize(a.ContactRef)
+	a.DisplayHandle = Neutralize(a.DisplayHandle)
+	a.Type = Neutralize(a.Type)
+	a.AgentCard = Neutralize(a.AgentCard)
+	if len(a.Tables) > 0 {
+		tables := make([]string, len(a.Tables))
+		for i, t := range a.Tables {
+			tables[i] = Neutralize(t)
+		}
+		a.Tables = tables
+	}
+	return a
+}
+
+// SanitizeBarBeerLedgerEntry returns a copy of e with untrusted counterparty, note, and kind fields neutralized.
+func SanitizeBarBeerLedgerEntry(e BarBeerLedgerEntry) BarBeerLedgerEntry {
+	e.ID = Neutralize(e.ID)
+	e.Kind = Neutralize(e.Kind)
+	e.Counterparty = neutralizePtr(e.Counterparty)
+	e.Note = neutralizePtr(e.Note)
+	return e
+}
+
 // SanitizeContactInvite returns a copy of inv with its untrusted label neutralized.
 func SanitizeContactInvite(inv ContactInvite) ContactInvite {
 	inv.Label = neutralizePtr(inv.Label)

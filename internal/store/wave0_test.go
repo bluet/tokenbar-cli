@@ -280,7 +280,7 @@ func TestAutoMigrateRefusesConflictingLegacyIdentities(t *testing.T) {
 		t.Fatalf("expected ErrMigrationConflict, got res=%+v err=%v", res, err)
 	}
 	msg := err.Error()
-	for _, want := range []string{"alice@id.tokenbar.me", "bob@id.tokenbar.me", "--profile", "auth import"} {
+	for _, want := range []string{"alice@id.tokenbar.me", "bob@id.tokenbar.me", "--profile", "profile import"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("conflict error missing %q:\n%s", want, msg)
 		}

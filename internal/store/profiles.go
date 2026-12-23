@@ -222,6 +222,51 @@ func AcquireCredentialsLock(credsPath string) (*CredentialsLock, error) {
 	}, nil
 }
 
+// AcquireProfileLifecycleLock acquires a per-profile exclusive flock stored OUTSIDE profileDir
+// (at <baseDir>/.locks/<name>.lock) so `register`, `profile import`, and `profile remove` never race
+// and removing profileDir never unlinks the active coordination lockfile.
+// If profileDir is not under a `profiles/<name>` layout (e.g. an isolated custom --state-dir),
+// returns a no-op lock (nil, nil) and callers rely on AcquireCredentialsLock.
+func AcquireProfileLifecycleLock(profileDir string) (*CredentialsLock, error) {
+	cleanDir := filepath.Clean(strings.TrimSpace(profileDir))
+	if cleanDir == "" || cleanDir == "." {
+		return nil, nil
+	}
+	parent := filepath.Dir(cleanDir)
+	if filepath.Base(parent) != "profiles" {
+		return nil, nil
+	}
+	name := filepath.Base(cleanDir)
+	if err := ValidateProfileName(name); err != nil {
+		return nil, err
+	}
+	baseDir := filepath.Dir(parent)
+	if strings.TrimSpace(baseDir) == "" || baseDir == "." {
+		return nil, nil
+	}
+	locksDir := filepath.Join(baseDir, ".locks")
+	if err := EnsureSecureDir(locksDir); err != nil {
+		return nil, fmt.Errorf("create profile locks dir: %w", err)
+	}
+	lockPath := filepath.Join(locksDir, name+".lock")
+	if err := refuseSymlinkOrDir(lockPath); err != nil {
+		return nil, err
+	}
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open profile lifecycle lock %s: %w", lockPath, err)
+	}
+	_ = lockFile.Chmod(0o600)
+	if err := flockExclusiveBlocking(lockFile); err != nil {
+		_ = lockFile.Close()
+		return nil, fmt.Errorf("acquire profile lifecycle lock %s: %w", lockPath, err)
+	}
+	return &CredentialsLock{
+		file: lockFile,
+		path: lockPath,
+	}, nil
+}
+
 // Release unlocks and closes the per-profile credentials lock (idempotent).
 func (l *CredentialsLock) Release() error {
 	if l == nil {

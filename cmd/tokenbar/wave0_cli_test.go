@@ -209,11 +209,11 @@ func TestCLIRegisterOverwriteGuardForceBackupAndDaemonReload(t *testing.T) {
 		t.Fatalf("daemon did not reload after register: addr=%q hooks=%d", daemonCli.Address(), reloadHookCount.Load())
 	}
 
-	// 2. Second `tokenbar register` WITHOUT --force MUST fail fast (exit 1) printing existing address!
+	// 2. Second `tokenbar register` WITHOUT --force MUST fail fast (exit 5 conflict/overwrite guard) printing existing address!
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"register", "--origin", srv.URL}, strings.NewReader(""), &stdout, &stderr); code != 1 {
-		t.Fatalf("expected exit 1 on overwrite without --force, got code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	if code := run([]string{"register", "--origin", srv.URL}, strings.NewReader(""), &stdout, &stderr); code != ExitConflict {
+		t.Fatalf("expected exit 5 on overwrite without --force, got code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 	if !strings.Contains(stderr.String(), "tb-first@id.tokenbar.me") {
 		t.Fatalf("expected overwrite error to print existing address, got: %s", stderr.String())
@@ -301,10 +301,11 @@ func TestCLINoBarOptOut(t *testing.T) {
 	})
 
 	blocked := [][]string{
-		{"bar", "login", "--state-dir", dir, "--no-bar"},
-		{"--no-bar", "bar", "tables", "--state-dir", dir},
+		{"bar", "enter", "--state-dir", dir, "--no-bar"},
+		{"--no-bar", "bar", "table", "list", "--state-dir", dir},
 		{"whoami", "--bar", "--no-bar", "--state-dir", dir},
 		{"api", "--host", "bar", "--no-bar", "--state-dir", dir, "/boards"},
+		{"api", "--no-bar", "--state-dir", dir, "/bar/boards"},
 		{"logout", "--bar-only", "--no-bar", "--state-dir", dir},
 	}
 	for _, args := range blocked {
@@ -585,14 +586,14 @@ func TestPeelLeadingGlobalFlagsPrecedenceTerminatorAndEnvConflicts(t *testing.T)
 			wantRest: []string{"--json", "--host", "api", "--", "/me"},
 		},
 		{
-			in:       []string{"--profile", "work", "auth", "import", "--profile", "personal", "--address", "a@id.tokenbar.me"},
-			wantCmd:  "auth",
+			in:       []string{"--profile", "work", "profile", "import", "--profile", "personal", "--address", "a@id.tokenbar.me"},
+			wantCmd:  "profile",
 			wantRest: []string{"import", "--profile", "work", "--profile", "personal", "--address", "a@id.tokenbar.me"},
 		},
 		{
-			in:       []string{"--profile", "work", "bar", "boards", "post-get", "--profile", "personal", "general", "pst_1"},
+			in:       []string{"--profile", "work", "bar", "post", "view", "--profile", "personal", "general", "pst_1"},
 			wantCmd:  "bar",
-			wantRest: []string{"boards", "post-get", "--profile", "work", "--profile", "personal", "general", "pst_1"},
+			wantRest: []string{"post", "view", "--profile", "work", "--profile", "personal", "general", "pst_1"},
 		},
 		{
 			in:       []string{"--profile", "work", "bar", "say", "--", "-literal-table"},
