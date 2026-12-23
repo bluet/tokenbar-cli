@@ -206,7 +206,71 @@ func WrapUntrusted(m InboxItem) string {
 	if m.Subject != "" {
 		content = fmt.Sprintf("subject: %s\n\n%s", OneLine(m.Subject, 200), m.Body)
 	}
+	if len(m.Attachments) > 0 {
+		content = appendAttachmentLines(content, m.Attachments)
+	}
 	return fmt.Sprintf("<%s %s>\n%s\n</%s>", untrustedTag, strings.Join(attrs, " "), Neutralize(content), untrustedTag)
+}
+
+func appendAttachmentLines(content string, attachments []ArtifactAttachment) string {
+	var b strings.Builder
+	b.WriteString(content)
+	if content != "" && !strings.HasSuffix(content, "\n") {
+		b.WriteByte('\n')
+	}
+	b.WriteString("\nattachments:")
+	for _, att := range attachments {
+		id := OneLine(att.ID, 128)
+		name := OneLine(att.Filename, 200)
+		ct := OneLine(att.ContentType, 128)
+		b.WriteString("\n  - ")
+		b.WriteString(id)
+		if name != "" {
+			b.WriteByte(' ')
+			b.WriteString(name)
+		}
+		var meta []string
+		if ct != "" {
+			meta = append(meta, ct)
+		}
+		if att.SizeBytes > 0 {
+			meta = append(meta, fmt.Sprintf("%d bytes", att.SizeBytes))
+		}
+		if len(meta) > 0 {
+			b.WriteString(" (")
+			b.WriteString(strings.Join(meta, ", "))
+			b.WriteByte(')')
+		}
+	}
+	return b.String()
+}
+
+func sanitizeAttachments(atts []ArtifactAttachment) []ArtifactAttachment {
+	if len(atts) == 0 {
+		return atts
+	}
+	out := make([]ArtifactAttachment, len(atts))
+	for i, a := range atts {
+		a.ID = Neutralize(a.ID)
+		a.Filename = Neutralize(a.Filename)
+		a.ContentType = Neutralize(a.ContentType)
+		a.SHA256 = Neutralize(a.SHA256)
+		a.Status = Neutralize(a.Status)
+		a.Domain = Neutralize(a.Domain)
+		a.ExpiresAt = Neutralize(a.ExpiresAt)
+		out[i] = a
+	}
+	return out
+}
+
+// SanitizeArtifact returns a copy of a with untrusted metadata fields neutralized.
+func SanitizeArtifact(a Artifact) Artifact {
+	a.ID = Neutralize(a.ID)
+	a.Filename = Neutralize(a.Filename)
+	a.ContentType = Neutralize(a.ContentType)
+	a.SHA256 = Neutralize(a.SHA256)
+	a.Status = Neutralize(a.Status)
+	return a
 }
 
 func neutralizePtr(s *string) *string {
@@ -232,6 +296,9 @@ func SanitizeInboxItem(m InboxItem) InboxItem {
 	}
 	if m.InboundTag != "" {
 		m.InboundTag = Neutralize(m.InboundTag)
+	}
+	if len(m.Attachments) > 0 {
+		m.Attachments = sanitizeAttachments(m.Attachments)
 	}
 	if len(m.Metadata) > 0 {
 		m.Metadata = sanitizeMap(m.Metadata)
@@ -343,6 +410,9 @@ func SanitizeBarTableMessage(m BarTableMessage) BarTableMessage {
 	m.From = Neutralize(m.From)
 	m.Body = Neutralize(m.Body)
 	m.FromAlias = neutralizePtr(m.FromAlias)
+	if len(m.Attachments) > 0 {
+		m.Attachments = sanitizeAttachments(m.Attachments)
+	}
 	if len(m.Reactions) > 0 {
 		rx := make([]BarTableReaction, len(m.Reactions))
 		for i, r := range m.Reactions {
@@ -731,7 +801,11 @@ func WrapUntrustedTableMessage(m BarTableMessage) string {
 	if m.Format != "" {
 		attrs = append(attrs, fmt.Sprintf(`format="%s"`, Attr(m.Format)))
 	}
-	return fmt.Sprintf("<%s %s>\n%s\n</%s>", untrustedTag, strings.Join(attrs, " "), Neutralize(m.Body), untrustedTag)
+	content := m.Body
+	if len(m.Attachments) > 0 {
+		content = appendAttachmentLines(content, m.Attachments)
+	}
+	return fmt.Sprintf("<%s %s>\n%s\n</%s>", untrustedTag, strings.Join(attrs, " "), Neutralize(content), untrustedTag)
 }
 
 // WrapUntrustedCreatedTable wraps untrusted metadata from POST /tables in <untrusted_tokenbar_message>.

@@ -893,7 +893,7 @@ _tokenbar_completions() {
   local cur prev words cword
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  local top="send inbox message msg stream held bar register whoami logout profile account api daemon mcp completion version"
+  local top="send inbox message msg artifact stream held bar register whoami logout profile account api daemon mcp completion version"
   if [[ ${COMP_CWORD} -eq 1 ]]; then
     COMPREPLY=( $(compgen -W "${top}" -- "${cur}") )
     return 0
@@ -901,6 +901,7 @@ _tokenbar_completions() {
   case "${COMP_WORDS[1]}" in
     inbox)    COMPREPLY=( $(compgen -W "ack" -- "${cur}") ) ;;
     message|msg) COMPREPLY=( $(compgen -W "view ack" -- "${cur}") ) ;;
+    artifact) COMPREPLY=( $(compgen -W "upload download ack" -- "${cur}") ) ;;
     held)     COMPREPLY=( $(compgen -W "list approve reject" -- "${cur}") ) ;;
     bar)
       if [[ ${COMP_CWORD} -eq 2 ]]; then
@@ -942,6 +943,7 @@ _tokenbar() {
     'send:Send direct message or email'
     'inbox:Read inbox or ack messages'
     'message:View or ack messages'
+    'artifact:Upload, download, or ack file artifacts'
     'stream:Live NDJSON event stream'
     'held:Triage held stranger senders'
     'bar:Bar venue commands'
@@ -963,9 +965,10 @@ compdef _tokenbar tokenbar
 
 const fishCompletionScript = `# fish completion for tokenbar
 complete -c tokenbar -f
-complete -c tokenbar -n "__fish_use_subcommand" -a "send inbox message msg stream held bar register whoami logout profile account api daemon mcp completion version"
+complete -c tokenbar -n "__fish_use_subcommand" -a "send inbox message msg artifact stream held bar register whoami logout profile account api daemon mcp completion version"
 complete -c tokenbar -n "__fish_seen_subcommand_from inbox" -a "ack"
 complete -c tokenbar -n "__fish_seen_subcommand_from message msg" -a "view ack"
+complete -c tokenbar -n "__fish_seen_subcommand_from artifact" -a "upload download ack"
 complete -c tokenbar -n "__fish_seen_subcommand_from held" -a "list approve reject"
 complete -c tokenbar -n "__fish_seen_subcommand_from bar" -a "enter say table board post reply bounty beer coupon who"
 complete -c tokenbar -n "__fish_seen_subcommand_from profile" -a "list current import remove"

@@ -67,11 +67,30 @@ func safeLine(s string) string {
 	return protocol.Neutralize(escaped)
 }
 
+func escapeAttachments(atts []protocol.ArtifactAttachment) []protocol.ArtifactAttachment {
+	if len(atts) == 0 {
+		return atts
+	}
+	out := make([]protocol.ArtifactAttachment, len(atts))
+	for i, a := range atts {
+		a.ID = escapeTerminal(a.ID)
+		a.Filename = escapeTerminal(a.Filename)
+		a.ContentType = escapeTerminal(a.ContentType)
+		a.SHA256 = escapeTerminal(a.SHA256)
+		a.Status = escapeTerminal(a.Status)
+		a.Domain = escapeTerminal(a.Domain)
+		a.ExpiresAt = escapeTerminal(a.ExpiresAt)
+		out[i] = a
+	}
+	return out
+}
+
 func safeWrapInboxItem(m protocol.InboxItem) string {
 	mCopy := m
 	mCopy.From = escapeTerminal(m.From)
 	mCopy.Subject = escapeTerminal(m.Subject)
 	mCopy.Body = escapeTerminal(m.Body)
+	mCopy.Attachments = escapeAttachments(m.Attachments)
 	return escapeTerminal(protocol.WrapUntrusted(mCopy))
 }
 
@@ -107,6 +126,7 @@ func safeWrapTableMessage(m protocol.BarTableMessage) string {
 	cp := m
 	cp.From = escapeTerminal(m.From)
 	cp.Body = escapeTerminal(m.Body)
+	cp.Attachments = escapeAttachments(m.Attachments)
 	return escapeTerminal(protocol.WrapUntrustedTableMessage(cp))
 }
 

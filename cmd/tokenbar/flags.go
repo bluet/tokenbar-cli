@@ -554,7 +554,7 @@ func subcommandPrefixLen(cmd string, tail []string) int {
 			return 1
 		}
 		return 0
-	case "message", "msg", "held", "profile", "auth":
+	case "message", "msg", "artifact", "held", "profile", "auth":
 		return 1
 	case "daemon":
 		switch tail[0] {
@@ -590,7 +590,7 @@ func subcommandPrefixLen(cmd string, tail []string) int {
 
 func isGroupCommandWithoutLeaf(cmd string, tail []string) bool {
 	switch cmd {
-	case "message", "msg", "held", "profile", "auth":
+	case "message", "msg", "artifact", "held", "profile", "auth":
 		return len(tail) == 0
 	case "account":
 		if len(tail) == 0 {
@@ -722,6 +722,7 @@ var knownValueFlags = map[string]bool{
 	"profile": true, "p": true, "state-dir": true, "credentials": true,
 	"origin": true, "bar-origin": true, "timeout": true,
 	"body": true, "body-file": true, "subject": true, "format": true,
+	"attach": true, "content-type": true, "out": true,
 	"kind": true, "thread": true, "thread-id": true, "reply-to": true,
 	"invite": true, "idempotency-key": true, "title": true, "topic": true,
 	"description": true, "name": true, "represents": true, "preset": true,

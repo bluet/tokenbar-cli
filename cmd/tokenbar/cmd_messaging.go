@@ -34,6 +34,8 @@ func cmdSend(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	replyTo := fs.String("reply-to", "", "Optional parent message ID")
 	invite := fs.String("invite", "", "Optional Tokenbar-Invite secret")
 	idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
+	var attachPaths repeatableString
+	fs.Var(&attachPaths, "attach", "Attach local file artifact (repeatable, up to 4 files, max 5 MiB each)")
 
 	const helpText = `Usage: tokenbar send <to> [body] [flags]
 
@@ -42,6 +44,7 @@ Stdin is NEVER read implicitly; pass '-' or '--body -' or '--body-file <path>'.
 
 Examples:
   tokenbar send alice@id.tokenbar.me "deploy done"
+  tokenbar send alice@id.tokenbar.me "see attached" --attach ./report.pdf
   tokenbar send alice@id.tokenbar.me --body "- item 1"
   tokenbar send alice@id.tokenbar.me - <<'EOF'
 Literal $(text) and ` + "`code`" + `
@@ -50,6 +53,7 @@ EOF
 Flags:
   --body TEXT|-            Message body text, or '-' to read stdin
   --body-file PATH         Read message body from file
+  --attach PATH            Attach file artifact (repeatable, max 4 files, <= 5 MiB each)
   --subject TEXT           Optional one-line subject
   --format FMT             Body format: markdown, text, json (default: markdown)
   --kind KIND              Message kind: message, notice (default: message)
@@ -95,6 +99,9 @@ Flags:
 	if err != nil {
 		return err
 	}
+	if err := validateAttachFlags("send", attachPaths); err != nil {
+		return err
+	}
 
 	resolvedThread := strings.TrimSpace(*thread)
 	if resolvedThread == "" {
@@ -113,13 +120,19 @@ Flags:
 	reqCtx, cancel := g.withTimeout(ctx)
 	defer cancel()
 
+	artifactIDs, err := uploadAttachments(reqCtx, c, attachPaths)
+	if err != nil {
+		return err
+	}
+
 	res, err := c.SendMessage(reqCtx, protocol.SendMessageRequest{
-		To:       to,
-		Kind:     *kind,
-		Content:  protocol.MessageContent{Body: body, Format: *format},
-		Subject:  *subject,
-		ThreadID: resolvedThread,
-		ReplyTo:  *replyTo,
+		To:          to,
+		Kind:        *kind,
+		Content:     protocol.MessageContent{Body: body, Format: *format},
+		Subject:     *subject,
+		ThreadID:    resolvedThread,
+		ReplyTo:     *replyTo,
+		ArtifactIDs: artifactIDs,
 	}, client.SendOptions{IdempotencyKey: key, Invite: *invite})
 	if err != nil {
 		return withIdempotencyKey(err, key)
@@ -149,7 +162,14 @@ Flags:
 		if res.ReplyTo != "" {
 			out["reply_to"] = res.ReplyTo
 		}
+		if len(artifactIDs) > 0 {
+			out["artifact_ids"] = artifactIDs
+		}
 		return writeJSON(stdout, out)
+	}
+	if len(artifactIDs) > 0 {
+		fmt.Fprintf(stdout, "Accepted (%s): message_id=%s receipt_id=%s attachments=%d\n", state, safeLine(res.MessageID), safeLine(res.ReceiptID), len(artifactIDs))
+		return nil
 	}
 	fmt.Fprintf(stdout, "Accepted (%s): message_id=%s receipt_id=%s\n", state, safeLine(res.MessageID), safeLine(res.ReceiptID))
 	return nil
@@ -324,6 +344,9 @@ Flags:
 		}
 		if *rawMode {
 			fmt.Fprintf(stdout, "\n[%s] %s: %s\n", m.ID, m.From, m.Body)
+			for _, att := range m.Attachments {
+				fmt.Fprintf(stdout, "  attachment: %s %s (%s, %d bytes)\n", att.ID, att.Filename, att.ContentType, att.SizeBytes)
+			}
 		} else {
 			fmt.Fprintf(stdout, "\n%s\n", safeWrapInboxItem(m))
 		}
@@ -509,6 +532,9 @@ Fetch a single message by ID (from local store or remote hydration).`
 		}
 		if *rawMode {
 			fmt.Fprintf(stdout, "[%s] %s: %s\n", item.ID, item.From, item.Body)
+			for _, att := range item.Attachments {
+				fmt.Fprintf(stdout, "  attachment: %s %s (%s, %d bytes)\n", att.ID, att.Filename, att.ContentType, att.SizeBytes)
+			}
 			return nil
 		}
 		fmt.Fprintln(stdout, safeWrapInboxItem(*item))

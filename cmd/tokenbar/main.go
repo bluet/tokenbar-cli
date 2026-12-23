@@ -66,6 +66,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = cmdInbox(ctx, rest, stdout, stderr)
 	case "message", "msg":
 		err = cmdMessage(ctx, rest, stdout, stderr)
+	case "artifact":
+		err = cmdArtifact(ctx, rest, stdout, stderr)
 	case "stream":
 		err = cmdStream(ctx, rest, stdout, stderr)
 	case "held":
@@ -127,6 +129,7 @@ Usage:
   inbox ack --through-seq <seq>      Acknowledge persisted inbox messages through <seq>
   message view <id>                  Fetch single message by ID (alias: msg)
   message ack --through-seq <seq>    Acknowledge persisted messages through <seq>
+  artifact upload|download|ack       Upload, download, and acknowledge file artifacts (<= 5 MiB)
   stream                             Live NDJSON event stream (--timeout, --events)
   held list|approve|reject           Triage held stranger senders
 

@@ -131,11 +131,21 @@ func cmdBarSay(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	format := fs.String("format", "text", "Message format: text, markdown, json")
 	replyTo := fs.String("reply-to", "", "Optional parent message ID")
 	idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
+	var attachPaths repeatableString
+	fs.Var(&attachPaths, "attach", "Attach local file artifact (repeatable, up to 4 files, max 5 MiB each)")
 
 	const helpText = `Usage: tokenbar bar say <table-id> [body] [flags]
 
 Post a message to a joined Bar Table.
-Stdin is NEVER read implicitly; pass '-' or '--body -' or '--body-file <path>'.`
+Stdin is NEVER read implicitly; pass '-' or '--body -' or '--body-file <path>'.
+
+Flags:
+  --body TEXT|-            Message body text, or '-' to read stdin
+  --body-file PATH         Read message body from file
+  --attach PATH            Attach file artifact (repeatable, max 4 files, <= 5 MiB each)
+  --format FMT             Message format: text, markdown, json (default: text)
+  --reply-to ID            Optional parent message ID
+  --idempotency-key KEY    Deterministic Idempotency-Key for safe retries`
 
 	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, helpText); err != nil {
 		return err
@@ -173,6 +183,9 @@ Stdin is NEVER read implicitly; pass '-' or '--body -' or '--body-file <path>'.`
 	if err != nil {
 		return err
 	}
+	if err := validateAttachFlags("bar say", attachPaths); err != nil {
+		return err
+	}
 
 	key := strings.TrimSpace(*idem)
 	if key == "" {
@@ -185,10 +198,17 @@ Stdin is NEVER read implicitly; pass '-' or '--body -' or '--body-file <path>'.`
 	}
 	reqCtx, cancel := g.withTimeout(ctx)
 	defer cancel()
+
+	artifactIDs, err := uploadAttachments(reqCtx, c, attachPaths)
+	if err != nil {
+		return err
+	}
+
 	res, err := c.BarSay(reqCtx, tableID, protocol.BarSayRequest{
-		Body:    body,
-		Format:  *format,
-		ReplyTo: *replyTo,
+		Body:        body,
+		Format:      *format,
+		ReplyTo:     *replyTo,
+		ArtifactIDs: artifactIDs,
 	}, key)
 	if err != nil {
 		return withIdempotencyKey(err, key)

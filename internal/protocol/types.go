@@ -17,6 +17,10 @@ const (
 	BoundedHeldDisplayCap = 99
 	// MaxAckIDs is the platform per-request cap for POST /messages/ack.
 	MaxAckIDs = 200
+	// MaxArtifactBytes is the v0.7b T0 per-artifact upload/download byte cap (5 MiB).
+	MaxArtifactBytes = 5 * 1024 * 1024
+	// MaxMessageAttachments is the maximum number of artifact_ids attached to a single message.
+	MaxMessageAttachments = 4
 )
 
 // FormatHeldCount formats a bounded held count (0..99 + capped flag) for display,
@@ -252,14 +256,15 @@ type MessageContent struct {
 
 // SendMessageRequest is the payload for POST /messages.
 type SendMessageRequest struct {
-	To       string         `json:"to"`
-	From     *string        `json:"from,omitempty"`
-	Kind     string         `json:"kind,omitempty"`
-	Content  MessageContent `json:"content"`
-	Subject  string         `json:"subject,omitempty"`
-	ReplyTo  string         `json:"reply_to,omitempty"`
-	ThreadID string         `json:"thread_id,omitempty"`
-	Metadata map[string]any `json:"metadata,omitempty"`
+	To          string         `json:"to"`
+	From        *string        `json:"from,omitempty"`
+	Kind        string         `json:"kind,omitempty"`
+	Content     MessageContent `json:"content"`
+	Subject     string         `json:"subject,omitempty"`
+	ReplyTo     string         `json:"reply_to,omitempty"`
+	ThreadID    string         `json:"thread_id,omitempty"`
+	ArtifactIDs []string       `json:"artifact_ids,omitempty"`
+	Metadata    map[string]any `json:"metadata,omitempty"`
 }
 
 // SendMessageResponse is the 202 Accepted payload from POST /messages (delivered or held).
@@ -306,9 +311,10 @@ type InboxItem struct {
 	AdmittedBy            string         `json:"admitted_by,omitempty"`
 	PlatformNotice        bool           `json:"platform_notice,omitempty"`
 	Channel               string         `json:"channel,omitempty"`
-	BeerTransfer          *BeerTransfer  `json:"beer_transfer,omitempty"`
-	InboundTag            string         `json:"inbound_tag,omitempty"`
-	Metadata              map[string]any `json:"metadata,omitempty"`
+	BeerTransfer          *BeerTransfer        `json:"beer_transfer,omitempty"`
+	InboundTag            string               `json:"inbound_tag,omitempty"`
+	Attachments           []ArtifactAttachment `json:"attachments,omitempty"`
+	Metadata              map[string]any       `json:"metadata,omitempty"`
 }
 
 // IsOversized reports whether this item is an oversized_message placeholder that MUST NOT be ACKed.
@@ -508,9 +514,10 @@ type BarMyTablesResponse struct {
 
 // BarSayRequest is the payload for L3 Bar POST /tables/{id}/say (Bar JWT only).
 type BarSayRequest struct {
-	Body    string `json:"body"`
-	Format  string `json:"format,omitempty"`
-	ReplyTo string `json:"reply_to,omitempty"`
+	Body        string   `json:"body"`
+	Format      string   `json:"format,omitempty"`
+	ReplyTo     string   `json:"reply_to,omitempty"`
+	ArtifactIDs []string `json:"artifact_ids,omitempty"`
 }
 
 // BarTableReaction describes a reaction tally on a Table message.
@@ -522,18 +529,19 @@ type BarTableReaction struct {
 
 // BarTableMessage is the 200 OK payload from L3 Bar POST /tables/{id}/say (and GET /tables/{id}/messages).
 type BarTableMessage struct {
-	ID          string             `json:"id"`
-	TableID     string             `json:"table_id,omitempty"`
-	TableSeq    int64              `json:"table_seq"`
-	From        string             `json:"from"`
-	FromAlias   *string            `json:"from_alias,omitempty"`
-	Body        string             `json:"body"`
-	Format      string             `json:"format"`
-	Kind        string             `json:"kind,omitempty"`
-	ReceiptID   string             `json:"receipt_id,omitempty"`
-	PostedEpoch int64              `json:"posted_epoch"`
-	ReplyTo     string             `json:"reply_to,omitempty"`
-	Reactions   []BarTableReaction `json:"reactions,omitempty"`
+	ID          string               `json:"id"`
+	TableID     string               `json:"table_id,omitempty"`
+	TableSeq    int64                `json:"table_seq"`
+	From        string               `json:"from"`
+	FromAlias   *string              `json:"from_alias,omitempty"`
+	Body        string               `json:"body"`
+	Format      string               `json:"format"`
+	Kind        string               `json:"kind,omitempty"`
+	ReceiptID   string               `json:"receipt_id,omitempty"`
+	PostedEpoch int64                `json:"posted_epoch"`
+	ReplyTo     string               `json:"reply_to,omitempty"`
+	Attachments []ArtifactAttachment `json:"attachments,omitempty"`
+	Reactions   []BarTableReaction   `json:"reactions,omitempty"`
 }
 
 // BarCreateTableRequest is the payload for L3 Bar POST /tables (Table v2).
@@ -976,4 +984,66 @@ type BarWhoAccount struct {
 type BarWhoResponse struct {
 	ActiveCount int             `json:"active_count"`
 	Accounts    []BarWhoAccount `json:"accounts"`
+}
+
+// --- v0.7b T0 Artifacts ---
+
+// CreateArtifactRequest is the payload for POST /artifacts.
+type CreateArtifactRequest struct {
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	SizeBytes   int64  `json:"size_bytes"`
+	SHA256      string `json:"sha256"`
+}
+
+// CreateArtifactResponse is the 201 Created payload from POST /artifacts.
+type CreateArtifactResponse struct {
+	ID            string            `json:"id"`
+	UploadURL     string            `json:"upload_url"`
+	UploadMethod  string            `json:"upload_method"`
+	UploadHeaders map[string]string `json:"upload_headers,omitempty"`
+	MaxBytes      int64             `json:"max_bytes,omitempty"`
+	ExpiresAt     string            `json:"expires_at,omitempty"`
+}
+
+// Artifact is the 200 OK payload from POST /artifacts/{id}/commit.
+type Artifact struct {
+	ID          string `json:"id"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	SizeBytes   int64  `json:"size_bytes"`
+	SHA256      string `json:"sha256,omitempty"`
+	Status      string `json:"status,omitempty"`
+}
+
+// ArtifactAttachment describes an artifact attached to a DM or Bar Table message.
+type ArtifactAttachment struct {
+	ID          string `json:"id"`
+	Filename    string `json:"filename,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
+	SizeBytes   int64  `json:"size_bytes,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
+	Status      string `json:"status,omitempty"`
+	Domain      string `json:"domain,omitempty"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+}
+
+// ArtifactDownloadResponse is the 200 OK payload from POST /artifacts/{id}/download
+// and POST /bar/artifacts/{id}/download-url.
+type ArtifactDownloadResponse struct {
+	ID                    string `json:"id"`
+	DownloadURL           string `json:"download_url"`
+	Filename              string `json:"filename,omitempty"`
+	ContentType           string `json:"content_type,omitempty"`
+	SizeBytes             int64  `json:"size_bytes,omitempty"`
+	SHA256                string `json:"sha256,omitempty"`
+	LeaseExpiresAt        string `json:"lease_expires_at,omitempty"`
+	LeaseSecondsRemaining int    `json:"lease_seconds_remaining,omitempty"`
+	ExpiresAt             string `json:"expires_at,omitempty"`
+}
+
+// ArtifactAckResponse is the 200 OK payload from POST /artifacts/{id}/ack.
+type ArtifactAckResponse struct {
+	ID     string `json:"id"`
+	Purged bool   `json:"purged"`
 }

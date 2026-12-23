@@ -715,6 +715,9 @@ func (c *Client) BarSay(ctx context.Context, tableID string, req protocol.BarSay
 	if req.Body == "" {
 		return nil, fmt.Errorf("%w: bar say requires non-empty body", ErrInvalidInput)
 	}
+	if err := validateArtifactIDs(req.ArtifactIDs); err != nil {
+		return nil, fmt.Errorf("bar say: %w", err)
+	}
 	if req.Format == "" {
 		req.Format = "text"
 	}
@@ -1726,6 +1729,9 @@ type SendOptions struct {
 func (c *Client) SendMessage(ctx context.Context, req protocol.SendMessageRequest, opts SendOptions) (*protocol.SendMessageResponse, error) {
 	if req.To == "" || req.Content.Body == "" {
 		return nil, fmt.Errorf("%w: send requires non-empty to and body", ErrInvalidInput)
+	}
+	if err := validateArtifactIDs(req.ArtifactIDs); err != nil {
+		return nil, fmt.Errorf("send: %w", err)
 	}
 	if req.Content.Format == "" {
 		req.Content.Format = "markdown"
