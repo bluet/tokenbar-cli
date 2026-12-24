@@ -11,7 +11,7 @@ if [ -z "${VERSION}" ]; then
   if TAG="$(git describe --tags --exact-match 2>/dev/null || true)" && [ -n "${TAG}" ]; then
     VERSION="${TAG#v}"
   else
-    VERSION="0.7.0-rc.1"
+    VERSION="0.7.0-rc.2"
   fi
 fi
 VERSION="${VERSION#v}"
