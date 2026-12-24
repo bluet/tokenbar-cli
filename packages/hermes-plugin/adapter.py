@@ -1028,6 +1028,45 @@ class TokenbarAdapter(BasePlatformAdapter):
             return "failed: adapter not running"
         return await self._on_own_loop(self._ensure_receiver(Path(path)))
 
+    async def _stop_receiver(self, path: Path) -> str:
+        """Stop and remove the session receiver for ``path`` (never the adapter's own default account). Serialized
+        under ``_receiver_lock`` so unbind never races with _ensure_receiver."""
+        lock = self._receiver_lock
+        if lock is None:
+            return "not running"
+        async with lock:
+            key = _path_key(path)
+            if key == _path_key(self.settings.credentials_path):
+                return "own"
+            current = self._session_receivers.pop(key, None)
+            if current is None:
+                return "not running"
+            try:
+                await current.stop()
+            except Exception as e:  # noqa: BLE001
+                logger.warning("[%s] session_receiver_stop_failed error=%s", self.name, type(e).__name__)
+                return f"failed: {type(e).__name__}"
+            return "stopped"
+
+    async def stop_account_listener(self, path: Any) -> str:
+        """Stop and remove the live SessionReceiver for ``path`` (never touches the default account): "stopped",
+        "not running", "own", or "failed: <why>"."""
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            key = _path_key(path)
+            if key == _path_key(self.settings.credentials_path):
+                return "own"
+            current = self._session_receivers.pop(key, None)
+            if current is None:
+                return "not running"
+            try:
+                await current.stop()
+                return "stopped"
+            except Exception as e:  # noqa: BLE001
+                logger.warning("[%s] session_receiver_stop_failed error=%s", self.name, type(e).__name__)
+                return f"failed: {type(e).__name__}"
+        return await self._on_own_loop(self._stop_receiver(Path(path)))
+
     def receiver_for(self, path: Any) -> Any:
         """The receiver of the credentials file ``path``: this adapter for its own file, the session receiver of a bound
         session identity, else None. Never another account's: the tools update a mirror or read a stream state only of

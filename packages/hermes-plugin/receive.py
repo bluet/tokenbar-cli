@@ -454,7 +454,7 @@ def write_private_atomic(path: Path, data: bytes) -> None:
     """Write atomically (temp 0600 -> fsync -> rename), directory 0700 when created."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         os.write(fd, data)
         os.fsync(fd)
@@ -2665,6 +2665,23 @@ class TokenbarApi:
         if res.status != 201 or not isinstance(addr, str) or not isinstance(token, str):
             raise ApiError(res.status, f"registration failed (HTTP {res.status}){problem_suffix(b)}")
         return addr, token, b.get("jwt") if isinstance(b.get("jwt"), str) else None
+
+    async def login(self, address: Optional[str] = None, master_token: Optional[str] = None) -> tuple[str, str]:
+        """Verify credentials via POST /login without mutating cached session state: returns (canonical_address, jwt)."""
+        addr = address if address is not None else (self._creds.address if self._creds else None)
+        tok = master_token if master_token is not None else (self._creds.master_token if self._creds else None)
+        if not addr or not tok:
+            raise NotRegistered("no Tokenbar credentials to sign in with")
+        res = await self._raw("POST", "/login", body={"address": addr, "master_token": tok}, auth=None)
+        b = res.body if isinstance(res.body, dict) else {}
+        jwt = b.get("jwt")
+        if res.status != 200 or not isinstance(jwt, str) or not jwt:
+            raise ApiError(res.status, f"login failed for {addr} (HTTP {res.status}){problem_suffix(b)}", res.body)
+        returned = b.get("address")
+        if not isinstance(returned, str) and isinstance(b.get("account"), dict):
+            returned = b["account"].get("address")
+        canonical = returned.strip() if isinstance(returned, str) and is_address(returned.strip()) else addr
+        return canonical, jwt
 
     async def jwt(self) -> str:
         return await self._jwt_for(self._cred_gen)

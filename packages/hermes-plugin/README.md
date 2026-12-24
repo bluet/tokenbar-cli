@@ -181,7 +181,7 @@ chat, as `/tokenbar` does, and acts as the account the session holds (its own id
 
 | Command | Does |
 |---|---|
-| `/tokenbar_account [register [name] \| rotate \| delete <address>]` | Show the account; give this session its own; replace its master token (saved 0600, never shown or logged, handed to the live receiver); delete it |
+| `/tokenbar_account [register [name] \| import --file <path> \| import <address> <token> [origin] \| unbind \| rotate \| delete <address>]` | Show the account; register a new one for this session; import an existing one (`--file` recommended so the token never enters chat history); unbind this session without touching the remote account; replace its master token (saved 0600, never shown or logged, handed to the live receiver); delete it |
 | `/tokenbar_requests [once\|trust\|reject <sender>]` | List held senders; release what was shown (`once`), release and allowlist (`trust`), or delete (`reject`) |
 | `/tokenbar_contacts [trust\|untrust\|block\|unblock <address> \| policy open\|standard\|strict]` | Show who may reach the account; edit the allowlist or the blocklist; apply a preset. `trust` refuses a held sender (use `/tokenbar_requests trust`) and a blocked one |
 | `/tokenbar_invites [create [purpose] \| revoke <id>]` | List, create or revoke invites; senders a revoked invite allowlisted keep access |
@@ -191,7 +191,14 @@ chat, as `/tokenbar` does, and acts as the account the session holds (its own id
 ### A Tokenbar identity per session
 
 Nothing registers on its own. A session (a Telegram DM or forum topic, a Discord thread, a CLI session that `--resume`
-keeps) gets an account of its own only with `tokenbar_account_register {name?}` or `/tokenbar_account register [name]`.
+keeps) gets an account of its own only with `tokenbar_account_register {name?}`, `/tokenbar_account register [name]`, or
+by binding an existing account via `/tokenbar_account import --file <path>` (recommended, zero-chat-leak: mode `0600`
+regular JSON file `{address, master_token, origin?}` <= 16 KiB) or `/tokenbar_account import <address> <master_token>
+[origin]`. Importing verifies credentials live via `POST /login`, keeps pre-existing server `inbound_rules` untouched,
+inherits any active approval tighten before publishing the binding, and refuses duplicate accounts already bound to
+another session or the profile's default account. `/tokenbar_account unbind` detaches the session's bound account,
+stops its live receiver and removes the local copied `credentials.json` while leaving the remote Tokenbar account
+intact (neither `import` nor `unbind` is exposed as a model tool).
 The session key is `HERMES_SESSION_KEY`, else `<platform>:<chat id>[:<thread id>]`, else `HERMES_SESSION_ID`; a Tokenbar
 chat never has one.
 

@@ -13,6 +13,7 @@ sessions have a key: a Tokenbar chat, or one whose place cannot be read, never b
 from __future__ import annotations
 
 import dataclasses
+import errno
 import fcntl
 import hashlib
 import json
@@ -20,11 +21,12 @@ import logging
 import os
 import re
 import secrets
+import stat
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterator, Optional, Union
 
 import httpx
 
@@ -52,7 +54,17 @@ NOT_OWN_TEXT = ("Refused: a Tokenbar identity is bound only from the agent's own
                 "nothing was registered.")
 NO_KEY_TEXT = ("Refused: this session has no key a Tokenbar identity can be bound to (no HERMES_SESSION_KEY, chat id or "
                "session id); nothing was registered.")
+IMPORT_NOT_OWN_TEXT = ("Refused: a Tokenbar identity is imported only from the agent's own session, never from a Tokenbar "
+                       "chat; nothing was imported.")
+IMPORT_NO_KEY_TEXT = ("Refused: this session has no key a Tokenbar identity can be bound to (no HERMES_SESSION_KEY, chat "
+                      "id or session id); nothing was imported.")
+UNBIND_NOT_OWN_TEXT = ("Refused: a Tokenbar identity is unbound only from the agent's own session, never from a Tokenbar "
+                       "chat; nothing was changed.")
+UNBIND_NO_KEY_TEXT = ("Refused: this session has no key a Tokenbar identity can be bound to (no HERMES_SESSION_KEY, chat "
+                      "id or session id); nothing was changed.")
 BUSY_TEXT = "Refused: another Tokenbar registration is changing the session bindings right now; try again in a moment."
+IMPORT_FILE_MAX_BYTES = 16 * 1024  # 16 KiB cap on --file credentials imports
+IMPORT_TOKEN_MAX_CHARS = 512
 
 
 class SessionIdentityError(rc.CredentialsError):
@@ -486,6 +498,353 @@ async def register_session_account(settings: Settings, name: Optional[str] = Non
     return {**record, "rules": rules, "tightened": tightened, "receiving": await _start_receiving(path)}, creds
 
 
+# ── import & unbind ──────────────────────────────────────────────────────────────────────────────────
+
+def _validate_import_token(raw: object) -> str:
+    """Validate an imported master token without echoing it on failure."""
+    if not isinstance(raw, str):
+        raise SessionIdentityError("Refused: master_token must be a non-empty string; nothing was imported.")
+    tok = raw.strip()
+    if (not tok or len(tok) > IMPORT_TOKEN_MAX_CHARS or not tok.isprintable()
+            or any(c.isspace() for c in tok) or _CONTROL_RE.search(tok)):
+        raise SessionIdentityError("Refused: master_token is missing or malformed; nothing was imported.")
+    return tok
+
+
+def _validate_import_address(raw: object) -> str:
+    """Validate an imported Tokenbar address."""
+    if not isinstance(raw, str):
+        raise SessionIdentityError("Refused: address must be a Tokenbar address (e.g. name@id.tokenbar.me); nothing was imported.")
+    addr = raw.strip()
+    if not addr or _CONTROL_RE.search(addr) or not rc.is_address(addr):
+        raise SessionIdentityError("Refused: address must be a valid Tokenbar address (e.g. name@id.tokenbar.me); nothing was imported.")
+    return addr
+
+
+def _save_credentials_nofollow(path: Path, creds: rc.Credentials) -> None:
+    """Atomically write credentials (mode 0600, O_NOFOLLOW) without following symlinks."""
+    if path.parent.is_symlink() or path.is_symlink():
+        raise SessionIdentityError(f"Refused: {path} is a symlink; nothing was imported.")
+    data = (json.dumps({"origin": creds.origin, "address": creds.address,
+                        "master_token": creds.master_token}) + "\n").encode("utf-8")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _no_follow(), 0o600)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    try:
+        os.chmod(tmp, 0o600)
+        if path.is_symlink():
+            raise SessionIdentityError(f"Refused: {path} is a symlink; nothing was imported.")
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def read_import_credentials_file(path: Union[Path, str],
+                                 default_origin: str = rc.DEFAULT_ORIGIN) -> rc.Credentials:
+    """Read and validate a credentials JSON file ``{address, master_token, origin?}`` for session import.
+
+    Fail-closed file security: rejects symlinks (lstat + O_NOFOLLOW), directories, non-regular files, files larger than
+    16 KiB, and group/world-readable files (mode & 0o077 != 0 on POSIX, with a chmod 600 fix hint). Tolerates legacy
+    v0.5 credentials files without ``origin`` (falling back to ``default_origin`` / https://tokenbar.me). Never echoes
+    the master token on any error."""
+    if not isinstance(path, (str, Path)):
+        raise SessionIdentityError("Refused: credentials file path must be text; nothing was imported.")
+    raw_path = str(path).strip()
+    if not raw_path or "\x00" in raw_path or _CONTROL_RE.search(raw_path):
+        raise SessionIdentityError("Refused: credentials file path is empty or invalid; nothing was imported.")
+    p = Path(raw_path).expanduser()
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        raise SessionIdentityError(f"Refused: credentials file {p} does not exist; nothing was imported.") from None
+    except OSError as e:
+        raise SessionIdentityError(f"Refused: credentials file {p} cannot be inspected ({type(e).__name__}); nothing was imported.") from e
+    if stat.S_ISLNK(st.st_mode):
+        raise SessionIdentityError(
+            f"Refused: credentials file {p} is a symlink; symlinks are not accepted. Copy it to a regular file "
+            "(mode 0600) and retry; nothing was imported.")
+    if stat.S_ISDIR(st.st_mode):
+        raise SessionIdentityError(f"Refused: {p} is a directory, not a credentials file; nothing was imported.")
+    if not stat.S_ISREG(st.st_mode):
+        raise SessionIdentityError(f"Refused: {p} is not a regular file; nothing was imported.")
+    flags = os.O_RDONLY | _no_follow() | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(p, flags)
+    except FileNotFoundError:
+        raise SessionIdentityError(f"Refused: credentials file {p} does not exist; nothing was imported.") from None
+    except IsADirectoryError:
+        raise SessionIdentityError(f"Refused: {p} is a directory, not a credentials file; nothing was imported.") from None
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise SessionIdentityError(
+                f"Refused: credentials file {p} is a symlink; symlinks are not accepted. Copy it to a regular file "
+                "(mode 0600) and retry; nothing was imported.") from e
+        raise SessionIdentityError(f"Refused: credentials file {p} cannot be opened ({type(e).__name__}); nothing was imported.") from e
+    try:
+        fst = os.fstat(fd)
+        if stat.S_ISDIR(fst.st_mode):
+            raise SessionIdentityError(f"Refused: {p} is a directory, not a credentials file; nothing was imported.")
+        if not stat.S_ISREG(fst.st_mode):
+            raise SessionIdentityError(f"Refused: {p} is not a regular file; nothing was imported.")
+        if os.name == "posix" and (fst.st_mode & 0o077) != 0:
+            mode = fst.st_mode & 0o777
+            raise SessionIdentityError(
+                f"Refused: credentials file {p} has overly broad permissions (mode {mode:04o}); others can read it. "
+                f"Fix with: chmod 600 {p} — nothing was imported.")
+        if fst.st_size > IMPORT_FILE_MAX_BYTES:
+            raise SessionIdentityError(
+                f"Refused: credentials file {p} is too large ({fst.st_size} bytes; max {IMPORT_FILE_MAX_BYTES} bytes / "
+                "16 KiB); nothing was imported.")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1  # owned by f now
+            raw_bytes = f.read(IMPORT_FILE_MAX_BYTES + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw_bytes) > IMPORT_FILE_MAX_BYTES:
+        raise SessionIdentityError(
+            f"Refused: credentials file {p} is larger than 16 KiB; nothing was imported.")
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SessionIdentityError(f"Refused: credentials file {p} is not valid UTF-8; nothing was imported.") from None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        # Never include JSONDecodeError details: they can quote raw file slices holding master_token.
+        raise SessionIdentityError(f"Refused: credentials file {p} is not valid JSON; nothing was imported.") from None
+    if not isinstance(data, dict):
+        raise SessionIdentityError(
+            f"Refused: credentials file {p} must hold a JSON object {{address, master_token, origin?}}; nothing was imported.")
+    raw_token = data.get("master_token")
+    if isinstance(raw_token, str):
+        _redact_secrets(raw_token, raw_token.strip())
+    address = _validate_import_address(data.get("address"))
+    master_token = _validate_import_token(raw_token)
+    raw_origin = data.get("origin")
+    if raw_origin is None or (isinstance(raw_origin, str) and not raw_origin.strip()):
+        origin_input = default_origin if (isinstance(default_origin, str) and default_origin.strip()) else rc.DEFAULT_ORIGIN
+    elif isinstance(raw_origin, str):
+        origin_input = raw_origin
+    else:
+        raise SessionIdentityError(f"Refused: credentials file {p} has a non-string origin; nothing was imported.")
+    try:
+        origin = rc.validate_origin(origin_input)
+    except rc.OriginError as e:
+        raise SessionIdentityError(f"Refused: credentials file {p} has an invalid origin ({e}); nothing was imported.") from e
+    return rc.Credentials(origin=origin, address=address, master_token=master_token)
+
+
+def _check_import_invariants(settings: Settings, bindings: dict, key: str, origin: str,
+                             canonical_address: str) -> None:
+    """Enforce session exclusivity, MAX_SESSION_BINDINGS, and the duplicate-account fence (against both other session
+    bindings and the profile's default account credentials file)."""
+    if key in bindings:
+        existing = checked_binding(settings, bindings[key])  # malformed/null fails closed, never replaced
+        if Path(existing["credentials_path"]).exists():
+            bound = rc.one_line(str(existing.get("address") or existing.get("account_id")))
+            raise SessionIdentityError(
+                f"Refused: this session is already bound to {bound}; nothing was imported. "
+                'Run "/tokenbar_account unbind" first to detach it.')
+    elif len(bindings) >= MAX_SESSION_BINDINGS:
+        raise SessionIdentityError(
+            f"Refused: this install has {MAX_SESSION_BINDINGS} session identities already; nothing was imported.")
+    target = (origin, canonical_address.lower())
+    for other_key, rec in bindings.items():
+        if other_key == key or not isinstance(rec, dict):
+            continue
+        other_addr, other_origin_raw = rec.get("address"), rec.get("origin")
+        if not (isinstance(other_addr, str) and isinstance(other_origin_raw, str)):
+            continue
+        try:
+            other_origin = rc.validate_origin(other_origin_raw)
+        except rc.OriginError:
+            continue
+        if (other_origin, other_addr.lower()) == target:
+            raise SessionIdentityError(
+                f"Refused: {canonical_address} on {origin} is already bound to another Hermes session on this gateway; "
+                'nothing was imported. Run "/tokenbar_account unbind" in that session first so two streams never '
+                "compete for the same account.")
+    try:
+        default_creds = rc.load_credentials(settings.credentials_path)
+    except rc.CredentialsError:
+        default_creds = None
+    if default_creds is not None:
+        try:
+            default_origin = rc.validate_origin(default_creds.origin)
+        except rc.OriginError:
+            default_origin = None
+        if default_origin is not None and (default_origin, default_creds.address.lower()) == target:
+            raise SessionIdentityError(
+                f"Refused: {canonical_address} on {origin} is already this profile's default Tokenbar account; nothing "
+                "was imported. An unbound session already uses the default account, and importing it would open a "
+                "competing stream.")
+
+
+async def import_session_account(settings: Settings, address: str, master_token: str, *,
+                                 origin_raw: Optional[str] = None) -> tuple[dict, rc.Credentials]:
+    """Verify an existing Tokenbar account live via ``POST /login`` and bind it to the running Hermes session.
+
+    Immediately adds ``master_token`` to the log redactor before any validation or network call. Refuses outside the
+    agent's own session, without a valid session key, when this session already has a live binding, when
+    ``(canonical_origin, canonical_address)`` is already bound to another session or matches the profile's default
+    account, or past ``MAX_SESSION_BINDINGS``. Never modifies server-side ``inbound_rules`` on an imported account.
+    Saves ``sessions/<account_id>/credentials.json`` (0600, O_NOFOLLOW) and inherits any active approval tighten BEFORE
+    publishing ``session_bindings.json`` under ``_bindings_lock``, then starts live receiving via ``_start_receiving``."""
+    # Redact BEFORE any validation, logging, or network I/O so the secret can never leak.
+    if isinstance(master_token, str):
+        _redact_secrets(master_token, master_token.strip())
+    from .tools import session_place  # tools imports this module
+    if session_place() != "own":
+        raise SessionIdentityError(IMPORT_NOT_OWN_TEXT)
+    key = read_session_key(settings, registering=True)
+    if not key:
+        raise SessionIdentityError(IMPORT_NO_KEY_TEXT)
+    addr = _validate_import_address(address)
+    tok = _validate_import_token(master_token)
+    raw_origin = origin_raw if (isinstance(origin_raw, str) and origin_raw.strip()) else settings.origin_raw
+    try:
+        origin = rc.validate_origin(raw_origin)
+    except rc.OriginError as e:
+        raise SessionIdentityError(f"Refused: invalid origin ({e}); nothing was imported.") from e
+
+    # Fast fail-closed pre-flight BEFORE making any network call or touching disk.
+    _check_import_invariants(settings, load_bindings(settings), key, origin, addr)
+    check_sessions_root(settings)
+
+    # Verify credentials LIVE via POST /login BEFORE touching sessions/ or session_bindings.json.
+    bar_origin = rc.resolve_bar_origin(settings.bar_origin_raw, origin)
+    async with httpx.AsyncClient(timeout=rc.REQUEST_TIMEOUT_S, follow_redirects=False) as client:
+        api = rc.TokenbarApi(origin, client, bar_origin=bar_origin, bar_disabled=(bar_origin is None))
+        try:
+            canonical_address, jwt = await api.login(addr, tok)
+        except rc.ApiError as e:
+            if e.status == 401:
+                raise SessionIdentityError(
+                    f"Refused: Tokenbar did not accept the address and master token at {origin} (HTTP 401); "
+                    "nothing was imported.") from None
+            raise SessionIdentityError(
+                f"Refused: Tokenbar sign-in at {origin} failed (HTTP {e.status}); nothing was imported.") from None
+        except httpx.HTTPError as e:
+            raise SessionIdentityError(
+                f"Refused: could not reach {origin} to verify credentials ({type(e).__name__}); "
+                "nothing was imported.") from None
+    _redact_secrets(jwt)
+    canonical_address = _validate_import_address(canonical_address)
+
+    # TOCTOU-safe commit under _bindings_lock: re-check all invariants, save credentials (0600, O_NOFOLLOW),
+    # copy approval tighten BEFORE publishing session_bindings.json.
+    with _bindings_lock(settings):
+        bindings = load_bindings(settings)
+        _check_import_invariants(settings, bindings, key, origin, canonical_address)
+        check_sessions_root(settings)
+        root_path = sessions_root(settings)
+        root_path.mkdir(exist_ok=True, mode=0o700)
+        root = check_sessions_root(settings)
+        os.chmod(root, 0o700)
+        account_id = _account_dir_id(root, canonical_address)
+        account_dir = root / account_id
+        account_dir.mkdir(mode=0o700)
+        os.chmod(account_dir, 0o700)
+        path = account_dir / CREDENTIALS_FILE
+        creds = rc.Credentials(origin, canonical_address, tok)
+        _save_credentials_nofollow(path, creds)
+        try:
+            tightened = _inherit_tighten(settings, path)
+        except (OSError, rc.StoreCorrupt) as e:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            try:
+                account_dir.rmdir()
+            except OSError:
+                pass
+            logger.warning("[tokenbar] session_tighten_copy_failed error=%s", type(e).__name__)
+            raise SessionIdentityError(
+                f"Refused: the default account's approval tighten could not be copied to {canonical_address} "
+                f"({type(e).__name__}); nothing was imported.") from e
+        record = {
+            "account_id": account_id,
+            "address": canonical_address,
+            "credentials_path": str(path),
+            "origin": origin,
+            "bound_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        _write_bindings(settings, {**bindings, key: record})
+
+    receiving = await _start_receiving(path)
+    logger.info("[tokenbar] session_account_imported address=%s account_id=%s tightened=%s receiving=%s",
+                canonical_address, account_id, "yes" if tightened else "no", receiving)
+    return {**record, "tightened": tightened, "receiving": receiving}, creds
+
+
+async def unbind_session_account(settings: Settings) -> dict:
+    """Detach this session's bound Tokenbar account without touching the remote account or the default account.
+
+    Under ``_bindings_lock``: removes ONLY this session's key from ``session_bindings.json``, stops the live
+    ``SessionReceiver`` via ``adapter.stop_account_listener(path)``, and deletes the local copied
+    ``sessions/<account_id>/credentials.json`` if no other binding references it."""
+    from .tools import session_place  # tools imports this module
+    if session_place() != "own":
+        raise SessionIdentityError(UNBIND_NOT_OWN_TEXT)
+    key = read_session_key(settings, registering=True)
+    if not key:
+        raise SessionIdentityError(UNBIND_NO_KEY_TEXT)
+    with _bindings_lock(settings):
+        bindings = load_bindings(settings)
+        if key not in bindings:
+            raise SessionIdentityError(
+                "Refused: this session has no bound Tokenbar account; nothing was changed "
+                "(the default account is untouched).")
+        rec = checked_binding(settings, bindings[key])
+        path = Path(rec["credentials_path"])
+        address = str(rec.get("address") or rec["account_id"])
+        account_id = rec["account_id"]
+        keep = {k: v for k, v in bindings.items() if k != key}
+        _write_bindings(settings, keep)
+
+        still_referenced = False
+        for other in keep.values():
+            try:
+                other_rec = checked_binding(settings, other)
+                if Path(other_rec["credentials_path"]) == path:
+                    still_referenced = True
+                    break
+            except SessionIdentityError:
+                if isinstance(other, dict) and str(other.get("credentials_path") or "") == str(path):
+                    still_referenced = True
+                    break
+
+        stopped = "still referenced" if still_referenced else await _stop_receiving(path)
+        credentials_removed = False
+        if not still_referenced and os.path.lexists(path) and not path.is_symlink():
+            try:
+                path.unlink()
+                credentials_removed = True
+            except FileNotFoundError:
+                pass
+    logger.info("[tokenbar] session_account_unbound address=%s account_id=%s stopped=%s credentials_removed=%s",
+                address, account_id, stopped, "yes" if credentials_removed else "no")
+    return {
+        "account_id": account_id,
+        "address": address,
+        "origin": rec.get("origin"),
+        "credentials_path": str(path),
+        "stopped": stopped,
+        "credentials_removed": credentials_removed,
+    }
+
+
 def account_settings(settings: Settings, account_id: str) -> Settings:
     """``settings`` with the credentials file of the session identity ``account_id`` (a Tokenbar chat of that identity:
     session_peer_chat_id, session_notices_chat_id). SessionIdentityError when no checked binding names that account, its
@@ -559,13 +918,16 @@ def session_chat_account(chat_id: object) -> Optional[str]:
     return peer[0] if peer is not None else parse_session_notices_chat_id(chat_id)
 
 
+_REDACT_MIN_LEN = 8  # never pollute the process-wide substring redactor with short typo words like "a" or "tok"
+
+
 def _redact_secrets(*secrets: Optional[str]) -> None:
     """Hand new secrets to the gateway adapter's log redactor where this process runs one."""
     try:
         from .adapter import _redact
     except Exception:  # noqa: BLE001 - the adapter module needs the gateway; this module must not
         return
-    _redact.secrets.update(s for s in secrets if s)
+    _redact.secrets.update(s for s in secrets if isinstance(s, str) and len(s) >= _REDACT_MIN_LEN)
 
 
 async def _start_receiving(path: Path) -> str:
@@ -584,7 +946,24 @@ async def _start_receiving(path: Path) -> str:
         return f"failed: {type(e).__name__}"
 
 
+async def _stop_receiving(path: Path) -> str:
+    """Stop the live adapter's receiver for ``path`` ("stopped", "not running", "own", or "failed: ..."), or "no adapter"."""
+    try:
+        from .adapter import active_adapter
+        a = active_adapter()
+    except Exception:  # noqa: BLE001 - the adapter module needs the gateway
+        a = None
+    if a is None:
+        return "no adapter"
+    try:
+        return await a.stop_account_listener(path)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[tokenbar] session_receiver_stop_failed error=%s", type(e).__name__)
+        return f"failed: {type(e).__name__}"
+
+
 __all__ = ["read_session_key", "resolve_session_credentials", "session_settings", "register_session_account",
+           "import_session_account", "unbind_session_account", "read_import_credentials_file",
            "bound_credentials_paths", "binding_for_path", "unbind_credentials", "current_binding", "load_bindings",
            "checked_binding", "check_binding_matches", "check_sessions_root", "SessionIdentityError", "BINDINGS_FILE",
            "SESSIONS_DIR", "MAX_SESSION_BINDINGS", "account_settings", "session_peer_chat_id", "parse_session_peer_chat_id",

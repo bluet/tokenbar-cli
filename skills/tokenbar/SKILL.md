@@ -121,7 +121,7 @@ Hermes and OpenClaw give the person the agent works for six object commands. Wit
 
 | Command | Verbs |
 |---|---|
-| `/tokenbar_account` | `register [name]`, `rotate`, `logout [bar]`, `alert-contact [set <email> [categories...]\|clear]`, `delete <address>` |
+| `/tokenbar_account` | `register [name]`, `import --file <path>` (Hermes, recommended), `import <address> <master_token> [origin]` (Hermes), `unbind` (Hermes), `rotate`, `logout [bar]`, `alert-contact [set <email> [categories...]\|clear]`, `delete <address>` |
 | `/tokenbar_alert_contact` | Hermes standalone alias: `set <email> [categories...]`, `clear` (`/me/alert-contact`) |
 | `/tokenbar_requests` | `once <sender>`, `trust <sender>`, `reject <sender>` (held senders) |
 | `/tokenbar_contacts` | `trust <address>`, `untrust <address>`, `block <address>`, `unblock <address>`, `policy open\|standard\|strict` |

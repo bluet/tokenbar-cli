@@ -113,6 +113,7 @@ import json
 import unicodedata
 import logging
 import re
+import shlex
 import time
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
@@ -1670,6 +1671,87 @@ def _registered_text(record: dict) -> str:
             f"this session's inbox (tokenbar_inbox).{tight}")
 
 
+async def _account_import(rest: str) -> str:
+    """``/tokenbar_account import --file <path>`` or ``/tokenbar_account import <address> <master_token> [origin]``."""
+    raw_words = rest.split()
+    if len(raw_words) >= 2 and not raw_words[0].startswith("--file"):
+        si._redact_secrets(raw_words[1])
+    if not raw_words:
+        return ACCOUNT_USAGE
+    base = _base_settings()
+    try:
+        if raw_words[0] == "--file" or raw_words[0].startswith("--file="):
+            try:
+                tokens = shlex.split(rest)
+            except ValueError:
+                return ACCOUNT_USAGE
+            if len(tokens) == 1 and tokens[0].startswith("--file=") and len(tokens[0]) > len("--file="):
+                file_path = tokens[0][len("--file="):]
+            elif len(tokens) == 2 and tokens[0] == "--file" and tokens[1]:
+                file_path = tokens[1]
+            else:
+                return ACCOUNT_USAGE
+            creds = si.read_import_credentials_file(file_path, default_origin=base.origin_raw)
+            record, _ = await si.import_session_account(base, creds.address, creds.master_token, origin_raw=creds.origin)
+            return _imported_text(record, inline=False)
+        if len(raw_words) not in (2, 3):
+            return ACCOUNT_USAGE
+        addr, token = raw_words[0], raw_words[1]
+        origin_arg = raw_words[2] if len(raw_words) == 3 else None
+        si._redact_secrets(token)
+        record, _ = await si.import_session_account(base, addr, token, origin_raw=origin_arg)
+        return _imported_text(record, inline=True)
+    except si.SessionIdentityError as e:
+        msg = str(e)
+        return msg if msg.startswith("Refused:") else f"Tokenbar: {msg}"
+    except (rc.CredentialsError, rc.OriginError) as e:
+        return f"Tokenbar: {e}"
+    except OSError as e:
+        logger.warning("[tokenbar] session_account_import_failed error=%s", type(e).__name__)
+        return f"Tokenbar: could not import this session's account ({type(e).__name__}); nothing was imported."
+
+
+def _imported_text(record: dict, *, inline: bool) -> str:
+    receiving = record.get("receiving")
+    live = {"started": "this gateway receives its messages now, no restart needed",
+            "running": "this gateway receives its messages already",
+            "no adapter": "the gateway starts receiving its messages when it next connects"}.get(
+                str(receiving), f"receiving is not running ({receiving}); the gateway retries when it next connects")
+    tight = (' Approval: human (the default account\'s tighten applies to it too; "/tokenbar_approval unlock" in this '
+             'session removes it).' if record.get("tightened") else "")
+    warn = (' Security reminder: delete the chat message that carried the master token (next time, prefer '
+            '"/tokenbar_account import --file <path>" so the token never enters chat history).' if inline else "")
+    return (f"Imported {record['address']} ({record['origin']}) for this session; it stays bound to this session "
+            f"(a restart or a resume keeps it). Credentials: {record['credentials_path']} (mode 0600). "
+            f"Server receiver rules were kept as they are. Receiving: {live}. A message from an admitted sender "
+            "(allowlisted, a reply to this account's own message, or one you released from hold) opens an isolated "
+            "peer chat of this account's own, never this chat; every other message waits in this session's inbox "
+            f"(tokenbar_inbox).{tight}{warn}")
+
+
+async def _account_unbind() -> str:
+    """``/tokenbar_account unbind``: detach this session's bound identity cleanly without touching the remote account."""
+    try:
+        info = await si.unbind_session_account(_base_settings())
+    except si.SessionIdentityError as e:
+        msg = str(e)
+        return msg if msg.startswith("Refused:") else f"Tokenbar: {msg}"
+    except OSError as e:
+        logger.warning("[tokenbar] session_account_unbind_failed error=%s", type(e).__name__)
+        return f"Tokenbar: could not unbind this session's account ({type(e).__name__})."
+    stopped = info.get("stopped")
+    recv = {"stopped": "its gateway receiver stopped",
+            "not running": "no receiver was running for it here",
+            "no adapter": "no live gateway adapter in this process"}.get(
+                str(stopped), f"receiver stop reported: {stopped}")
+    cred_note = ("local credentials copy removed" if info.get("credentials_removed")
+                 else "local credentials copy kept (still referenced or already absent)")
+    return (f"Unbound {info['address']} from this session ({recv}; {cred_note}). "
+            "The remote Tokenbar account was left untouched, and this session now falls back to the gateway's "
+            'default account (if configured). Run "/tokenbar_account register [name]" or '
+            '"/tokenbar_account import --file <path>" to bind an account again.')
+
+
 _MASTER_TOKEN_RE = re.compile(r"tbk_live_[0-9A-Za-z]{32}")
 MASTER_TOKEN_MIN, MASTER_TOKEN_MAX = 16, 256
 
@@ -2216,7 +2298,11 @@ def _object_command(fn):
 
 
 ACCOUNT_USAGE = ('Usage: "/tokenbar_account" shows the account this session acts as; "/tokenbar_account register '
-                 '[name]" gives this session an account of its own, "/tokenbar_account rotate" replaces its master token, '
+                 '[name]" gives this session an account of its own, '
+                 '"/tokenbar_account import --file <path>" (recommended) or '
+                 '"/tokenbar_account import <address> <master_token> [origin]" binds an existing account to this session, '
+                 '"/tokenbar_account unbind" detaches this session\'s bound account without deleting it remotely, '
+                 '"/tokenbar_account rotate" replaces its master token, '
                  '"/tokenbar_account logout [bar]" revokes active sessions, '
                  '"/tokenbar_account alert-contact [set <email> [categories...]|clear]" manages the optional alert email, '
                  '"/tokenbar_account delete <its address>" deletes it for good.')
@@ -2245,12 +2331,16 @@ _PRESETS = ("open", "standard", "strict")
 
 @_object_command
 async def tokenbar_account_command(raw: str) -> str:
-    """``/tokenbar_account [register [name] | rotate | logout [bar] | alert-contact [set <email>|clear] | delete <address>]``."""
+    """``/tokenbar_account [register [name] | import --file <path> | import <address> <token> [origin] | unbind | rotate | logout [bar] | alert-contact [set <email>|clear] | delete <address>]``."""
     sub, rest, words = _split_command(raw)
     if not sub:
         return await _account_status()
     if sub == "register":
         return await _account_register(rest or None)
+    if sub == "import":
+        return await _account_import(rest)
+    if sub == "unbind" and not words:
+        return await _account_unbind()
     if sub == "rotate" and not words:
         return await _account_rotate()
     if sub == "logout" and (not words or (len(words) == 1 and words[0].lower() == "bar")):
@@ -2560,8 +2650,8 @@ async def tokenbar_update_command(raw: str) -> str:
 # (name, handler, description, args hint): registered after /tokenbar, in this order.
 OBJECT_COMMANDS: tuple[tuple[str, Any, str, str], ...] = (
     ("tokenbar_account", tokenbar_account_command,
-     "Tokenbar account of this session: show it, give the session its own, rotate its master token, or delete it",
-     "[register [name] | rotate | delete <address>]"),
+     "Tokenbar account of this session: show, register, import, unbind, rotate its master token, or delete it",
+     "[register [name] | import --file <path> | import <address> <token> [origin] | unbind | rotate | delete <address>]"),
     ("tokenbar_requests", tokenbar_requests_command,
      "Tokenbar held senders: list them, release once, trust (release and allowlist) or reject one",
      "[once|trust|reject <sender>]"),
