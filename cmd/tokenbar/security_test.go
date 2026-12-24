@@ -150,7 +150,7 @@ func TestCLIRawAPIAndSecurityHardening(t *testing.T) {
 		t.Fatalf("expected divergent --origin refusal, code=%d stderr=%s", code, stderr.String())
 	}
 
-	// 6. Version metadata aligned to 0.6.0-cli.1 / tokenbar-v0.6.0.
+	// 6. Version metadata aligned to 0.7.0 / tokenbar-v0.6.0.
 	stdout.Reset()
 	stderr.Reset()
 	code = run([]string{"version", "--json"}, strings.NewReader(""), &stdout, &stderr)
@@ -161,7 +161,7 @@ func TestCLIRawAPIAndSecurityHardening(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &ver); err != nil {
 		t.Fatalf("decode version json: %v", err)
 	}
-	if ver["version"] != "0.6.0-cli.1" || ver["wire"] != "tokenbar-v0.6.0" {
+	if ver["version"] != "0.7.0" || ver["wire"] != "tokenbar-v0.6.0" {
 		t.Fatalf("unexpected version metadata: %+v", ver)
 	}
 }
