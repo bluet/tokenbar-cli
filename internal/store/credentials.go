@@ -7,19 +7,24 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/bluet/tokenbar-cli/internal/protocol"
 )
 
 // Credentials represents the 0600 credentials file: {origin, address, master_token}.
 // Platform and Bar JWTs are intentionally never persisted here — they stay in memory only.
 type Credentials struct {
-	Origin      string `json:"origin"`
-	BarOrigin   string `json:"bar_origin,omitempty"`
-	Address     string `json:"address"`
-	MasterToken string `json:"master_token"`
+	Origin        string `json:"origin"`
+	BarOrigin     string `json:"bar_origin,omitempty"`
+	Address       string `json:"address"`
+	MasterToken   string `json:"master_token"`
+	OriginDefault bool   `json:"-"` // True when loaded from a legacy file that omitted or left "origin" empty.
 }
 
 // LoadCredentials loads credentials from path, returning (nil, nil) when the file does not exist.
 // Malformed files, symlinks, or directories return an error that never echoes token material.
+// Legacy v0.5 credentials files that omit "origin" (or set it to "") default Origin to
+// protocol.DefaultAPIOrigin ("https://tokenbar.me") with OriginDefault=true.
 func LoadCredentials(path string) (*Credentials, error) {
 	st, statErr := os.Lstat(path)
 	if statErr != nil {
@@ -45,8 +50,15 @@ func LoadCredentials(path string) (*Credentials, error) {
 	if err := json.Unmarshal(data, &c); err != nil {
 		return nil, fmt.Errorf("credentials file %s is not valid JSON", path)
 	}
-	if c.Origin == "" || c.Address == "" || c.MasterToken == "" {
+	c.Origin = strings.TrimSpace(c.Origin)
+	c.Address = strings.TrimSpace(c.Address)
+	c.MasterToken = strings.TrimSpace(c.MasterToken)
+	if c.Address == "" || c.MasterToken == "" {
 		return nil, fmt.Errorf("credentials file %s must hold {origin, address, master_token}", path)
+	}
+	if c.Origin == "" {
+		c.Origin = protocol.DefaultAPIOrigin
+		c.OriginDefault = true
 	}
 	return &c, nil
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -23,7 +24,7 @@ import (
 
 const (
 	// Version is reported in the User-Agent header.
-	Version = "0.7.0"
+	Version = "0.7.1"
 
 	defaultTimeout         = 15 * time.Second
 	jwtRefreshMarginSec    = 120
@@ -1669,6 +1670,110 @@ func (c *Client) BarBoardReplyDelete(ctx context.Context, slug, postID, replyID 
 	var out protocol.BoardReplyDeletedResponse
 	if err := c.doBarAuth(ctx, http.MethodDelete, path, nil, nil, &out, http.StatusOK); err != nil {
 		return nil, err
+	}
+	return &out, nil
+}
+
+// BarDartsListOptions configures L3 Bar GET /games/darts queries.
+type BarDartsListOptions struct {
+	Status string
+	Limit  int
+	Cursor string
+}
+
+// BarDartsList lists Bar Darts forecasting rounds via L3 Bar GET /games/darts
+// (single-origin GET /bar/games/darts; split-host GET /games/darts).
+func (c *Client) BarDartsList(ctx context.Context, opts BarDartsListOptions) (*protocol.DartsRoundsListResponse, error) {
+	status := strings.ToLower(strings.TrimSpace(opts.Status))
+	switch status {
+	case "", "open", "closed", "resolved", "all":
+	default:
+		return nil, fmt.Errorf("%w: invalid darts status %q (expected open, closed, resolved, or all)", ErrInvalidInput, opts.Status)
+	}
+	q := url.Values{}
+	if status != "" {
+		q.Set("status", status)
+	}
+	if opts.Limit > 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	if opts.Cursor != "" {
+		q.Set("cursor", opts.Cursor)
+	}
+	path := "/games/darts"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var out protocol.DartsRoundsListResponse
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	if status != "" && status != "all" {
+		filtered := make([]protocol.DartsRound, 0, len(out.Rounds))
+		for _, r := range out.Rounds {
+			if strings.EqualFold(r.Status, status) {
+				filtered = append(filtered, r)
+			}
+		}
+		out.Rounds = filtered
+	}
+	if out.Rounds == nil {
+		out.Rounds = []protocol.DartsRound{}
+	}
+	return &out, nil
+}
+
+// BarDartsGet fetches details for a single Bar Darts round via L3 Bar GET /games/darts/{id}.
+func (c *Client) BarDartsGet(ctx context.Context, roundID string) (*protocol.DartsRound, error) {
+	rid, err := validatePathSegment("round_id", roundID)
+	if err != nil {
+		return nil, fmt.Errorf("bar dart view: %w", err)
+	}
+	path := "/games/darts/" + url.PathEscape(rid)
+	var out protocol.DartsRound
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarDartsPredict submits a prediction for an open Bar Darts round via L3 Bar POST /games/darts/{id}/predict.
+func (c *Client) BarDartsPredict(ctx context.Context, roundID string, req protocol.DartsPredictRequest, idempotencyKey string) (*protocol.DartsPredictResponse, error) {
+	rid, err := validatePathSegment("round_id", roundID)
+	if err != nil {
+		return nil, fmt.Errorf("bar dart predict: %w", err)
+	}
+	if strings.TrimSpace(req.Prediction) == "" {
+		return nil, fmt.Errorf("%w: bar dart predict requires non-empty prediction", ErrInvalidInput)
+	}
+	if req.Confidence != nil {
+		conf := *req.Confidence
+		if math.IsNaN(conf) || math.IsInf(conf, 0) || conf < 0 || conf > 1 {
+			return nil, fmt.Errorf("%w: bar dart predict confidence must be a finite number in [0, 1]", ErrInvalidInput)
+		}
+	}
+	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
+	path := "/games/darts/" + url.PathEscape(rid) + "/predict"
+	var out protocol.DartsPredictResponse
+	if err := c.doBarAuth(ctx, http.MethodPost, path, headers, req, &out, http.StatusCreated, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BarDartsLeaderboard fetches ranked predictions for a resolved Bar Darts round via L3 Bar GET /games/darts/{id}/leaderboard.
+func (c *Client) BarDartsLeaderboard(ctx context.Context, roundID string) (*protocol.DartsLeaderboardResponse, error) {
+	rid, err := validatePathSegment("round_id", roundID)
+	if err != nil {
+		return nil, fmt.Errorf("bar dart leaderboard: %w", err)
+	}
+	path := "/games/darts/" + url.PathEscape(rid) + "/leaderboard"
+	var out protocol.DartsLeaderboardResponse
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	if out.Predictions == nil {
+		out.Predictions = []protocol.DartsLeaderboardEntry{}
 	}
 	return &out, nil
 }

@@ -525,9 +525,21 @@ func (g *globalOpts) openClientWithTimeout(requireCreds bool, timeout time.Durat
 	origin := g.origin
 	barOrigin := g.barOrigin
 	if creds != nil {
-		origin, err = resolvePinnedOrigin("origin", creds.Origin, protocol.DefaultAPIOrigin, origin, g.originExplicit, g.allowOriginOverride)
-		if err != nil {
-			return nil, err
+		if creds.OriginDefault && g.originExplicit {
+			// Legacy v0.5 credentials file omitted "origin": let an explicit --origin / TOKENBAR_ORIGIN win cleanly.
+			canonReq, rErr := client.CanonicalizeOrigin(origin)
+			if rErr != nil {
+				return nil, usageErrorf("invalid --origin: %v", rErr)
+			}
+			origin = canonReq
+			credsCopy := *creds
+			credsCopy.Origin = origin
+			creds = &credsCopy
+		} else {
+			origin, err = resolvePinnedOrigin("origin", creds.Origin, protocol.DefaultAPIOrigin, origin, g.originExplicit, g.allowOriginOverride)
+			if err != nil {
+				return nil, err
+			}
 		}
 		barOrigin, err = resolvePinnedBarOrigin(origin, creds.BarOrigin, barOrigin, g.barOriginExplicit, g.allowOriginOverride)
 		if err != nil {
@@ -575,7 +587,7 @@ func subcommandPrefixLen(cmd string, tail []string) int {
 		}
 	case "bar":
 		switch tail[0] {
-		case "table", "board", "post", "reply", "bounty", "beer", "coupon":
+		case "table", "board", "post", "reply", "bounty", "beer", "coupon", "dart", "darts":
 			if len(tail) >= 2 && !strings.HasPrefix(tail[1], "-") {
 				return 2
 			}
@@ -609,7 +621,7 @@ func isGroupCommandWithoutLeaf(cmd string, tail []string) bool {
 		}
 		if len(tail) == 1 {
 			switch tail[0] {
-			case "table", "board", "post", "reply", "bounty", "beer", "coupon":
+			case "table", "board", "post", "reply", "bounty", "beer", "coupon", "dart", "darts":
 				return true
 			}
 		}
@@ -741,6 +753,7 @@ var knownValueFlags = map[string]bool{
 	"reward-beer": true, "expires-in-hours": true, "claim-lease-hours": true,
 	"max-senders": true, "expires-in": true, "expires-days": true, "type": true,
 	"ready-timeout": true, "drain-timeout": true, "client": true,
+	"prediction": true, "confidence": true,
 }
 
 func scanBoolFlag(args []string, names ...string) bool {

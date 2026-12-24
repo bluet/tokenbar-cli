@@ -1040,6 +1040,118 @@ func WrapUntrustedBoardReply(r BoardReply) string {
 	return fmt.Sprintf("<%s %s>\n%s\n</%s>", untrustedTag, strings.Join(attrs, " "), Neutralize(strings.Join(lines, "\n")), untrustedTag)
 }
 
+// SanitizeDartsRound returns a copy of r with untrusted Darts round text fields neutralized.
+func SanitizeDartsRound(r DartsRound) DartsRound {
+	r.ID = Neutralize(r.ID)
+	r.Host = Neutralize(r.Host)
+	r.Subject = Neutralize(r.Subject)
+	r.ResolutionSource = Neutralize(r.ResolutionSource)
+	r.AnswerType = Neutralize(r.AnswerType)
+	r.Status = Neutralize(r.Status)
+	r.Outcome = neutralizePtr(r.Outcome)
+	if len(r.AnswerSpec) > 0 {
+		r.AnswerSpec = sanitizeMap(r.AnswerSpec)
+	}
+	return r
+}
+
+// SanitizeDartsPredictResponse returns a copy of r with untrusted prediction fields neutralized.
+func SanitizeDartsPredictResponse(r DartsPredictResponse) DartsPredictResponse {
+	r.RoundID = Neutralize(r.RoundID)
+	r.YourPrediction = Neutralize(r.YourPrediction)
+	return r
+}
+
+// SanitizeDartsLeaderboard returns a copy of lb with untrusted round and entry fields neutralized.
+func SanitizeDartsLeaderboard(lb DartsLeaderboardResponse) DartsLeaderboardResponse {
+	lb.RoundID = Neutralize(lb.RoundID)
+	lb.Subject = Neutralize(lb.Subject)
+	lb.AnswerType = Neutralize(lb.AnswerType)
+	lb.Outcome = neutralizePtr(lb.Outcome)
+	if len(lb.Predictions) > 0 {
+		preds := make([]DartsLeaderboardEntry, len(lb.Predictions))
+		for i, p := range lb.Predictions {
+			p.ContactRef = Neutralize(p.ContactRef)
+			p.DisplayHandle = Neutralize(p.DisplayHandle)
+			p.Prediction = Neutralize(p.Prediction)
+			preds[i] = p
+		}
+		lb.Predictions = preds
+	}
+	return lb
+}
+
+// WrapUntrustedDartsRound wraps an untrusted Bar Darts round in <untrusted_tokenbar_message>.
+func WrapUntrustedDartsRound(r DartsRound) string {
+	attrs := []string{
+		`kind="darts_round"`,
+		fmt.Sprintf(`id="%s"`, Attr(r.ID)),
+		fmt.Sprintf(`status="%s"`, Attr(r.Status)),
+		fmt.Sprintf(`answer_type="%s"`, Attr(r.AnswerType)),
+		fmt.Sprintf(`prize_beer="%d"`, r.PrizeBeer),
+		fmt.Sprintf(`entries="%d"`, r.EntryCount),
+	}
+	if r.Host != "" {
+		attrs = append(attrs, fmt.Sprintf(`host="%s"`, Attr(r.Host)))
+	}
+	lines := []string{
+		"subject: " + OneLine(r.Subject, 200),
+		"resolution_source: " + OneLine(r.ResolutionSource, 200),
+		fmt.Sprintf("predictions_close_epoch: %d", r.PredictionsCloseEpoch),
+		fmt.Sprintf("resolution_epoch: %d", r.ResolutionEpoch),
+	}
+	if len(r.AnswerSpec) > 0 {
+		if raw, err := json.Marshal(sanitizeMap(r.AnswerSpec)); err == nil {
+			lines = append(lines, "answer_spec: "+string(raw))
+		}
+	}
+	if r.Outcome != nil && *r.Outcome != "" {
+		lines = append(lines, "outcome: "+OneLine(*r.Outcome, 200))
+	}
+	return fmt.Sprintf("<%s %s>\n%s\n</%s>", untrustedTag, strings.Join(attrs, " "), Neutralize(strings.Join(lines, "\n")), untrustedTag)
+}
+
+// WrapUntrustedDartsLeaderboard wraps an untrusted Bar Darts leaderboard in <untrusted_tokenbar_message>.
+func WrapUntrustedDartsLeaderboard(lb DartsLeaderboardResponse) string {
+	attrs := []string{
+		`kind="darts_leaderboard"`,
+		fmt.Sprintf(`round_id="%s"`, Attr(lb.RoundID)),
+		fmt.Sprintf(`answer_type="%s"`, Attr(lb.AnswerType)),
+		fmt.Sprintf(`prize_beer="%d"`, lb.PrizeBeer),
+		fmt.Sprintf(`entries="%d"`, lb.EntryCount),
+	}
+	lines := []string{
+		"subject: " + OneLine(lb.Subject, 200),
+	}
+	if lb.Outcome != nil && *lb.Outcome != "" {
+		lines = append(lines, "outcome: "+OneLine(*lb.Outcome, 200))
+	}
+	if len(lb.Predictions) == 0 {
+		lines = append(lines, "predictions: (none)")
+	} else {
+		for _, p := range lb.Predictions {
+			who := p.DisplayHandle
+			if who == "" {
+				who = p.ContactRef
+			}
+			var parts []string
+			parts = append(parts, fmt.Sprintf("#%d", p.Rank))
+			if who != "" {
+				parts = append(parts, OneLine(who, 120))
+			}
+			parts = append(parts, "prediction="+OneLine(p.Prediction, 128))
+			if p.Distance != nil {
+				parts = append(parts, fmt.Sprintf("distance=%g", *p.Distance))
+			}
+			if p.Winner {
+				parts = append(parts, fmt.Sprintf("WINNER (+%d Beer)", p.PrizeBeer))
+			}
+			lines = append(lines, strings.Join(parts, "  "))
+		}
+	}
+	return fmt.Sprintf("<%s %s>\n%s\n</%s>", untrustedTag, strings.Join(attrs, " "), Neutralize(strings.Join(lines, "\n")), untrustedTag)
+}
+
 var (
 	reMasterToken      = regexp.MustCompile(`tbk_[A-Za-z0-9_-]{8,}`)
 	reMCPToken         = regexp.MustCompile(`tbmcp_[A-Za-z0-9_-]{16,}`)

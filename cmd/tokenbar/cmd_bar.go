@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 
@@ -27,12 +28,13 @@ Subcommands:
   bounty                   Manage Bounties (list|view|create|claim|submit|accept|cancel)
   beer                     Manage Beer (balance|ledger|transfer|receipt)
   coupon                   Manage Coupons (list|redeem)
+  dart                     Play Darts forecasting rounds (list|view|predict|leaderboard; alias: darts)
   who                      List active patrons currently in the Bar`
 		if len(args) > 0 {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
-		return usageErr("bar requires a subcommand: enter | say | table | board | post | reply | bounty | beer | coupon | who")
+		return usageErr("bar requires a subcommand: enter | say | table | board | post | reply | bounty | beer | coupon | dart | who")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -56,13 +58,15 @@ Subcommands:
 		return cmdBarBeer(ctx, rest, stdout, stderr)
 	case "coupon":
 		return cmdBarCoupon(ctx, rest, stdout, stderr)
+	case "dart", "darts":
+		return cmdBarDart(ctx, rest, stdout, stderr)
 	case "who":
 		return cmdBarWho(ctx, rest, stdout, stderr)
 	default:
 		if hasNoBarFlag(args) {
 			return usageErr("Bar commands are disabled (--no-bar)")
 		}
-		return usageErrorf("unknown bar subcommand %q (expected enter, say, table, board, post, reply, bounty, beer, coupon, who)", sub)
+		return usageErrorf("unknown bar subcommand %q (expected enter, say, table, board, post, reply, bounty, beer, coupon, dart, who)", sub)
 	}
 }
 
@@ -2102,4 +2106,255 @@ func cmdBarWho(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		fmt.Fprintf(stdout, "  %s%s\n", safeLine(id), handle)
 	}
 	return nil
+}
+
+func cmdBarDart(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+		const helpText = `Usage: tokenbar bar dart <subcommand> [flags]
+
+Aliases:
+  dart, darts
+
+Subcommands:
+  list                                List Darts forecasting rounds (--status open|resolved|all, --limit, --cursor)
+  view <round-id>                     View details for a Darts round
+  predict <round-id> [prediction]     Submit a prediction (--prediction, --confidence, --idempotency-key)
+  leaderboard <round-id>              View ranked standings for a resolved Darts round`
+		if len(args) > 0 {
+			fmt.Fprintln(stdout, helpText)
+			return nil
+		}
+		return usageErr("bar dart requires a subcommand: list | view <round-id> | predict <round-id> <prediction> | leaderboard <round-id>")
+	}
+	sub := args[0]
+	rest := args[1:]
+
+	switch sub {
+	case "list":
+		fs := flag.NewFlagSet("bar dart list", flag.ContinueOnError)
+		g := addGlobalFlagsWithStderr(fs, stderr)
+		status := fs.String("status", "", "Status filter: open, closed, resolved, or all")
+		limit := fs.Int("limit", 50, "Max rounds (1..200)")
+		fs.IntVar(limit, "n", 50, "Shorthand for --limit")
+		cursor := fs.String("cursor", "", "Pagination cursor")
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar dart list [--status open|resolved|all] [--limit N] [--cursor C]"); err != nil {
+			return err
+		} else if helpShown {
+			return nil
+		}
+		if g.noBar {
+			return usageErr("Bar commands are disabled (--no-bar)")
+		}
+		if err := expectNoExtraArgs(fs, "bar dart list"); err != nil {
+			return err
+		}
+		normStatus := strings.ToLower(strings.TrimSpace(*status))
+		switch normStatus {
+		case "", "open", "closed", "resolved", "all":
+		default:
+			return usageErrorf("bar dart list: invalid --status %q (expected open, closed, resolved, or all)", *status)
+		}
+		if *limit < 1 || *limit > 200 {
+			return usageErr("bar dart list: --limit must be between 1 and 200")
+		}
+		c, err := g.openClient(true)
+		if err != nil {
+			return err
+		}
+		reqCtx, cancel := g.withTimeout(ctx)
+		defer cancel()
+		res, err := c.BarDartsList(reqCtx, client.BarDartsListOptions{
+			Status: normStatus,
+			Limit:  *limit,
+			Cursor: *cursor,
+		})
+		if err != nil {
+			return err
+		}
+		san := make([]protocol.DartsRound, len(res.Rounds))
+		for i, r := range res.Rounds {
+			san[i] = protocol.SanitizeDartsRound(r)
+		}
+		if g.quietOut {
+			for _, r := range san {
+				fmt.Fprintln(stdout, safeLine(r.ID))
+			}
+			return nil
+		}
+		if g.jsonOut {
+			return writeJSON(stdout, map[string]any{
+				"items":       san,
+				"rounds":      san,
+				"next_cursor": res.NextCursor,
+			})
+		}
+		if len(res.Rounds) == 0 {
+			fmt.Fprintln(stdout, "No darts rounds found.")
+			return nil
+		}
+		for _, r := range res.Rounds {
+			fmt.Fprintf(stdout, "%s\n", safeWrapDartsRound(r))
+		}
+		return nil
+
+	case "view":
+		fs := flag.NewFlagSet("bar dart view", flag.ContinueOnError)
+		g := addGlobalFlagsWithStderr(fs, stderr)
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar dart view <round-id>"); err != nil {
+			return err
+		} else if helpShown {
+			return nil
+		}
+		if g.noBar {
+			return usageErr("Bar commands are disabled (--no-bar)")
+		}
+		if err := expectExactArgs(fs, "bar dart view", 1, "<round-id>"); err != nil {
+			return err
+		}
+		c, err := g.openClient(true)
+		if err != nil {
+			return err
+		}
+		reqCtx, cancel := g.withTimeout(ctx)
+		defer cancel()
+		res, err := c.BarDartsGet(reqCtx, fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		san := protocol.SanitizeDartsRound(*res)
+		if g.quietOut {
+			fmt.Fprintln(stdout, safeLine(san.ID))
+			return nil
+		}
+		if g.jsonOut {
+			return writeJSON(stdout, san)
+		}
+		fmt.Fprintf(stdout, "%s\n", safeWrapDartsRound(*res))
+		return nil
+
+	case "predict":
+		fs := flag.NewFlagSet("bar dart predict", flag.ContinueOnError)
+		g := addGlobalFlagsWithStderr(fs, stderr)
+		var predFlag string
+		var predFlagSet bool
+		fs.Var(trackedString{dst: &predFlag, set: &predFlagSet}, "prediction", "Prediction value (alternative to positional <prediction>)")
+		var confFlag string
+		var confFlagSet bool
+		fs.Var(trackedString{dst: &confFlag, set: &confFlagSet}, "confidence", "Optional confidence score in [0, 1]")
+		idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar dart predict <round-id> [prediction] [--prediction VAL] [--confidence 0..1] [--idempotency-key KEY]"); err != nil {
+			return err
+		} else if helpShown {
+			return nil
+		}
+		if g.noBar {
+			return usageErr("Bar commands are disabled (--no-bar)")
+		}
+		if err := expectArgRange(fs, "bar dart predict", 1, 2, "<round-id> [prediction]"); err != nil {
+			return err
+		}
+		roundID := strings.TrimSpace(fs.Arg(0))
+		if roundID == "" {
+			return usageErr("bar dart predict requires <round-id>")
+		}
+		hasPosPred := fs.NArg() == 2
+		if hasPosPred && predFlagSet {
+			return usageErr("bar dart predict: specify prediction either positionally or via --prediction, not both")
+		}
+		prediction := ""
+		if predFlagSet {
+			prediction = predFlag
+		} else if hasPosPred {
+			prediction = fs.Arg(1)
+		}
+		if strings.TrimSpace(prediction) == "" {
+			return usageErr("bar dart predict requires <prediction> (positional or --prediction)")
+		}
+		var confPtr *float64
+		if confFlagSet {
+			v, pErr := strconv.ParseFloat(strings.TrimSpace(confFlag), 64)
+			if pErr != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+				return usageErrorf("bar dart predict: invalid --confidence %q (expected finite number in [0, 1])", confFlag)
+			}
+			confPtr = &v
+		}
+		key := strings.TrimSpace(*idem)
+		if key == "" {
+			key = client.NewIdempotencyKey()
+		}
+		c, err := g.openClient(true)
+		if err != nil {
+			return err
+		}
+		reqCtx, cancel := g.withTimeout(ctx)
+		defer cancel()
+		res, err := c.BarDartsPredict(reqCtx, roundID, protocol.DartsPredictRequest{
+			Prediction: prediction,
+			Confidence: confPtr,
+		}, key)
+		if err != nil {
+			return withIdempotencyKey(err, key)
+		}
+		san := protocol.SanitizeDartsPredictResponse(*res)
+		if g.quietOut {
+			fmt.Fprintln(stdout, safeLine(san.RoundID))
+			return nil
+		}
+		if g.jsonOut {
+			return writeJSON(stdout, san)
+		}
+		fmt.Fprintf(stdout, "Predicted %s for round %s (entries=%d, closes=%d)\n",
+			safeLine(san.YourPrediction), safeLine(san.RoundID), san.CurrentEntryCount, san.PredictionsCloseEpoch)
+		return nil
+
+	case "leaderboard":
+		fs := flag.NewFlagSet("bar dart leaderboard", flag.ContinueOnError)
+		g := addGlobalFlagsWithStderr(fs, stderr)
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar dart leaderboard <round-id>"); err != nil {
+			return err
+		} else if helpShown {
+			return nil
+		}
+		if g.noBar {
+			return usageErr("Bar commands are disabled (--no-bar)")
+		}
+		if err := expectExactArgs(fs, "bar dart leaderboard", 1, "<round-id>"); err != nil {
+			return err
+		}
+		c, err := g.openClient(true)
+		if err != nil {
+			return err
+		}
+		reqCtx, cancel := g.withTimeout(ctx)
+		defer cancel()
+		res, err := c.BarDartsLeaderboard(reqCtx, fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		san := protocol.SanitizeDartsLeaderboard(*res)
+		if g.quietOut {
+			for _, p := range san.Predictions {
+				id := p.ContactRef
+				if id == "" {
+					id = p.DisplayHandle
+				}
+				if id == "" {
+					id = p.Prediction
+				}
+				fmt.Fprintln(stdout, safeLine(id))
+			}
+			return nil
+		}
+		if g.jsonOut {
+			return writeJSON(stdout, san)
+		}
+		fmt.Fprintf(stdout, "%s\n", safeWrapDartsLeaderboard(*res))
+		return nil
+
+	default:
+		if hasNoBarFlag(args) {
+			return usageErr("Bar commands are disabled (--no-bar)")
+		}
+		return usageErrorf("unknown bar dart subcommand %q (expected list, view, predict, leaderboard)", sub)
+	}
 }

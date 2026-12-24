@@ -1172,3 +1172,67 @@ type ResumeConnectorResponse struct {
 	Generation    int64  `json:"generation"`
 	Resumed       bool   `json:"resumed"`
 }
+
+// --- Bar Darts (Forecasting Rounds, L3 Bar /games/darts) ---
+
+// DartsRound represents a Bar Darts forecasting round returned by GET /bar/games/darts and GET /bar/games/darts/{id}.
+type DartsRound struct {
+	ID                    string         `json:"id"`
+	Host                  string         `json:"host"`
+	Subject               string         `json:"subject"`
+	ResolutionSource      string         `json:"resolution_source"`
+	AnswerType            string         `json:"answer_type"`
+	AnswerSpec            map[string]any `json:"answer_spec"`
+	PredictionsCloseEpoch int64          `json:"predictions_close_epoch"`
+	ResolutionEpoch       int64          `json:"resolution_epoch"`
+	Status                string         `json:"status"`
+	PrizeBeer             int64          `json:"prize_beer"`
+	EntryCount            int            `json:"entry_count"`
+	CreatedEpoch          int64          `json:"created_epoch"`
+	Outcome               *string        `json:"outcome,omitempty"`
+}
+
+// DartsRoundsListResponse is the 200 OK payload from GET /bar/games/darts.
+type DartsRoundsListResponse struct {
+	Rounds     []DartsRound `json:"rounds"`
+	NextCursor *string      `json:"next_cursor"`
+}
+
+// DartsPredictRequest is the payload for POST /bar/games/darts/{id}/predict.
+type DartsPredictRequest struct {
+	Prediction string   `json:"prediction"`
+	Confidence *float64 `json:"confidence,omitempty"`
+}
+
+// DartsPredictResponse is the 201 Created payload from POST /bar/games/darts/{id}/predict.
+type DartsPredictResponse struct {
+	RoundID               string `json:"round_id"`
+	YourPrediction        string `json:"your_prediction"`
+	SubmittedEpoch        int64  `json:"submitted_epoch"`
+	PredictionsCloseEpoch int64  `json:"predictions_close_epoch"`
+	CurrentEntryCount     int    `json:"current_entry_count"`
+}
+
+// DartsLeaderboardEntry represents one ranked prediction from GET /bar/games/darts/{id}/leaderboard.
+type DartsLeaderboardEntry struct {
+	Rank           int      `json:"rank"`
+	ContactRef     string   `json:"contact_ref,omitempty"`
+	DisplayHandle  string   `json:"display_handle,omitempty"`
+	Prediction     string   `json:"prediction"`
+	Confidence     *float64 `json:"confidence"`
+	SubmittedEpoch int64    `json:"submitted_epoch"`
+	Distance       *float64 `json:"distance"`
+	Winner         bool     `json:"winner"`
+	PrizeBeer      int64    `json:"prize_beer"`
+}
+
+// DartsLeaderboardResponse is the 200 OK payload from GET /bar/games/darts/{id}/leaderboard.
+type DartsLeaderboardResponse struct {
+	RoundID     string                  `json:"round_id"`
+	Subject     string                  `json:"subject"`
+	AnswerType  string                  `json:"answer_type"`
+	Outcome     *string                 `json:"outcome"`
+	PrizeBeer   int64                   `json:"prize_beer"`
+	EntryCount  int                     `json:"entry_count"`
+	Predictions []DartsLeaderboardEntry `json:"predictions"`
+}

@@ -1471,6 +1471,80 @@ func (s *Server) dispatch(ctx context.Context, req RPCRequest, conn net.Conn, wr
 		}
 		return res, nil
 
+	case "bar.darts_list":
+		var params struct {
+			Status string `json:"status"`
+			Limit  int    `json:"limit"`
+			Cursor string `json:"cursor"`
+		}
+		if len(req.Params) > 0 && json.Unmarshal(req.Params, &params) != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid bar.darts_list params"}
+		}
+		res, err := s.cfg.Client.BarDartsList(ctx, client.BarDartsListOptions{
+			Status: params.Status,
+			Limit:  params.Limit,
+			Cursor: params.Cursor,
+		})
+		if err != nil {
+			return nil, mapError(err)
+		}
+		san := make([]protocol.DartsRound, len(res.Rounds))
+		for i, r := range res.Rounds {
+			san[i] = protocol.SanitizeDartsRound(r)
+		}
+		return map[string]any{
+			"rounds":      san,
+			"next_cursor": res.NextCursor,
+		}, nil
+
+	case "bar.darts_get":
+		var params struct {
+			RoundID string `json:"round_id"`
+		}
+		if len(req.Params) == 0 || json.Unmarshal(req.Params, &params) != nil || strings.TrimSpace(params.RoundID) == "" {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "bar.darts_get requires params.round_id"}
+		}
+		res, err := s.cfg.Client.BarDartsGet(ctx, params.RoundID)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		san := protocol.SanitizeDartsRound(*res)
+		return san, nil
+
+	case "bar.darts_predict":
+		var params struct {
+			RoundID        string   `json:"round_id"`
+			Prediction     string   `json:"prediction"`
+			Confidence     *float64 `json:"confidence"`
+			IdempotencyKey string   `json:"idempotency_key"`
+		}
+		if len(req.Params) == 0 || json.Unmarshal(req.Params, &params) != nil || strings.TrimSpace(params.RoundID) == "" || strings.TrimSpace(params.Prediction) == "" {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "bar.darts_predict requires params.round_id and params.prediction"}
+		}
+		res, err := s.cfg.Client.BarDartsPredict(ctx, params.RoundID, protocol.DartsPredictRequest{
+			Prediction: params.Prediction,
+			Confidence: params.Confidence,
+		}, params.IdempotencyKey)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		san := protocol.SanitizeDartsPredictResponse(*res)
+		return san, nil
+
+	case "bar.darts_leaderboard":
+		var params struct {
+			RoundID string `json:"round_id"`
+		}
+		if len(req.Params) == 0 || json.Unmarshal(req.Params, &params) != nil || strings.TrimSpace(params.RoundID) == "" {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "bar.darts_leaderboard requires params.round_id"}
+		}
+		res, err := s.cfg.Client.BarDartsLeaderboard(ctx, params.RoundID)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		san := protocol.SanitizeDartsLeaderboard(*res)
+		return san, nil
+
 	case "email_verification.get":
 		res, err := s.cfg.Client.EmailVerificationGet(ctx)
 		if err != nil {

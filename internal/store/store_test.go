@@ -63,6 +63,66 @@ func TestCredentialsPermissionsAndRoundTrip(t *testing.T) {
 	}
 }
 
+func TestLoadCredentialsLegacyWithoutOrigin(t *testing.T) {
+	dir := t.TempDir()
+
+	// Legacy v0.5 credentials: {address, master_token, created_at} without origin.
+	legacyPath := filepath.Join(dir, "legacy-v05.json")
+	legacyJSON := `{"address":"tb-legacy-fox@id.tokenbar.me","master_token":"tbk_legacy_0000000000000000000001","created_at":"2026-01-15T00:00:00Z"}` + "\n"
+	if err := os.WriteFile(legacyPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatalf("write legacy creds: %v", err)
+	}
+	loaded, err := store.LoadCredentials(legacyPath)
+	if err != nil {
+		t.Fatalf("LoadCredentials(legacy without origin): %v", err)
+	}
+	if loaded == nil {
+		t.Fatal("expected non-nil legacy credentials")
+	}
+	if loaded.Origin != protocol.DefaultAPIOrigin {
+		t.Fatalf("legacy Origin = %q, want %q", loaded.Origin, protocol.DefaultAPIOrigin)
+	}
+	if !loaded.OriginDefault {
+		t.Fatal("expected OriginDefault=true for legacy file omitting origin")
+	}
+	if loaded.Address != "tb-legacy-fox@id.tokenbar.me" || loaded.MasterToken != "tbk_legacy_0000000000000000000001" {
+		t.Fatalf("unexpected legacy credentials fields: %+v", loaded)
+	}
+
+	// Legacy file with empty origin string also defaults cleanly.
+	emptyOriginPath := filepath.Join(dir, "legacy-empty-origin.json")
+	if err := os.WriteFile(emptyOriginPath, []byte(`{"origin":"","address":"tb-empty@id.tokenbar.me","master_token":"tbk_empty_0000000000000000000002"}`), 0o600); err != nil {
+		t.Fatalf("write empty-origin creds: %v", err)
+	}
+	loadedEmpty, err := store.LoadCredentials(emptyOriginPath)
+	if err != nil {
+		t.Fatalf("LoadCredentials(empty origin): %v", err)
+	}
+	if loadedEmpty.Origin != protocol.DefaultAPIOrigin || !loadedEmpty.OriginDefault {
+		t.Fatalf("expected default origin with OriginDefault=true, got %+v", loadedEmpty)
+	}
+
+	// Explicit origin keeps OriginDefault=false.
+	modernPath := filepath.Join(dir, "modern.json")
+	if err := os.WriteFile(modernPath, []byte(`{"origin":"https://tokenbar.me","address":"tb-modern@id.tokenbar.me","master_token":"tbk_modern_000000000000000000003"}`), 0o600); err != nil {
+		t.Fatalf("write modern creds: %v", err)
+	}
+	loadedModern, err := store.LoadCredentials(modernPath)
+	if err != nil {
+		t.Fatalf("LoadCredentials(modern): %v", err)
+	}
+	if loadedModern.OriginDefault {
+		t.Fatalf("expected OriginDefault=false when origin is explicitly present, got %+v", loadedModern)
+	}
+
+	// Missing address or master_token must still fail closed without leaking secrets.
+	missingAddrPath := filepath.Join(dir, "missing-addr.json")
+	_ = os.WriteFile(missingAddrPath, []byte(`{"master_token":"tbk_SECRET_SHOULD_NOT_LEAK_123"}`), 0o600)
+	if _, err := store.LoadCredentials(missingAddrPath); err == nil || strings.Contains(err.Error(), "SECRET_SHOULD_NOT_LEAK") {
+		t.Fatalf("expected error without secret leak for missing address, got: %v", err)
+	}
+}
+
 func TestSQLiteStoreDurabilityPragmasDedupeAndPermissions(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	st, err := store.OpenSQLiteStore(dir)

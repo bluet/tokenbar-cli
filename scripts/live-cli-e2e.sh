@@ -142,6 +142,18 @@ echo "Origin: ${ORIGIN}"
 echo "Temp root: ${TMP_ROOT}"
 echo ""
 
+# Verify version & wire clarity (v0.7.1 / wire=tokenbar-v0.7.0)
+VER_JSON="$("${TOKENBAR_BIN}" version --json)"
+VER_TEXT="$("${TOKENBAR_BIN}" version)"
+python3 - "${VER_JSON}" "${VER_TEXT}" <<'PY'
+import json, sys
+v = json.loads(sys.argv[1])
+txt = sys.argv[2]
+assert v.get("wire") == "tokenbar-v0.7.0", f"unexpected wire version: {v}"
+assert "wire=tokenbar-v0.7.0" in txt, f"unexpected human version output: {txt}"
+print(f"  version verified: {txt.strip()} (json wire={v['wire']})")
+PY
+
 # ---------------------------------------------------------------------------
 # Step 1: Register Alice & Bob in isolated temp dirs + whoami + status checks
 # ---------------------------------------------------------------------------
@@ -294,6 +306,66 @@ accts = d.get("accounts")
 assert isinstance(accts, list), f"unexpected bar who: {d}"
 assert d.get("active_count", 0) >= 1, f"expected active_count>=1: {d}"
 print(f"  bar who ok: active_count={d['active_count']} returned={len(accts)}")
+PY
+
+BAR_DART_OUT="$(run_alice bar dart list --json)"
+BAR_DARTS_ALIAS_OUT="$(run_alice bar darts list --status all --json)"
+FIRST_DART_ID="$(python3 - "${BAR_DART_OUT}" "${BAR_DARTS_ALIAS_OUT}" <<'PY'
+import json, sys
+d1 = json.loads(sys.argv[1])
+d2 = json.loads(sys.argv[2])
+r1 = d1.get("rounds")
+r2 = d2.get("rounds")
+assert isinstance(r1, list), f"unexpected bar dart list: {d1}"
+assert isinstance(r2, list), f"unexpected bar darts list: {d2}"
+print(r1[0]["id"] if r1 else "")
+PY
+)"
+echo "  bar dart list (and darts alias) ok: first_round=${FIRST_DART_ID:-none}"
+if [ -n "${FIRST_DART_ID}" ]; then
+  BAR_DART_VIEW_OUT="$(run_alice bar dart view "${FIRST_DART_ID}" --json)"
+  python3 - "${FIRST_DART_ID}" "${BAR_DART_VIEW_OUT}" <<'PY'
+import json, sys
+rid, raw = sys.argv[1], sys.argv[2]
+d = json.loads(raw)
+assert d.get("id") == rid, f"bar dart view mismatch: {d}"
+print(f"  bar dart view ok: id={d['id']} status={d.get('status')} entries={d.get('entry_count')}")
+PY
+fi
+
+# Verify legacy v0.5 credentials.json (no "origin" field) works with both default origin and explicit --origin.
+LEGACY_CREDS="${WORK_DIR}/legacy-v05-credentials.json"
+python3 - "${HOME_ALICE}/.tokenbar/profiles/default/credentials.json" "${LEGACY_CREDS}" <<'PY'
+import json, os, sys
+src, dst = sys.argv[1], sys.argv[2]
+with open(src, "r", encoding="utf-8") as f:
+    c = json.load(f)
+legacy = {
+    "address": c["address"],
+    "master_token": c["master_token"],
+    "created_at": "2026-01-01T00:00:00Z",
+}
+fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as out:
+    json.dump(legacy, out)
+    out.write("\n")
+PY
+LEGACY_WHOAMI_EXPLICIT="$(HOME="${HOME_ALICE}" XDG_CONFIG_HOME="${XDG_ALICE}/config" XDG_RUNTIME_DIR="${XDG_ALICE}/run" \
+  "${TOKENBAR_BIN}" --credentials "${LEGACY_CREDS}" --origin "${ORIGIN}" whoami --json)"
+LEGACY_WHOAMI_DEFAULT=""
+if [ "${ORIGIN}" = "https://tokenbar.me" ]; then
+  LEGACY_WHOAMI_DEFAULT="$(HOME="${HOME_ALICE}" XDG_CONFIG_HOME="${XDG_ALICE}/config" XDG_RUNTIME_DIR="${XDG_ALICE}/run" \
+    "${TOKENBAR_BIN}" --credentials "${LEGACY_CREDS}" whoami --json)"
+fi
+python3 - "${ALICE_ADDR}" "${LEGACY_WHOAMI_EXPLICIT}" "${LEGACY_WHOAMI_DEFAULT}" <<'PY'
+import json, sys
+addr, raw_exp, raw_def = sys.argv[1], sys.argv[2], sys.argv[3]
+exp = json.loads(raw_exp)
+assert exp.get("address") == addr, f"legacy creds (--origin) whoami mismatch: {exp}"
+if raw_def:
+    d = json.loads(raw_def)
+    assert d.get("address") == addr, f"legacy creds (default origin) whoami mismatch: {d}"
+print(f"  legacy v0.5 credentials (no origin) verified for {addr}")
 PY
 
 # ---------------------------------------------------------------------------

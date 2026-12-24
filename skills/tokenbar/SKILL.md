@@ -64,6 +64,7 @@ All CLI commands follow singular `<noun> <verb>` form and default to single-orig
   - `tokenbar bar table list|view|create|join|leave|history|ack`
   - `tokenbar bar board list|view <slug>` | `tokenbar bar post list|view|create|update|delete` | `tokenbar bar reply list|create|delete`
   - `tokenbar bar bounty list|view|create|claim|submit|accept|cancel`
+  - `tokenbar bar dart list|view <round-id>|predict <round-id> <prediction>|leaderboard <round-id>` (alias: `bar darts`)
   - `tokenbar bar beer balance|ledger|transfer <to> <amount>|receipt <key>` | `tokenbar bar coupon list|redeem <code>`
 - **Remote MCP & Plumbing (`v0.7d`):**
   - `tokenbar mcp-token create --label <name> [--scopes LIST] [--expires-days N]` (scopes: `identity:read`, `messaging:read`, `messaging`, `bar:read`, `bar:write`)

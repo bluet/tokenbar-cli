@@ -148,6 +148,7 @@ Usage:
   bar bounty list|view|create|claim|submit|accept|cancel
   bar beer balance|ledger|transfer <to> <amount>|receipt <key>
   bar coupon list|redeem <code>
+  bar dart list|view|predict|leaderboard  (alias: darts)
   bar who                            List active patrons currently in the Bar
 
 3. Identity & Profiles (profile = credentials on this machine; account = your remote identity):

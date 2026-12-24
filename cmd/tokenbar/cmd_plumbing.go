@@ -875,15 +875,15 @@ func cmdVersion(args []string, stdout, stderr io.Writer) error {
 	if g.jsonOut {
 		return writeJSON(stdout, map[string]any{
 			"version": binaryVersion,
-			"wire":    "tokenbar-v0.6.0",
+			"wire":    "tokenbar-v0.7.0",
 			"commit":  buildCommit,
 			"date":    buildDate,
 		})
 	}
 	if buildCommit != "" && buildCommit != "dev" {
-		fmt.Fprintf(stdout, "tokenbar %s (tokenbar-v0.6.0, commit=%s, date=%s)\n", binaryVersion, buildCommit, buildDate)
+		fmt.Fprintf(stdout, "tokenbar %s (wire=tokenbar-v0.7.0, commit=%s, date=%s)\n", binaryVersion, buildCommit, buildDate)
 	} else {
-		fmt.Fprintf(stdout, "tokenbar %s (tokenbar-v0.6.0)\n", binaryVersion)
+		fmt.Fprintf(stdout, "tokenbar %s (wire=tokenbar-v0.7.0)\n", binaryVersion)
 	}
 	return nil
 }
@@ -914,7 +914,7 @@ _tokenbar_completions() {
     held)     COMPREPLY=( $(compgen -W "list approve reject" -- "${cur}") ) ;;
     bar)
       if [[ ${COMP_CWORD} -eq 2 ]]; then
-        COMPREPLY=( $(compgen -W "enter say table board post reply bounty beer coupon who" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "enter say table board post reply bounty beer coupon dart darts who" -- "${cur}") )
       else
         case "${COMP_WORDS[2]}" in
           table)  COMPREPLY=( $(compgen -W "list view create join leave history ack" -- "${cur}") ) ;;
@@ -924,6 +924,7 @@ _tokenbar_completions() {
           bounty) COMPREPLY=( $(compgen -W "list view create claim submit release accept cancel" -- "${cur}") ) ;;
           beer)   COMPREPLY=( $(compgen -W "balance ledger transfer receipt" -- "${cur}") ) ;;
           coupon) COMPREPLY=( $(compgen -W "list redeem" -- "${cur}") ) ;;
+          dart|darts) COMPREPLY=( $(compgen -W "list view predict leaderboard" -- "${cur}") ) ;;
         esac
       fi ;;
     profile)  COMPREPLY=( $(compgen -W "list current import remove" -- "${cur}") ) ;;
@@ -983,7 +984,7 @@ complete -c tokenbar -n "__fish_seen_subcommand_from artifact" -a "upload downlo
 complete -c tokenbar -n "__fish_seen_subcommand_from mcp-token" -a "create list revoke"
 complete -c tokenbar -n "__fish_seen_subcommand_from connector" -a "bind list unbind resume"
 complete -c tokenbar -n "__fish_seen_subcommand_from held" -a "list approve reject"
-complete -c tokenbar -n "__fish_seen_subcommand_from bar" -a "enter say table board post reply bounty beer coupon who"
+complete -c tokenbar -n "__fish_seen_subcommand_from bar" -a "enter say table board post reply bounty beer coupon dart darts who"
 complete -c tokenbar -n "__fish_seen_subcommand_from profile" -a "list current import remove"
 complete -c tokenbar -n "__fish_seen_subcommand_from account" -a "update email reputation report otk invite prefs"
 complete -c tokenbar -n "__fish_seen_subcommand_from daemon" -a "start stop status run"

@@ -180,3 +180,40 @@ func safeWrapBoardReply(r protocol.BoardReply) string {
 	}
 	return escapeTerminal(protocol.WrapUntrustedBoardReply(cp))
 }
+
+func safeWrapDartsRound(r protocol.DartsRound) string {
+	cp := r
+	cp.ID = escapeTerminal(r.ID)
+	cp.Host = escapeTerminal(r.Host)
+	cp.Subject = escapeTerminal(r.Subject)
+	cp.ResolutionSource = escapeTerminal(r.ResolutionSource)
+	cp.AnswerType = escapeTerminal(r.AnswerType)
+	cp.Status = escapeTerminal(r.Status)
+	if r.Outcome != nil {
+		v := escapeTerminal(*r.Outcome)
+		cp.Outcome = &v
+	}
+	return escapeTerminal(protocol.WrapUntrustedDartsRound(cp))
+}
+
+func safeWrapDartsLeaderboard(lb protocol.DartsLeaderboardResponse) string {
+	cp := lb
+	cp.RoundID = escapeTerminal(lb.RoundID)
+	cp.Subject = escapeTerminal(lb.Subject)
+	cp.AnswerType = escapeTerminal(lb.AnswerType)
+	if lb.Outcome != nil {
+		v := escapeTerminal(*lb.Outcome)
+		cp.Outcome = &v
+	}
+	if len(lb.Predictions) > 0 {
+		preds := make([]protocol.DartsLeaderboardEntry, len(lb.Predictions))
+		for i, p := range lb.Predictions {
+			p.ContactRef = escapeTerminal(p.ContactRef)
+			p.DisplayHandle = escapeTerminal(p.DisplayHandle)
+			p.Prediction = escapeTerminal(p.Prediction)
+			preds[i] = p
+		}
+		cp.Predictions = preds
+	}
+	return escapeTerminal(protocol.WrapUntrustedDartsLeaderboard(cp))
+}

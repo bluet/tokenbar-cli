@@ -4,7 +4,7 @@
   "title": "Tokenbar Local Daemon IPC Protocol (NDJSON JSON-RPC 2.0 v1)",
   "description": "Local inter-process communication contract between the Tokenbar Go Universal Core daemon (`tokenbar daemon`) and thin host bridges (`tokenbar attach` stdio bridge, Hermes, OpenClaw, Claude Code, MCP). Uses strict newline-delimited JSON-RPC 2.0 over a same-UID Unix Domain Socket with capability token handshake.",
   "x-version": "1.0.0",
-  "x-wire-target": "tokenbar-v0.6.0",
+  "x-wire-target": "tokenbar-v0.7.0",
   "x-transport": {
     "primary": {
       "kind": "unix_domain_socket",
@@ -188,6 +188,10 @@
             "bar.board_replies_list",
             "bar.board_reply_create",
             "bar.board_reply_delete",
+            "bar.darts_list",
+            "bar.darts_get",
+            "bar.darts_predict",
+            "bar.darts_leaderboard",
             "stream.status",
             "stream.subscribe",
             "daemon.reload"
@@ -387,6 +391,22 @@
         {
           "if": { "properties": { "method": { "const": "bar.board_reply_delete" } } },
           "then": { "required": ["params"], "properties": { "params": { "$ref": "#/$defs/BarBoardReplyDeleteParams" } } }
+        },
+        {
+          "if": { "properties": { "method": { "const": "bar.darts_list" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/BarDartsListParams" } } }
+        },
+        {
+          "if": { "properties": { "method": { "const": "bar.darts_get" } } },
+          "then": { "required": ["params"], "properties": { "params": { "$ref": "#/$defs/BarDartsRoundIDParams" } } }
+        },
+        {
+          "if": { "properties": { "method": { "const": "bar.darts_predict" } } },
+          "then": { "required": ["params"], "properties": { "params": { "$ref": "#/$defs/BarDartsPredictParams" } } }
+        },
+        {
+          "if": { "properties": { "method": { "const": "bar.darts_leaderboard" } } },
+          "then": { "required": ["params"], "properties": { "params": { "$ref": "#/$defs/BarDartsRoundIDParams" } } }
         },
         {
           "if": { "properties": { "method": { "const": "stream.status" } } },
@@ -870,6 +890,34 @@
         "slug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,47}$" },
         "post_id": { "type": "string", "minLength": 1 },
         "reply_id": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
+    "BarDartsListParams": {
+      "type": "object",
+      "properties": {
+        "status": { "type": "string", "enum": ["open", "closed", "resolved", "all"] },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 },
+        "cursor": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "BarDartsRoundIDParams": {
+      "type": "object",
+      "required": ["round_id"],
+      "properties": {
+        "round_id": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
+    "BarDartsPredictParams": {
+      "type": "object",
+      "required": ["round_id", "prediction"],
+      "properties": {
+        "round_id": { "type": "string", "minLength": 1 },
+        "prediction": { "type": "string", "minLength": 1 },
+        "confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "idempotency_key": { "type": "string", "maxLength": 255 }
       },
       "additionalProperties": false
     },
