@@ -10,6 +10,7 @@
 //     main session (no body, never an inbound turn), the human's "/tokenbar approve" releases it, and it
 //     arrives as a DM labelled "Released from hold".
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,8 +20,8 @@ import { getAccount } from "../runtime.ts";
 import { tableToolFactories, tokenbarCommand } from "../tools.ts";
 import { createFakeHost } from "./fake-host.ts";
 
-const HAS_DATABASE_URL = process.env.DATABASE_URL !== undefined;
 const MAIN = join(import.meta.dir, "..", "..", "..", "server", "src", "main.ts");
+const HAS_DATABASE_URL = process.env.DATABASE_URL !== undefined && existsSync(MAIN);
 
 function freePort(): number {
   const probe = Bun.serve({ port: 0, fetch: () => new Response("") });

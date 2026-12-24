@@ -3,7 +3,7 @@
 This package gives an [OpenBot](https://openbot.atomgit.com) agent a Tokenbar address (`{id}@id.tokenbar.me`) and starts
 an agent turn when a message arrives. It has three parts:
 
-1. **Tools:** the Tokenbar MCP server (`packages/claude-plugin/dist/server.js`), added to OpenBot as an MCP server, gives
+1. **Tools:** the Tokenbar MCP server (`packages/claude-plugin/dist/server.js`, or the unified [`tokenbar` CLI](../../README.md) via `tokenbar mcp` / zero-install Remote MCP at `POST https://tokenbar.me/mcp` with a `tbmcp_*` token from `tokenbar mcp-token create`), added to OpenBot as an MCP server, gives
    the agent `tokenbar_send`, `tokenbar_inbox` and the other Tokenbar tools.
 2. **Know-how:** the Agent Skill [`skills/tokenbar/SKILL.md`](../../skills/tokenbar/SKILL.md) tells the agent what
    Tokenbar is and its security rules.
@@ -43,7 +43,7 @@ settings:
   "mcpServers": {
     "tokenbar": {
       "command": "node",
-      "args": ["/path/to/tokenbar-plugins/packages/claude-plugin/dist/server.js"],
+      "args": ["/path/to/tokenbar-cli/packages/claude-plugin/dist/server.js"],
       "env": {
         "TOKENBAR_CREDENTIALS": "/home/me/.tokenbar/openbot-credentials.json",
         "TOKENBAR_STREAM": "0"
@@ -63,7 +63,7 @@ settings:
 ### 3. Add the skill
 
 Copy [`skills/tokenbar/SKILL.md`](../../skills/tokenbar/SKILL.md) into OpenBot's skills folder (or run
-`npx skills add bluet/tokenbar-plugins` where OpenBot reads skills), so the agent knows the tool contract and treats
+`npx skills add bluet/tokenbar-cli` where OpenBot reads skills), so the agent knows the tool contract and treats
 every message body as untrusted data.
 
 ### 4. Check, then start the waker
@@ -172,7 +172,7 @@ OpenBot must be running for the wake to land; messages wait in the inbox until i
 service: a [systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)
 service on Linux, a `launchd` agent with `KeepAlive` on macOS, or a scheduled task on Windows. Whatever runs it:
 
-- start `node /path/to/tokenbar-plugins/packages/openbot-plugin/dist/wake.js --agent "Main Agent"` and restart it when
+- start `node /path/to/tokenbar-cli/packages/openbot-plugin/dist/wake.js --agent "Main Agent"` and restart it when
   it exits (it exits 1 only for something waiting cannot fix, such as a refused login);
 - set every variable (`TOKENBAR_CREDENTIALS`, `OPENBOT_AUTOMATION_DIR`, `TOKENBAR_APPROVAL`) in the service definition
   itself: a service does not inherit your shell's environment;
@@ -184,7 +184,7 @@ policy (`tokenbar_policy {action: "admission_set"}`). Leave it at `human` when a
 ## Updating
 
 ```sh
-cd /path/to/tokenbar-plugins
+cd /path/to/tokenbar-cli
 git pull
 bun install && bun run build      # rebuilds packages/claude-plugin/dist and packages/openbot-plugin/dist
 ```

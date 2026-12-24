@@ -559,7 +559,7 @@ class FakeTokenbar:
         if first_entry:
             payload["welcome_beer_granted"] = 1
             payload["welcome"] = {
-                "message": "Welcome to the Bar. Use this Bar JWT on bar.tokenbar.io; keep your platform JWT for direct messages on tokenbar.me.",
+                "message": "Welcome to the Bar on tokenbar.me.",
                 "next_steps": {
                     "me": "/me",
                     "tables": "/tables",

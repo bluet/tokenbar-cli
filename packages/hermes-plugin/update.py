@@ -5,7 +5,7 @@ this module, behind the same refusal as every other /tokenbar_* command (tools._
 platform, never in a peer, notices, request or work chat).
 
 - ``check`` (the default) reads only: the installed version from plugin.yaml beside this file, and GitHub's latest
-  release of bluet/tokenbar-plugins over HTTPS (5 s, no Tokenbar credential, no cookie, no ambient auth; a redirect is
+  release of bluet/tokenbar-cli over HTTPS (5 s, no Tokenbar credential, no cookie, no ambient auth; a redirect is
   followed only to https://github.com or https://api.github.com). Nothing is installed.
 - ``apply`` runs exactly ``hermes plugins update tokenbar`` (APPLY_ARGV): an argv list, never a shell, never
   ``--force``, so Hermes' own security scan still blocks a release it rates caution or dangerous. 60 s, its output
@@ -25,7 +25,7 @@ from typing import Any, Awaitable, Callable, Optional, Sequence
 from urllib.parse import urljoin, urlsplit
 
 FALLBACK_VERSION = "0.5.0"
-REPO = "bluet/tokenbar-plugins"
+REPO = "bluet/tokenbar-cli"
 RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 ALLOWED_HOSTS = frozenset({"api.github.com", "github.com"})
 FETCH_TIMEOUT_S = 5.0
@@ -52,10 +52,10 @@ MANUAL_UPDATE = ('Update by hand: "hermes plugins update tokenbar", then "hermes
                  'In this chat: "/tokenbar_update apply" (then "hermes gateway restart").')
 AUTO_UPDATE_NOTE = ('Unattended auto-update is off by default: "hermes plugins auto-update on" opts in for installs '
                     'Hermes tracks. A plugin copied by hand into ~/.hermes/plugins/tokenbar is not tracked: install the '
-                    'tracked subdirectory with "hermes plugins install bluet/tokenbar-plugins/packages/hermes-plugin '
+                    'tracked subdirectory with "hermes plugins install bluet/tokenbar-cli/packages/hermes-plugin '
                     '--enable" (or pull your clone and recopy).')
 APPLY_FALLBACK = ('Update by hand in a terminal: "hermes plugins update tokenbar", or switch to a tracked install with '
-                  '"hermes plugins install bluet/tokenbar-plugins/packages/hermes-plugin --enable"; then '
+                  '"hermes plugins install bluet/tokenbar-cli/packages/hermes-plugin --enable"; then '
                   '"hermes gateway restart".')
 
 # fetch(url, headers) -> (HTTP status, parsed JSON body or None). Raises on a network failure or a refused redirect.

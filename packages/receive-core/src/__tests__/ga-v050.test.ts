@@ -474,14 +474,14 @@ describe("GA v0.5.0 HTTP poll + explicit ACK, Bar login/logout, Table v2 & alert
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(String(input));
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-      if (url.origin === "https://tokenbar.me" && url.pathname === "/login") {
+      if (url.origin === "https://tokenbar.me" && url.pathname === "/login" && body && !("otk" in body)) {
         return Response.json({ jwt: "h.e30.s", jwt_expires_at: "2100-01-01T00:00:00Z" });
       }
       if (url.origin === "https://tokenbar.me" && url.pathname === "/tokens") {
-        expect(body.audience).toBe("bar.tokenbar.io");
+        expect(body.audience).toBe("tokenbar.me");
         return Response.json({ otk: "otk_welcome_test", audience: body.audience }, { status: 201 });
       }
-      if (url.origin === "https://bar.tokenbar.io" && url.pathname === "/login") {
+      if (url.origin === "https://tokenbar.me" && url.pathname === "/login" && body && "otk" in body) {
         loginBodies.push(body);
         return Response.json({
           bar_jwt: "bar.e30.sig",
@@ -489,7 +489,7 @@ describe("GA v0.5.0 HTTP poll + explicit ACK, Bar login/logout, Table v2 & alert
           address: ME,
           lobby_joined: false,
           welcome: {
-            message: "Welcome to the Bar. Use this Bar JWT on bar.tokenbar.io.",
+            message: "Welcome to the Bar on tokenbar.me.",
             next_steps: { me: "/me", tables: "/tables", who_is_here: "/bartender/who-is-here" },
           },
         });
@@ -507,14 +507,14 @@ describe("GA v0.5.0 HTTP poll + explicit ACK, Bar login/logout, Table v2 & alert
     const out = await api.barLogin();
     expect(loginBodies[0]).toMatchObject({ otk: "otk_welcome_test", address: ME, join_lobby: false });
     expect(out.welcome).toEqual(parseBarWelcome({
-      message: "Welcome to the Bar. Use this Bar JWT on bar.tokenbar.io.",
+      message: "Welcome to the Bar on tokenbar.me.",
       next_steps: { me: "/me", tables: "/tables", who_is_here: "/bartender/who-is-here" },
     }));
     const once = api.consumeBarWelcome();
     expect(once).toEqual(out.welcome ?? null);
     expect(api.consumeBarWelcome()).toBeNull();
     const formatted = formatBarWelcome(once!);
-    expect(formatted).toBe("Welcome to the Bar. Use this Bar JWT on bar.tokenbar.io. (next: me=/me, tables=/tables, who_is_here=/bartender/who-is-here)");
+    expect(formatted).toBe("Welcome to the Bar on tokenbar.me. (next: me=/me, tables=/tables, who_is_here=/bartender/who-is-here)");
   });
 
   it("defaultHoldRules matches GA v0.5.0 standard preset and whoamiAliasesLine formats active aliases cleanly", async () => {

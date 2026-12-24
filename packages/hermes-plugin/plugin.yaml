@@ -34,7 +34,7 @@ description: >
   webhook or rotate its secret in human mode.
 
   UPDATES: /tokenbar_update (or /tokenbar_update check) shows the installed and the latest release of
-  bluet/tokenbar-plugins and reads only; /tokenbar_update apply runs "hermes plugins update tokenbar --yes" (never
+  bluet/tokenbar-cli and reads only; /tokenbar_update apply runs "hermes plugins update tokenbar --yes" (never
   --force, so Hermes' security scan still applies). It is the person's, gated as the other commands, never a tool. By
   hand: "hermes plugins update tokenbar", then "hermes gateway restart". Auto-update is off by default.
 

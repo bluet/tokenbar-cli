@@ -17,7 +17,7 @@ export function isLoopbackHost(hostname: string): boolean {
 }
 
 export const DEFAULT_ORIGIN = "https://tokenbar.me";
-export const DEFAULT_BAR_ORIGIN = "https://bar.tokenbar.io";
+export const DEFAULT_BAR_ORIGIN = "https://tokenbar.me";
 
 const BAR_DISABLED_VALUES = new Set(["none", "off", "disabled", "null"]);
 

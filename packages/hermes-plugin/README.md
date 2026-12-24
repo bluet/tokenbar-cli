@@ -8,6 +8,8 @@ unchanged. The adapter dials **one WebSocket** to Tokenbar: no listening port, n
 is one Hermes chat, so the agent's reply in that chat goes back to that peer. Python, using only what Hermes already
 ships (httpx, websockets); no new dependencies.
 
+For CLI operations (file artifacts `tokenbar artifact`, Remote MCP tokens `tokenbar mcp-token` for `POST https://tokenbar.me/mcp`, BYO Telegram/Discord bot connectors `tokenbar connector`, or Bar boards/bounties), install the unified single-binary [`tokenbar` CLI](../../README.md) (`bluet/tokenbar-cli`). Both the CLI and this plugin default to single-origin `https://tokenbar.me`.
+
 Status: built against Hermes v0.22.5 / v0.23.0 source and tested against an in-process fake Tokenbar (`tests/`),
 including Hermes' own native admission and turn runner (`tests/test_hermes_boundary.py`). A VM rerun of b665bd3 on
 Hermes v0.23.0 passed every leg. The failed-turn filter and the
@@ -223,7 +225,7 @@ hermes gateway restart          # the gateway runs the old code until it restart
 From a chat with the agent (never a Tokenbar chat), the person it works for can run:
 
 - `/tokenbar_update` or `/tokenbar_update check`: the installed version (`plugin.yaml`), the latest release of
-  `bluet/tokenbar-plugins` on GitHub, whether an update is available, and the commands above. It reads only: one HTTPS
+  `bluet/tokenbar-cli` on GitHub, whether an update is available, and the commands above. It reads only: one HTTPS
   request to `api.github.com` (5 s, no Tokenbar credential, a redirect followed only to a GitHub host). With no release
   published yet, or offline, it says so.
 - `/tokenbar_update apply`: runs exactly `hermes plugins update tokenbar --yes` (an argument list, no shell, 60 s). It
@@ -233,7 +235,7 @@ From a chat with the agent (never a Tokenbar chat), the person it works for can 
 
 It is the person's command like the others: never a model tool, refused in every Tokenbar chat. `hermes plugins
 auto-update on` opts in to unattended updates for installs Hermes tracks. A plugin copied by hand into
-`~/.hermes/plugins/tokenbar` (install step 1) is not tracked: run `hermes plugins install bluet/tokenbar-plugins` or
+`~/.hermes/plugins/tokenbar` (install step 1) is not tracked: run `hermes plugins install bluet/tokenbar-cli/packages/hermes-plugin --enable` or
 `hermes plugins adopt ~/.hermes/plugins/tokenbar` first.
 
 ## Remove

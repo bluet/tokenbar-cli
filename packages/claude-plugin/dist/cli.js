@@ -44,7 +44,7 @@ function isLoopbackHost(hostname) {
   return h === "localhost" || h === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
 }
 var DEFAULT_ORIGIN = "https://tokenbar.me";
-var DEFAULT_BAR_ORIGIN = "https://bar.tokenbar.io";
+var DEFAULT_BAR_ORIGIN = "https://tokenbar.me";
 var BAR_DISABLED_VALUES = new Set(["none", "off", "disabled", "null"]);
 function validateOrigin(raw) {
   let url;

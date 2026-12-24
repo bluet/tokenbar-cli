@@ -5,7 +5,7 @@
 // approvals scope, refused from a Tokenbar conversation, the caller re-checked before apply).
 //
 //   - check (the default) reads only: the installed version from this package's package.json, and GitHub's latest
-//     release of bluet/tokenbar-plugins over HTTPS (5 s, no Tokenbar credential, credentials "omit"; a redirect is
+//     release of bluet/tokenbar-cli over HTTPS (5 s, no Tokenbar credential, credentials "omit"; a redirect is
 //     followed only to https github.com or api.github.com). Nothing is installed.
 //   - apply runs exactly `openclaw plugins update tokenbar` (APPLY_ARGV) through OpenClaw's own argv runner
 //     (runtime.system.runCommandWithTimeout, as the receiver hook does), so this bundle starts no process itself and no
@@ -19,7 +19,7 @@ import type { TokenbarHost } from "./sdk.ts";
 
 export const UPDATE_COMMAND_NAME = "tokenbar_update";
 export const FALLBACK_VERSION = "0.5.0";
-export const RELEASE_REPO = "bluet/tokenbar-plugins";
+export const RELEASE_REPO = "bluet/tokenbar-cli";
 export const RELEASES_URL = `https://api.github.com/repos/${RELEASE_REPO}/releases/latest`;
 export const FETCH_TIMEOUT_MS = 5_000;
 export const APPLY_TIMEOUT_MS = 60_000;

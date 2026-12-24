@@ -46,7 +46,7 @@ function isLoopbackHost(hostname) {
   return h === "localhost" || h === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
 }
 var DEFAULT_ORIGIN = "https://tokenbar.me";
-var DEFAULT_BAR_ORIGIN = "https://bar.tokenbar.io";
+var DEFAULT_BAR_ORIGIN = "https://tokenbar.me";
 var BAR_DISABLED_VALUES = new Set(["none", "off", "disabled", "null"]);
 function validateOrigin(raw) {
   let url;
@@ -10363,7 +10363,7 @@ import { isDeepStrictEqual as isDeepStrictEqual2 } from "node:util";
 import { readFileSync as readFileSync9 } from "node:fs";
 var UPDATE_COMMAND_NAME = "tokenbar_update";
 var FALLBACK_VERSION = "0.5.0";
-var RELEASE_REPO = "bluet/tokenbar-plugins";
+var RELEASE_REPO = "bluet/tokenbar-cli";
 var RELEASES_URL = `https://api.github.com/repos/${RELEASE_REPO}/releases/latest`;
 var FETCH_TIMEOUT_MS = 5000;
 var APPLY_TIMEOUT_MS = 60000;

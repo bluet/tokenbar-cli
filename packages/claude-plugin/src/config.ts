@@ -78,7 +78,7 @@ export function resolveOrigin(env: Env): string {
  * The Bar origin from TOKENBAR_BAR_ORIGIN:
  * - `"none"` / `"off"` / `"disabled"` / `"null"` -> `null` (L1-only deployment: Bar disabled).
  * - Unset: when `origin` is passed and equals `DEFAULT_ORIGIN` (`https://tokenbar.me`), defaults to
- *   `DEFAULT_BAR_ORIGIN` (`https://bar.tokenbar.io`); otherwise `undefined` (single-host / test origin).
+ *   `DEFAULT_BAR_ORIGIN` (`https://tokenbar.me`); otherwise `undefined` (single-host / test origin).
  * - Any other non-empty string -> validated https (or loopback http) origin.
  * Never saved in the credentials file.
  * @throws {OriginError} When the value is not an https origin (or http to a loopback host)

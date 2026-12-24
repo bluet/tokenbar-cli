@@ -120,7 +120,7 @@ def validate_origin(raw: str) -> str:
 
 
 DEFAULT_ORIGIN = "https://tokenbar.me"
-DEFAULT_BAR_ORIGIN = "https://bar.tokenbar.io"
+DEFAULT_BAR_ORIGIN = "https://tokenbar.me"
 _BAR_DISABLED_VALUES = frozenset({"none", "off", "disabled", "null"})
 
 

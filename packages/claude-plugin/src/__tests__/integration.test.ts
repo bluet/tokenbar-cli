@@ -16,6 +16,7 @@
 //   - the committed dist/ equals a fresh build, and that Node bundle (run with `node` over stdio)
 //     receives over the real stream too.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,8 +28,8 @@ import { createPlugin } from "../plugin.ts";
 import { runCli } from "../cli.ts";
 import { MonitorTail } from "../monitor.ts";
 
-const HAS_DATABASE_URL = process.env.DATABASE_URL !== undefined;
 const MAIN = join(import.meta.dir, "..", "..", "..", "server", "src", "main.ts");
+const HAS_DATABASE_URL = process.env.DATABASE_URL !== undefined && existsSync(MAIN);
 const PLUGIN_ROOT = join(import.meta.dir, "..", "..");
 const NODE = Bun.which("node");
 

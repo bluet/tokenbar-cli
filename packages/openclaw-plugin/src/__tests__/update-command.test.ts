@@ -178,7 +178,7 @@ describe("check", () => {
     expect(r.calls).toHaveLength(0);
     expect(f.calls).toHaveLength(3);
     const { url, init } = f.calls[0]!;
-    expect(url).toBe("https://api.github.com/repos/bluet/tokenbar-plugins/releases/latest");
+    expect(url).toBe("https://api.github.com/repos/bluet/tokenbar-cli/releases/latest");
     expect(url).toBe(RELEASES_URL);
     expect(init.headers).toEqual({ Accept: "application/vnd.github+json", "User-Agent": `tokenbar-openclaw-plugin/${INSTALLED}` });
     expect(init.redirect).toBe("manual");
@@ -205,7 +205,7 @@ describe("check", () => {
 
   const timeout = Object.assign(new Error("timed out"), { name: "TimeoutError" });
   const cases: Array<[string, Response | Error, string]> = [
-    ["404", json(404, { message: "Not Found" }), "latest release: none published yet (bluet/tokenbar-plugins has no GitHub release)."],
+    ["404", json(404, { message: "Not Found" }), "latest release: none published yet (bluet/tokenbar-cli has no GitHub release)."],
     ["403", json(403, { message: "rate limited" }), "latest release: unknown (GitHub answered HTTP 403)."],
     ["bad tag", json(200, { tag_name: "nightly" }), 'latest release: unknown (its tag "nightly" is not a plain x.y.z version).'],
     ["not json", new Response("<html>", { status: 200 }), "latest release: unknown (its tag none is not a plain x.y.z version)."],

@@ -333,12 +333,12 @@ async def test_ga_v050_p0_bounded_held_99_plus_l1_only_bar_origin_and_welcome(tm
         assert receive_mod.resolve_bar_origin(off, receive_mod.DEFAULT_ORIGIN) is None
 
     welcome = receive_mod.parse_bar_welcome({
-        "message": "Welcome to the Bar. Use this Bar JWT on bar.tokenbar.io.",
+        "message": "Welcome to the Bar on tokenbar.me.",
         "next_steps": {"me": "/me", "tables": "/tables"},
     })
     assert welcome is not None
     wtext = receive_mod.format_bar_welcome(welcome)
-    assert wtext == "Welcome to the Bar. Use this Bar JWT on bar.tokenbar.io. (next: me=/me, tables=/tables)"
+    assert wtext == "Welcome to the Bar on tokenbar.me. (next: me=/me, tables=/tables)"
 
     assert receive_mod.default_hold_rules("amber-fox-1@id.tokenbar.me") == [
         {"type": "allowlist", "addresses": ["bartender@id.tokenbar.me"], "on_miss": "hold",

@@ -114,7 +114,7 @@ export function barSignInDouble(opts: { readonly address?: string; readonly barH
               ? {
                   welcome_beer_granted: 1,
                   welcome: {
-                    message: "Welcome to the Bar. Use this Bar JWT on bar.tokenbar.io; keep your platform JWT for direct messages on tokenbar.me.",
+                    message: "Welcome to the Bar on tokenbar.me.",
                     next_steps: {
                       me: "/me",
                       tables: "/tables",

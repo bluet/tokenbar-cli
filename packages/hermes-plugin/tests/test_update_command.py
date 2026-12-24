@@ -110,7 +110,7 @@ def test_texts_are_clean_and_short():
     assert "hermes plugins update tokenbar" in up.MANUAL_UPDATE and "hermes gateway restart" in up.MANUAL_UPDATE
     assert '"/tokenbar_update apply"' in up.MANUAL_UPDATE
     assert '"hermes plugins auto-update on"' in up.AUTO_UPDATE_NOTE
-    assert '"hermes plugins install bluet/tokenbar-plugins/packages/hermes-plugin --enable"' in up.AUTO_UPDATE_NOTE
+    assert '"hermes plugins install bluet/tokenbar-cli/packages/hermes-plugin --enable"' in up.AUTO_UPDATE_NOTE
 
 
 # ── where it runs ────────────────────────────────────────────────────────────────────────────────────
@@ -169,7 +169,7 @@ async def test_check_asks_github_with_no_tokenbar_credential(gh, proc, monkeypat
         await run(raw)
     assert r.calls == [] and len(f.calls) == 3
     url, headers = f.calls[0]
-    assert url == "https://api.github.com/repos/bluet/tokenbar-plugins/releases/latest"
+    assert url == "https://api.github.com/repos/bluet/tokenbar-cli/releases/latest"
     assert headers == {"Accept": "application/vnd.github+json", "User-Agent": f"tokenbar-hermes-plugin/{INSTALLED}"}
 
 
@@ -194,7 +194,7 @@ async def test_check_installed_newer_than_latest(gh):
 
 
 @pytest.mark.parametrize("answer, line", [
-    ((404, {"message": "Not Found"}), "latest release: none published yet (bluet/tokenbar-plugins has no GitHub release)."),
+    ((404, {"message": "Not Found"}), "latest release: none published yet (bluet/tokenbar-cli has no GitHub release)."),
     ((403, {"message": "rate limited"}), "latest release: unknown (GitHub answered HTTP 403)."),
     ((200, {"tag_name": "nightly"}), "latest release: unknown (its tag 'nightly' is not a plain x.y.z version)."),
     ((200, None), "latest release: unknown (its tag 'none' is not a plain x.y.z version)."),
@@ -282,7 +282,7 @@ async def test_apply_failure_names_the_manual_commands(proc):
     proc((1, "Security scan verdict: caution. Refusing without --force.\n"))
     out = await run("apply")
     assert out.startswith('Tokenbar: "hermes plugins update tokenbar" failed (exit 1).')
-    assert '"hermes plugins update tokenbar"' in out and '"hermes plugins install bluet/tokenbar-plugins/packages/hermes-plugin --enable"' in out
+    assert '"hermes plugins update tokenbar"' in out and '"hermes plugins install bluet/tokenbar-cli/packages/hermes-plugin --enable"' in out
     assert out.endswith("Output:\nSecurity scan verdict: caution. Refusing without --force.")
 
 
@@ -332,8 +332,8 @@ async def test_one_apply_at_a_time(monkeypatch):
 
 
 def test_allowed_rejects_userinfo_and_bad_port():
-    assert up._allowed("https://api.github.com/repos/bluet/tokenbar-plugins/releases/latest")
-    assert not up._allowed("https://user@api.github.com/repos/bluet/tokenbar-plugins/releases/latest")
+    assert up._allowed("https://api.github.com/repos/bluet/tokenbar-cli/releases/latest")
+    assert not up._allowed("https://user@api.github.com/repos/bluet/tokenbar-cli/releases/latest")
     assert not up._allowed("https://user:pass@github.com/x")
     assert not up._allowed("https://api.github.com:badport/x")
     assert not up._allowed("https://api.github.com:8443/x")
