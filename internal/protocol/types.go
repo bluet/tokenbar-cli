@@ -1047,3 +1047,58 @@ type ArtifactAckResponse struct {
 	ID     string `json:"id"`
 	Purged bool   `json:"purged"`
 }
+
+// --- v0.7d Remote MCP Scoped Opaque Tokens ---
+
+const (
+	// MCPTokenMaxLabelRunes is the server maximum label length for POST /me/mcp-tokens.
+	MCPTokenMaxLabelRunes = 80
+	// MCPTokenMinExpiresDays is the minimum expires_in_days for POST /me/mcp-tokens.
+	MCPTokenMinExpiresDays = 1
+	// MCPTokenMaxExpiresDays is the maximum expires_in_days for POST /me/mcp-tokens.
+	MCPTokenMaxExpiresDays = 365
+	// MCPTokenDefaultExpiresDays is the default expires_in_days for POST /me/mcp-tokens.
+	MCPTokenDefaultExpiresDays = 90
+)
+
+// CreateMCPTokenRequest is the payload for POST /me/mcp-tokens.
+type CreateMCPTokenRequest struct {
+	Label         string   `json:"label"`
+	Scopes        []string `json:"scopes,omitempty"`
+	ExpiresInDays int      `json:"expires_in_days,omitempty"`
+}
+
+// CreateMCPTokenResponse is the 201 Created payload from POST /me/mcp-tokens.
+// Token is returned once on creation and never again.
+type CreateMCPTokenResponse struct {
+	ID          string   `json:"id"`
+	Token       string   `json:"token"`
+	TokenPrefix string   `json:"token_prefix"`
+	Label       string   `json:"label"`
+	Scopes      []string `json:"scopes"`
+	ExpiresAt   string   `json:"expires_at"`
+	CreatedAt   string   `json:"created_at"`
+}
+
+// MCPTokenMetadata describes one MCP token returned by GET /me/mcp-tokens (metadata only, never raw token).
+type MCPTokenMetadata struct {
+	ID          string   `json:"id"`
+	Label       string   `json:"label"`
+	TokenPrefix string   `json:"token_prefix"`
+	Scopes      []string `json:"scopes"`
+	ExpiresAt   string   `json:"expires_at"`
+	LastUsedAt  *string  `json:"last_used_at"`
+	RevokedAt   *string  `json:"revoked_at"`
+	CreatedAt   string   `json:"created_at"`
+}
+
+// ListMCPTokensResponse is the 200 OK payload from GET /me/mcp-tokens.
+type ListMCPTokensResponse struct {
+	Tokens []MCPTokenMetadata `json:"tokens"`
+}
+
+// RevokeMCPTokenResponse is the 200 OK payload from DELETE /me/mcp-tokens/{id}.
+type RevokeMCPTokenResponse struct {
+	ID      string `json:"id"`
+	Revoked bool   `json:"revoked"`
+}

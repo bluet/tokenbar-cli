@@ -106,11 +106,14 @@ func TestExpandedSanitizersAndSecretRedaction(t *testing.T) {
 	}
 
 	// Expanded RedactSecrets patterns.
-	secretSample := "join=tbt_abc123456789 wh=whsec_xyz987654321 inv=inv_secret_hello12345 auth=Bearer my.secret.token12345 cap capability_token=deadbeef12345678 master_token=my_master_val_123"
+	secretSample := "join=tbt_abc123456789 wh=whsec_xyz987654321 inv=inv_secret_hello12345 mcp=tbmcp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-abcde prefix=tbmcp_AbCdEf12 auth=Bearer my.secret.token12345 cap capability_token=deadbeef12345678 master_token=my_master_val_123"
 	red := RedactSecrets(secretSample)
-	for _, leaked := range []string{"abc123456789", "xyz987654321", "hello12345", "my.secret.token12345", "deadbeef12345678", "my_master_val_123"} {
+	for _, leaked := range []string{"abc123456789", "xyz987654321", "hello12345", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-abcde", "my.secret.token12345", "deadbeef12345678", "my_master_val_123"} {
 		if strings.Contains(red, leaked) {
 			t.Fatalf("RedactSecrets leaked %q in %q", leaked, red)
 		}
+	}
+	if !strings.Contains(red, "prefix=tbmcp_AbCdEf12") {
+		t.Fatalf("RedactSecrets should preserve 8-char token_prefix for audit UX, got %q", red)
 	}
 }

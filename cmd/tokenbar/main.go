@@ -96,6 +96,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = cmdAttach(ctx, rest, stdin, stdout, stderr)
 	case "mcp":
 		err = cmdMCP(ctx, rest, stdin, stdout, stderr)
+	case "mcp-token":
+		err = cmdMCPToken(ctx, rest, stdout, stderr)
 	case "completion":
 		err = cmdCompletion(rest, stdout, stderr)
 	default:
@@ -156,6 +158,7 @@ Usage:
   api <path> [-X METHOD] [-d JSON|@file|@-] [-H 'Key: Value']
   daemon start|stop|status|run       Manage local background daemon
   mcp                                Start stdio MCP server (--no-bar)
+  mcp-token create|list|revoke       Manage remote MCP scoped tokens (tbmcp_*)
   completion bash|zsh|fish           Output shell completion script
   version                            Print version info (also: --version)
 

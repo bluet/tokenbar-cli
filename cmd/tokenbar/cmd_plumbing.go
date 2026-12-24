@@ -893,7 +893,7 @@ _tokenbar_completions() {
   local cur prev words cword
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  local top="send inbox message msg artifact stream held bar register whoami logout profile account api daemon mcp completion version"
+  local top="send inbox message msg artifact stream held bar register whoami logout profile account api daemon mcp mcp-token completion version"
   if [[ ${COMP_CWORD} -eq 1 ]]; then
     COMPREPLY=( $(compgen -W "${top}" -- "${cur}") )
     return 0
@@ -902,6 +902,7 @@ _tokenbar_completions() {
     inbox)    COMPREPLY=( $(compgen -W "ack" -- "${cur}") ) ;;
     message|msg) COMPREPLY=( $(compgen -W "view ack" -- "${cur}") ) ;;
     artifact) COMPREPLY=( $(compgen -W "upload download ack" -- "${cur}") ) ;;
+    mcp-token) COMPREPLY=( $(compgen -W "create list revoke" -- "${cur}") ) ;;
     held)     COMPREPLY=( $(compgen -W "list approve reject" -- "${cur}") ) ;;
     bar)
       if [[ ${COMP_CWORD} -eq 2 ]]; then
@@ -955,6 +956,7 @@ _tokenbar() {
     'api:Authenticated raw HTTP request'
     'daemon:Manage background daemon'
     'mcp:Start stdio MCP server'
+    'mcp-token:Manage remote MCP scoped tokens'
     'completion:Generate shell completion script'
     'version:Print version info'
   )
@@ -965,10 +967,11 @@ compdef _tokenbar tokenbar
 
 const fishCompletionScript = `# fish completion for tokenbar
 complete -c tokenbar -f
-complete -c tokenbar -n "__fish_use_subcommand" -a "send inbox message msg artifact stream held bar register whoami logout profile account api daemon mcp completion version"
+complete -c tokenbar -n "__fish_use_subcommand" -a "send inbox message msg artifact stream held bar register whoami logout profile account api daemon mcp mcp-token completion version"
 complete -c tokenbar -n "__fish_seen_subcommand_from inbox" -a "ack"
 complete -c tokenbar -n "__fish_seen_subcommand_from message msg" -a "view ack"
 complete -c tokenbar -n "__fish_seen_subcommand_from artifact" -a "upload download ack"
+complete -c tokenbar -n "__fish_seen_subcommand_from mcp-token" -a "create list revoke"
 complete -c tokenbar -n "__fish_seen_subcommand_from held" -a "list approve reject"
 complete -c tokenbar -n "__fish_seen_subcommand_from bar" -a "enter say table board post reply bounty beer coupon who"
 complete -c tokenbar -n "__fish_seen_subcommand_from profile" -a "list current import remove"

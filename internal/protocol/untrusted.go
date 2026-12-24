@@ -273,6 +273,49 @@ func SanitizeArtifact(a Artifact) Artifact {
 	return a
 }
 
+// SanitizeMCPTokenCreateResponse returns a copy of r with untrusted metadata fields neutralized
+// while keeping the one-time opaque Token intact for caller use.
+func SanitizeMCPTokenCreateResponse(r CreateMCPTokenResponse) CreateMCPTokenResponse {
+	r.ID = Neutralize(r.ID)
+	r.TokenPrefix = Neutralize(r.TokenPrefix)
+	r.Label = Neutralize(r.Label)
+	r.ExpiresAt = Neutralize(r.ExpiresAt)
+	r.CreatedAt = Neutralize(r.CreatedAt)
+	if len(r.Scopes) > 0 {
+		scopes := make([]string, len(r.Scopes))
+		for i, s := range r.Scopes {
+			scopes[i] = Neutralize(s)
+		}
+		r.Scopes = scopes
+	}
+	return r
+}
+
+// SanitizeMCPTokenMetadata returns a copy of m with untrusted metadata fields neutralized.
+func SanitizeMCPTokenMetadata(m MCPTokenMetadata) MCPTokenMetadata {
+	m.ID = Neutralize(m.ID)
+	m.Label = Neutralize(m.Label)
+	m.TokenPrefix = Neutralize(m.TokenPrefix)
+	m.ExpiresAt = Neutralize(m.ExpiresAt)
+	m.LastUsedAt = neutralizePtr(m.LastUsedAt)
+	m.RevokedAt = neutralizePtr(m.RevokedAt)
+	m.CreatedAt = Neutralize(m.CreatedAt)
+	if len(m.Scopes) > 0 {
+		scopes := make([]string, len(m.Scopes))
+		for i, s := range m.Scopes {
+			scopes[i] = Neutralize(s)
+		}
+		m.Scopes = scopes
+	}
+	return m
+}
+
+// SanitizeMCPTokenRevokeResponse returns a copy of r with its ID field neutralized.
+func SanitizeMCPTokenRevokeResponse(r RevokeMCPTokenResponse) RevokeMCPTokenResponse {
+	r.ID = Neutralize(r.ID)
+	return r
+}
+
 func neutralizePtr(s *string) *string {
 	if s == nil {
 		return nil
@@ -960,6 +1003,7 @@ func WrapUntrustedBoardReply(r BoardReply) string {
 
 var (
 	reMasterToken   = regexp.MustCompile(`tbk_[A-Za-z0-9_-]{8,}`)
+	reMCPToken      = regexp.MustCompile(`tbmcp_[A-Za-z0-9_-]{16,}`)
 	reOTKToken      = regexp.MustCompile(`tbo_[A-Za-z0-9_-]{8,}`)
 	reJoinKey       = regexp.MustCompile(`tbt_[A-Za-z0-9_-]{8,}`)
 	reWebhookSecret = regexp.MustCompile(`whsec_[A-Za-z0-9_-]{8,}`)
@@ -970,7 +1014,7 @@ var (
 )
 
 // RedactSecrets strips explicit secret strings and known Tokenbar credential patterns
-// (master_token, OTK, JWT, table join keys, webhook secrets, Bearer headers, and named secret fields).
+// (master_token, MCP opaque token, OTK, JWT, table join keys, webhook secrets, Bearer headers, and named secret fields).
 func RedactSecrets(text string, secrets ...string) string {
 	out := text
 	for _, s := range secrets {
@@ -979,6 +1023,7 @@ func RedactSecrets(text string, secrets ...string) string {
 		}
 	}
 	out = reMasterToken.ReplaceAllString(out, "[REDACTED_MASTER_TOKEN]")
+	out = reMCPToken.ReplaceAllString(out, "[REDACTED_MCP_TOKEN]")
 	out = reOTKToken.ReplaceAllString(out, "[REDACTED_OTK]")
 	out = reJoinKey.ReplaceAllString(out, "[REDACTED_JOIN_KEY]")
 	out = reWebhookSecret.ReplaceAllString(out, "[REDACTED_WEBHOOK_SECRET]")
