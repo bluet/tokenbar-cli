@@ -554,7 +554,7 @@ func subcommandPrefixLen(cmd string, tail []string) int {
 			return 1
 		}
 		return 0
-	case "message", "msg", "artifact", "mcp-token", "held", "profile", "auth":
+	case "message", "msg", "artifact", "mcp-token", "connector", "held", "profile", "auth":
 		return 1
 	case "daemon":
 		switch tail[0] {
@@ -590,7 +590,7 @@ func subcommandPrefixLen(cmd string, tail []string) int {
 
 func isGroupCommandWithoutLeaf(cmd string, tail []string) bool {
 	switch cmd {
-	case "message", "msg", "artifact", "mcp-token", "held", "profile", "auth":
+	case "message", "msg", "artifact", "mcp-token", "connector", "held", "profile", "auth":
 		return len(tail) == 0
 	case "account":
 		if len(tail) == 0 {

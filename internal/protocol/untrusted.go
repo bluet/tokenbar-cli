@@ -316,6 +316,45 @@ func SanitizeMCPTokenRevokeResponse(r RevokeMCPTokenResponse) RevokeMCPTokenResp
 	return r
 }
 
+// SanitizeBindConnectorResponse returns a copy of r with untrusted connector metadata fields neutralized.
+func SanitizeBindConnectorResponse(r BindConnectorResponse) BindConnectorResponse {
+	r.BindingID = Neutralize(r.BindingID)
+	r.ConnectorType = Neutralize(r.ConnectorType)
+	r.ExternalBotID = Neutralize(r.ExternalBotID)
+	r.ExternalBotUsername = Neutralize(r.ExternalBotUsername)
+	r.Status = Neutralize(r.Status)
+	return r
+}
+
+// SanitizeConnectorBinding returns a copy of b with untrusted metadata fields neutralized.
+func SanitizeConnectorBinding(b ConnectorBinding) ConnectorBinding {
+	b.ID = Neutralize(b.ID)
+	b.ConnectorType = Neutralize(b.ConnectorType)
+	b.ExternalBotID = Neutralize(b.ExternalBotID)
+	b.ExternalBotUsername = Neutralize(b.ExternalBotUsername)
+	b.Status = Neutralize(b.Status)
+	b.StatusDetail = neutralizePtr(b.StatusDetail)
+	b.CreatedAt = Neutralize(b.CreatedAt)
+	b.UpdatedAt = Neutralize(b.UpdatedAt)
+	return b
+}
+
+// SanitizeUnbindConnectorResponse returns a copy of r with its fields neutralized.
+func SanitizeUnbindConnectorResponse(r UnbindConnectorResponse) UnbindConnectorResponse {
+	r.ID = Neutralize(r.ID)
+	r.ConnectorType = Neutralize(r.ConnectorType)
+	r.Status = Neutralize(r.Status)
+	return r
+}
+
+// SanitizeResumeConnectorResponse returns a copy of r with its fields neutralized.
+func SanitizeResumeConnectorResponse(r ResumeConnectorResponse) ResumeConnectorResponse {
+	r.ID = Neutralize(r.ID)
+	r.ConnectorType = Neutralize(r.ConnectorType)
+	r.Status = Neutralize(r.Status)
+	return r
+}
+
 func neutralizePtr(s *string) *string {
 	if s == nil {
 		return nil
@@ -527,7 +566,7 @@ func SanitizeBounty(b Bounty) Bounty {
 
 func isSecretFieldKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "webhook_secret", "master_token", "bar_jwt", "jwt", "join_key", "capability_token":
+	case "webhook_secret", "master_token", "bar_jwt", "jwt", "join_key", "capability_token", "bot_token", "setup_ticket":
 		return true
 	default:
 		return false
@@ -709,7 +748,7 @@ func redactAndSanitizeAny(v any) any {
 		for k, val := range x {
 			nk := Neutralize(k)
 			lower := strings.ToLower(k)
-			if strings.Contains(lower, "secret") || strings.Contains(lower, "master_token") || strings.Contains(lower, "bar_jwt") || strings.Contains(lower, "join_key") {
+			if strings.Contains(lower, "secret") || strings.Contains(lower, "master_token") || strings.Contains(lower, "bar_jwt") || strings.Contains(lower, "join_key") || strings.Contains(lower, "bot_token") || strings.Contains(lower, "setup_ticket") {
 				if s, ok := val.(string); ok && s != "" {
 					out[nk] = "[REDACTED]"
 					continue
@@ -1002,19 +1041,22 @@ func WrapUntrustedBoardReply(r BoardReply) string {
 }
 
 var (
-	reMasterToken   = regexp.MustCompile(`tbk_[A-Za-z0-9_-]{8,}`)
-	reMCPToken      = regexp.MustCompile(`tbmcp_[A-Za-z0-9_-]{16,}`)
-	reOTKToken      = regexp.MustCompile(`tbo_[A-Za-z0-9_-]{8,}`)
-	reJoinKey       = regexp.MustCompile(`tbt_[A-Za-z0-9_-]{8,}`)
-	reWebhookSecret = regexp.MustCompile(`whsec_[A-Za-z0-9_-]{8,}`)
-	reInviteToken   = regexp.MustCompile(`inv_secret_[A-Za-z0-9_-]{6,}`)
-	reJWT           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}`)
-	reBearerToken   = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,}`)
-	reNamedSecret   = regexp.MustCompile(`(?i)((?:master_token|bar_jwt|webhook_secret|capability_token|join_key)["']?\s*[:=]\s*["']?)([^\s"',}\]\[]+)`)
+	reMasterToken      = regexp.MustCompile(`tbk_[A-Za-z0-9_-]{8,}`)
+	reMCPToken         = regexp.MustCompile(`tbmcp_[A-Za-z0-9_-]{16,}`)
+	reSetupTicket      = regexp.MustCompile(`cst_[A-Za-z0-9_-]{16,}`)
+	reTelegramBotToken = regexp.MustCompile(`[0-9]{6,15}:[A-Za-z0-9_-]{20,}`)
+	reOTKToken         = regexp.MustCompile(`tbo_[A-Za-z0-9_-]{8,}`)
+	reJoinKey          = regexp.MustCompile(`tbt_[A-Za-z0-9_-]{8,}`)
+	reWebhookSecret    = regexp.MustCompile(`whsec_[A-Za-z0-9_-]{8,}`)
+	reInviteToken      = regexp.MustCompile(`inv_secret_[A-Za-z0-9_-]{6,}`)
+	reJWT              = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}`)
+	reBearerToken      = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,}`)
+	reNamedSecret      = regexp.MustCompile(`(?i)((?:master_token|bar_jwt|webhook_secret|capability_token|join_key|bot_token|setup_ticket)["']?\s*[:=]\s*["']?)([^\s"',}\]\[]+)`)
 )
 
 // RedactSecrets strips explicit secret strings and known Tokenbar credential patterns
-// (master_token, MCP opaque token, OTK, JWT, table join keys, webhook secrets, Bearer headers, and named secret fields).
+// (master_token, MCP opaque token, connector setup tickets, Telegram bot tokens, OTK, JWT,
+// table join keys, webhook secrets, Bearer headers, and named secret fields).
 func RedactSecrets(text string, secrets ...string) string {
 	out := text
 	for _, s := range secrets {
@@ -1024,6 +1066,8 @@ func RedactSecrets(text string, secrets ...string) string {
 	}
 	out = reMasterToken.ReplaceAllString(out, "[REDACTED_MASTER_TOKEN]")
 	out = reMCPToken.ReplaceAllString(out, "[REDACTED_MCP_TOKEN]")
+	out = reSetupTicket.ReplaceAllString(out, "[REDACTED_SETUP_TICKET]")
+	out = reTelegramBotToken.ReplaceAllString(out, "[REDACTED_TELEGRAM_BOT_TOKEN]")
 	out = reOTKToken.ReplaceAllString(out, "[REDACTED_OTK]")
 	out = reJoinKey.ReplaceAllString(out, "[REDACTED_JOIN_KEY]")
 	out = reWebhookSecret.ReplaceAllString(out, "[REDACTED_WEBHOOK_SECRET]")

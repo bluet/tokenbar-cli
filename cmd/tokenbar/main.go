@@ -98,6 +98,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = cmdMCP(ctx, rest, stdin, stdout, stderr)
 	case "mcp-token":
 		err = cmdMCPToken(ctx, rest, stdout, stderr)
+	case "connector":
+		err = cmdConnector(ctx, rest, stdin, stdout, stderr)
 	case "completion":
 		err = cmdCompletion(rest, stdout, stderr)
 	default:
@@ -134,6 +136,7 @@ Usage:
   artifact upload|download|ack       Upload, download, and acknowledge file artifacts (<= 5 MiB)
   stream                             Live NDJSON event stream (--timeout, --events)
   held list|approve|reject           Triage held stranger senders
+  connector bind|list|unbind|resume  Manage Telegram & Discord bot connectors
 
 2. Bar (enabled by default; disable with --no-bar):
   bar enter                          Enter the Bar / claim welcome Beer (--join-lobby)

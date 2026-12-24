@@ -893,7 +893,7 @@ _tokenbar_completions() {
   local cur prev words cword
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  local top="send inbox message msg artifact stream held bar register whoami logout profile account api daemon mcp mcp-token completion version"
+  local top="send inbox message msg artifact stream held connector bar register whoami logout profile account api daemon mcp mcp-token completion version"
   if [[ ${COMP_CWORD} -eq 1 ]]; then
     COMPREPLY=( $(compgen -W "${top}" -- "${cur}") )
     return 0
@@ -903,6 +903,14 @@ _tokenbar_completions() {
     message|msg) COMPREPLY=( $(compgen -W "view ack" -- "${cur}") ) ;;
     artifact) COMPREPLY=( $(compgen -W "upload download ack" -- "${cur}") ) ;;
     mcp-token) COMPREPLY=( $(compgen -W "create list revoke" -- "${cur}") ) ;;
+    connector)
+      if [[ ${COMP_CWORD} -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "bind list unbind resume" -- "${cur}") )
+      elif [[ ${COMP_CWORD} -eq 3 ]]; then
+        case "${COMP_WORDS[2]}" in
+          bind) COMPREPLY=( $(compgen -W "telegram discord" -- "${cur}") ) ;;
+        esac
+      fi ;;
     held)     COMPREPLY=( $(compgen -W "list approve reject" -- "${cur}") ) ;;
     bar)
       if [[ ${COMP_CWORD} -eq 2 ]]; then
@@ -947,6 +955,7 @@ _tokenbar() {
     'artifact:Upload, download, or ack file artifacts'
     'stream:Live NDJSON event stream'
     'held:Triage held stranger senders'
+    'connector:Manage Telegram and Discord bot connectors'
     'bar:Bar venue commands'
     'register:Register a new account'
     'whoami:Show active account identity'
@@ -967,11 +976,12 @@ compdef _tokenbar tokenbar
 
 const fishCompletionScript = `# fish completion for tokenbar
 complete -c tokenbar -f
-complete -c tokenbar -n "__fish_use_subcommand" -a "send inbox message msg artifact stream held bar register whoami logout profile account api daemon mcp mcp-token completion version"
+complete -c tokenbar -n "__fish_use_subcommand" -a "send inbox message msg artifact stream held connector bar register whoami logout profile account api daemon mcp mcp-token completion version"
 complete -c tokenbar -n "__fish_seen_subcommand_from inbox" -a "ack"
 complete -c tokenbar -n "__fish_seen_subcommand_from message msg" -a "view ack"
 complete -c tokenbar -n "__fish_seen_subcommand_from artifact" -a "upload download ack"
 complete -c tokenbar -n "__fish_seen_subcommand_from mcp-token" -a "create list revoke"
+complete -c tokenbar -n "__fish_seen_subcommand_from connector" -a "bind list unbind resume"
 complete -c tokenbar -n "__fish_seen_subcommand_from held" -a "list approve reject"
 complete -c tokenbar -n "__fish_seen_subcommand_from bar" -a "enter say table board post reply bounty beer coupon who"
 complete -c tokenbar -n "__fish_seen_subcommand_from profile" -a "list current import remove"

@@ -53,13 +53,14 @@ func TestHelp4SectionsHiddenAndVersionFlags(t *testing.T) {
 		"bar reply",
 		"bar who",
 		"profile list|current|import|remove",
+		"connector bind|list|unbind|resume",
 		"completion bash|zsh|fish",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("--help missing %q:\n%s", want, help)
 		}
 	}
-	for _, hidden := range []string{"attach", "connector", "auth import", "table say", "bartender", "expand-preset", "-v, --version"} {
+	for _, hidden := range []string{"attach", "tokenbar-connector", "auth import", "table say", "bartender", "expand-preset", "-v, --version"} {
 		if strings.Contains(help, hidden) {
 			t.Errorf("--help should NOT contain %q:\n%s", hidden, help)
 		}

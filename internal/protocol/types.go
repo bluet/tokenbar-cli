@@ -1102,3 +1102,73 @@ type RevokeMCPTokenResponse struct {
 	ID      string `json:"id"`
 	Revoked bool   `json:"revoked"`
 }
+
+// --- v0.7c External Connectors (Telegram + Discord) ---
+
+const (
+	// ConnectorTypeTelegram identifies the Telegram BYO-bot connector.
+	ConnectorTypeTelegram = "telegram"
+	// ConnectorTypeDiscord identifies the Discord BYO-bot connector.
+	ConnectorTypeDiscord = "discord"
+)
+
+// CreateConnectorSetupTicketResponse is the 201 Created payload from POST /me/connectors/{type}/setup-tickets.
+type CreateConnectorSetupTicketResponse struct {
+	SetupTicket   string `json:"setup_ticket"`
+	ConnectorType string `json:"connector_type"`
+	ExpiresAt     string `json:"expires_at"`
+}
+
+// BindConnectorRequest is the payload for POST /connectors/{type}/bind (sent directly to the connector without Platform JWT).
+type BindConnectorRequest struct {
+	SetupTicket string `json:"setup_ticket"`
+	BotToken    string `json:"bot_token"`
+	Takeover    bool   `json:"takeover,omitempty"`
+}
+
+// BindConnectorResponse is the 201/200 payload from POST /connectors/{type}/bind.
+type BindConnectorResponse struct {
+	BindingID           string `json:"binding_id"`
+	ConnectorType       string `json:"connector_type"`
+	ExternalBotID       string `json:"external_bot_id"`
+	ExternalBotUsername string `json:"external_bot_username"`
+	Status              string `json:"status"`
+	Rotated             bool   `json:"rotated,omitempty"`
+}
+
+// ConnectorBinding describes one connector binding returned by GET /me/connectors.
+type ConnectorBinding struct {
+	ID                  string  `json:"id"`
+	ConnectorType       string  `json:"connector_type"`
+	ExternalBotID       string  `json:"external_bot_id"`
+	ExternalBotUsername string  `json:"external_bot_username"`
+	Status              string  `json:"status"`
+	StatusDetail        *string `json:"status_detail"`
+	CreatedAt           string  `json:"created_at"`
+	UpdatedAt           string  `json:"updated_at"`
+}
+
+// ListConnectorsResponse is the 200 OK payload from GET /me/connectors.
+type ListConnectorsResponse struct {
+	Bindings []ConnectorBinding `json:"bindings"`
+}
+
+// UnbindConnectorResponse is the 200 OK payload from DELETE /me/connectors/{binding_id}.
+type UnbindConnectorResponse struct {
+	ID             string `json:"id"`
+	ConnectorType  string `json:"connector_type"`
+	Status         string `json:"status"`
+	Generation     int64  `json:"generation"`
+	RevokedGrants  int    `json:"revoked_grants"`
+	CancelledJobs  int    `json:"cancelled_jobs"`
+	AlreadyDeleted bool   `json:"already_deleted"`
+}
+
+// ResumeConnectorResponse is the 200 OK payload from POST /me/connectors/{binding_id}/resume.
+type ResumeConnectorResponse struct {
+	ID            string `json:"id"`
+	ConnectorType string `json:"connector_type"`
+	Status        string `json:"status"`
+	Generation    int64  `json:"generation"`
+	Resumed       bool   `json:"resumed"`
+}
