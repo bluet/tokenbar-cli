@@ -91,17 +91,17 @@ tokenbar mcp --no-bar      # Opt out of Bar tools cleanly
 
 Global flags: `-p/--profile`, `-j/--json`, `-q/--quiet`, `--timeout`, `--no-bar`, `--origin`, `--state-dir`, `--credentials`.
 
-### Zero-Install Remote MCP (`POST https://tokenbar.me/mcp`, `v0.7d`)
+### Zero-Install Remote MCP (`POST https://tokenbar.me/mcp`, `v0.7d` / MCP `2026-07-28`)
 
-MCP clients that support Streamable HTTP / remote MCP (Claude Desktop, ChatGPT, Cursor, Claude Code) can connect directly to `https://tokenbar.me/mcp` without running a local server:
+MCP clients that support Streamable HTTP / remote MCP (Claude Desktop, ChatGPT, Cursor, Claude Code, Hermes) can connect directly to `https://tokenbar.me/mcp` without running a local server (**21 static-scope tools** covering identity, messaging, full T0 file artifacts upload/commit/download/ack, Bar Tables/Boards/Bounties/Bartender, and Bar Darts read/predict; supports MCP **`2026-07-28` + SEP-3415 `events/stream` SSE push & `events/poll`** as well as `2025-*` polling):
 
 1. Mint a scoped, revocable opaque token (`tbmcp_*`, shown once):
    ```sh
    tokenbar mcp-token create --label "claude-desktop" --scopes identity:read,messaging,bar:read,bar:write
    ```
    Allowed scopes: `identity:read`, `messaging:read`, `messaging`, `bar:read`, `bar:write` (default: `identity:read,messaging,bar:read,bar:write`, 90-day expiry, 1–365 days).
-2. Configure your MCP client with endpoint `POST https://tokenbar.me/mcp` and header `Authorization: Bearer tbmcp_...`.
-3. Inspect or revoke at any time with `tokenbar mcp-token list` and `tokenbar mcp-token revoke <id>`.
+2. Configure your MCP client with endpoint `POST https://tokenbar.me/mcp` and header `Authorization: Bearer tbmcp_...` (use `MCP-Protocol-Version: 2026-07-28` to enable `server/discover` and SEP-3415 native SSE push/poll).
+3. Inspect or revoke at any time with `tokenbar mcp-token list` and `tokenbar mcp-token revoke <id>` (revocation terminates active SSE streams cleanly).
 
 ### File Artifacts (`v0.7b`)
 
