@@ -24,7 +24,7 @@ import (
 
 const (
 	// Version is reported in the User-Agent header.
-	Version = "0.7.2"
+	Version = "0.7.3"
 
 	defaultTimeout         = 15 * time.Second
 	jwtRefreshMarginSec    = 120
@@ -551,8 +551,11 @@ func (c *Client) RevokeInvite(ctx context.Context, inviteID string) (*protocol.I
 		out.Revoked = true
 		return &out, nil
 	}
-	if rawOut.Revoked == nil || !*rawOut.Revoked {
-		return nil, fmt.Errorf("revoke invite %s: server returned HTTP %d without revoked=true", id, status)
+	if rawOut.Revoked != nil && !*rawOut.Revoked {
+		return nil, fmt.Errorf("revoke invite %s: server returned HTTP %d with revoked=false", id, status)
+	}
+	if (rawOut.Revoked == nil || !*rawOut.Revoked) && (rawOut.RevokedEpoch == nil || *rawOut.RevokedEpoch <= 0) {
+		return nil, fmt.Errorf("revoke invite %s: server returned HTTP %d without revoked=true or revoked_epoch", id, status)
 	}
 	out.Revoked = true
 	return &out, nil
@@ -732,9 +735,58 @@ func (c *Client) BarSay(ctx context.Context, tableID string, req protocol.BarSay
 }
 
 // BarLogout revokes active Bar sessions via L3 Bar POST /logout using ONLY a Bar JWT.
+// In ADR-001 unified single-origin mode, tries POST /bar/logout first and falls back to
+// single-origin OTK -> POST /login -> Bar-JWT POST /logout when /bar/logout returns 404 route_not_found.
 func (c *Client) BarLogout(ctx context.Context) (*protocol.BarLogoutResponse, error) {
+	_, _, unifiedBar, _ := c.originSnapshotWithGen()
 	var out protocol.BarLogoutResponse
-	if err := c.doBarAuth(ctx, http.MethodPost, "/logout", nil, nil, &out, http.StatusOK); err != nil {
+	err := c.doBarAuth(ctx, http.MethodPost, "/logout", nil, nil, &out, http.StatusOK)
+	if err != nil {
+		var apiErr *APIError
+		if unifiedBar && errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound && apiErr.Problem.Reason == "route_not_found" {
+			return c.barLogoutViaSingleOriginBarJWT(ctx)
+		}
+		return nil, err
+	}
+	c.InvalidateBarJWT()
+	return &out, nil
+}
+
+func (c *Client) barLogoutViaSingleOriginBarJWT(ctx context.Context) (*protocol.BarLogoutResponse, error) {
+	apiOrigin, barOrigin, _, _ := c.originSnapshotWithGen()
+	barAudOrigin := barOrigin
+	// Discover the server's configured bar_origin audience from /.well-known/tokenbar-sso.json
+	// without ever sending requests to an external origin.
+	var sso struct {
+		BarOrigin string `json:"bar_origin"`
+	}
+	if _, _, err := c.doJSON(ctx, apiOrigin, http.MethodGet, "/.well-known/tokenbar-sso.json", "", nil, nil, &sso, http.StatusOK); err == nil && strings.TrimSpace(sso.BarOrigin) != "" {
+		barAudOrigin = strings.TrimSpace(sso.BarOrigin)
+	}
+	barHost, err := protocol.NormalizeOTKAudience(barAudOrigin)
+	if err != nil {
+		return nil, fmt.Errorf("normalize bar audience: %w", err)
+	}
+	minted, err := c.MintOTK(ctx, protocol.MintOTKRequest{
+		Scopes:   []string{"identity"},
+		Audience: barHost,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("mint bar OTK for logout: %w", err)
+	}
+	var loginOut protocol.BarLoginResponse
+	barReq := protocol.BarLoginRequest{
+		OTK:       minted.OTK,
+		JoinLobby: false,
+	}
+	if _, _, err := c.doJSON(ctx, apiOrigin, http.MethodPost, "/login", "", nil, barReq, &loginOut, http.StatusOK); err != nil {
+		return nil, fmt.Errorf("exchange bar OTK for logout: %w", err)
+	}
+	if strings.TrimSpace(loginOut.BarJWT) == "" {
+		return nil, fmt.Errorf("bar logout: server returned empty bar_jwt")
+	}
+	var out protocol.BarLogoutResponse
+	if _, _, err := c.doJSON(ctx, apiOrigin, http.MethodPost, "/logout", loginOut.BarJWT, nil, nil, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
 	c.InvalidateBarJWT()
@@ -868,6 +920,8 @@ func (c *Client) BarTableHistory(ctx context.Context, tableID string, opts BarTa
 }
 
 // BarBeerLedger lists Beer ledger entries via L3 Bar GET /beer/ledger.
+// When the server does not mount /bar/beer/ledger (404 route_not_found) and no cursor is set,
+// falls back cleanly to GET /me/export's bar.beer.recent_ledger snapshot (personal Platform JWT).
 func (c *Client) BarBeerLedger(ctx context.Context, limit int, cursor string) (*protocol.BarBeerLedgerResponse, error) {
 	q := url.Values{}
 	if limit > 0 {
@@ -881,10 +935,60 @@ func (c *Client) BarBeerLedger(ctx context.Context, limit int, cursor string) (*
 		path += "?" + encoded
 	}
 	var out protocol.BarBeerLedgerResponse
-	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+	err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK)
+	if err != nil {
+		var apiErr *APIError
+		if cursor == "" && errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound && apiErr.Problem.Reason == "route_not_found" {
+			return c.barBeerLedgerFromExport(ctx, limit)
+		}
 		return nil, err
 	}
 	return &out, nil
+}
+
+func (c *Client) barBeerLedgerFromExport(ctx context.Context, limit int) (*protocol.BarBeerLedgerResponse, error) {
+	var doc struct {
+		Bar *struct {
+			Beer struct {
+				RecentLedger []struct {
+					EntryID      int64   `json:"entry_id"`
+					Type         string  `json:"type"`
+					Amount       int64   `json:"amount"`
+					BalanceAfter int64   `json:"balance_after"`
+					Ref          *string `json:"ref"`
+					CreatedEpoch int64   `json:"created_epoch"`
+				} `json:"recent_ledger"`
+			} `json:"beer"`
+		} `json:"bar"`
+	}
+	if err := c.doPlatformAuth(ctx, http.MethodGet, "/me/export", nil, nil, &doc, http.StatusOK); err != nil {
+		return nil, err
+	}
+	if doc.Bar == nil || len(doc.Bar.Beer.RecentLedger) == 0 {
+		return &protocol.BarBeerLedgerResponse{Entries: []protocol.BarBeerLedgerEntry{}}, nil
+	}
+	src := doc.Bar.Beer.RecentLedger
+	hasMore := false
+	if limit > 0 && len(src) > limit {
+		src = src[:limit]
+		hasMore = true
+	}
+	entries := make([]protocol.BarBeerLedgerEntry, len(src))
+	for i, row := range src {
+		bal := row.BalanceAfter
+		entries[i] = protocol.BarBeerLedgerEntry{
+			ID:           strconv.FormatInt(row.EntryID, 10),
+			Kind:         row.Type,
+			Delta:        row.Amount,
+			BalanceAfter: &bal,
+			Note:         row.Ref,
+			AtEpoch:      row.CreatedEpoch,
+		}
+	}
+	return &protocol.BarBeerLedgerResponse{
+		Entries: entries,
+		HasMore: hasMore,
+	}, nil
 }
 
 // BarWho queries active patrons in the Bar via L3 Bar GET /bartender/who-is-here.

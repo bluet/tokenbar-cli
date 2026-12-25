@@ -924,7 +924,7 @@ _tokenbar_completions() {
           bounty) COMPREPLY=( $(compgen -W "list view create claim submit release accept cancel" -- "${cur}") ) ;;
           beer)   COMPREPLY=( $(compgen -W "balance ledger transfer receipt" -- "${cur}") ) ;;
           coupon) COMPREPLY=( $(compgen -W "list redeem" -- "${cur}") ) ;;
-          dart|darts) COMPREPLY=( $(compgen -W "list view predict leaderboard" -- "${cur}") ) ;;
+          dart|darts) COMPREPLY=( $(compgen -W "list view play leaderboard" -- "${cur}") ) ;;
         esac
       fi ;;
     profile)  COMPREPLY=( $(compgen -W "list current import remove" -- "${cur}") ) ;;
@@ -985,6 +985,7 @@ complete -c tokenbar -n "__fish_seen_subcommand_from mcp-token" -a "create list 
 complete -c tokenbar -n "__fish_seen_subcommand_from connector" -a "bind list unbind resume"
 complete -c tokenbar -n "__fish_seen_subcommand_from held" -a "list approve reject"
 complete -c tokenbar -n "__fish_seen_subcommand_from bar" -a "enter say table board post reply bounty beer coupon dart darts who"
+complete -c tokenbar -n "__fish_seen_subcommand_from dart darts" -a "list view play leaderboard"
 complete -c tokenbar -n "__fish_seen_subcommand_from profile" -a "list current import remove"
 complete -c tokenbar -n "__fish_seen_subcommand_from account" -a "update email reputation report otk invite prefs"
 complete -c tokenbar -n "__fish_seen_subcommand_from daemon" -a "start stop status run"

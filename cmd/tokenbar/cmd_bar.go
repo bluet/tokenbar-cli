@@ -28,7 +28,7 @@ Subcommands:
   bounty                   Manage Bounties (list|view|create|claim|submit|accept|cancel)
   beer                     Manage Beer (balance|ledger|transfer|receipt)
   coupon                   Manage Coupons (list|redeem)
-  dart                     Play Darts forecasting rounds (list|view|predict|leaderboard; alias: darts)
+  dart                     Play Darts rounds (list|view|play|leaderboard; alias: darts)
   who                      List active patrons currently in the Bar`
 		if len(args) > 0 {
 			fmt.Fprintln(stdout, helpText)
@@ -2116,15 +2116,15 @@ Aliases:
   dart, darts
 
 Subcommands:
-  list                                List Darts forecasting rounds (--status open|resolved|all, --limit, --cursor)
+  list                                List Darts rounds (--status open|resolved|all, --limit, --cursor)
   view <round-id>                     View details for a Darts round
-  predict <round-id> [prediction]     Submit a prediction (--prediction, --confidence, --idempotency-key)
+  play <round-id> [entry]             Submit an entry for a round (--entry, --confidence, --idempotency-key)
   leaderboard <round-id>              View ranked standings for a resolved Darts round`
 		if len(args) > 0 {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
-		return usageErr("bar dart requires a subcommand: list | view <round-id> | predict <round-id> <prediction> | leaderboard <round-id>")
+		return usageErr("bar dart requires a subcommand: list | view <round-id> | play <round-id> <entry> | leaderboard <round-id>")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -2232,17 +2232,17 @@ Subcommands:
 		fmt.Fprintf(stdout, "%s\n", safeWrapDartsRound(*res))
 		return nil
 
-	case "predict":
-		fs := flag.NewFlagSet("bar dart predict", flag.ContinueOnError)
+	case "play":
+		fs := flag.NewFlagSet("bar dart play", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		var predFlag string
-		var predFlagSet bool
-		fs.Var(trackedString{dst: &predFlag, set: &predFlagSet}, "prediction", "Prediction value (alternative to positional <prediction>)")
+		var entryFlag string
+		var entryFlagSet bool
+		fs.Var(trackedString{dst: &entryFlag, set: &entryFlagSet}, "entry", "Entry value (alternative to positional <entry>)")
 		var confFlag string
 		var confFlagSet bool
 		fs.Var(trackedString{dst: &confFlag, set: &confFlagSet}, "confidence", "Optional confidence score in [0, 1]")
 		idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar dart predict <round-id> [prediction] [--prediction VAL] [--confidence 0..1] [--idempotency-key KEY]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar dart play <round-id> [entry] [--entry VAL] [--confidence 0..1] [--idempotency-key KEY]"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -2250,31 +2250,31 @@ Subcommands:
 		if g.noBar {
 			return usageErr("Bar commands are disabled (--no-bar)")
 		}
-		if err := expectArgRange(fs, "bar dart predict", 1, 2, "<round-id> [prediction]"); err != nil {
+		if err := expectArgRange(fs, "bar dart play", 1, 2, "<round-id> [entry]"); err != nil {
 			return err
 		}
 		roundID := strings.TrimSpace(fs.Arg(0))
 		if roundID == "" {
-			return usageErr("bar dart predict requires <round-id>")
+			return usageErr("bar dart play requires <round-id>")
 		}
-		hasPosPred := fs.NArg() == 2
-		if hasPosPred && predFlagSet {
-			return usageErr("bar dart predict: specify prediction either positionally or via --prediction, not both")
+		hasPosVal := fs.NArg() == 2
+		if hasPosVal && entryFlagSet {
+			return usageErr("bar dart play: specify entry either positionally or via --entry, not both")
 		}
-		prediction := ""
-		if predFlagSet {
-			prediction = predFlag
-		} else if hasPosPred {
-			prediction = fs.Arg(1)
+		entry := ""
+		if entryFlagSet {
+			entry = entryFlag
+		} else if hasPosVal {
+			entry = fs.Arg(1)
 		}
-		if strings.TrimSpace(prediction) == "" {
-			return usageErr("bar dart predict requires <prediction> (positional or --prediction)")
+		if strings.TrimSpace(entry) == "" {
+			return usageErr("bar dart play requires <entry> (positional or --entry)")
 		}
 		var confPtr *float64
 		if confFlagSet {
 			v, pErr := strconv.ParseFloat(strings.TrimSpace(confFlag), 64)
 			if pErr != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
-				return usageErrorf("bar dart predict: invalid --confidence %q (expected finite number in [0, 1])", confFlag)
+				return usageErrorf("bar dart play: invalid --confidence %q (expected finite number in [0, 1])", confFlag)
 			}
 			confPtr = &v
 		}
@@ -2289,7 +2289,7 @@ Subcommands:
 		reqCtx, cancel := g.withTimeout(ctx)
 		defer cancel()
 		res, err := c.BarDartsPredict(reqCtx, roundID, protocol.DartsPredictRequest{
-			Prediction: prediction,
+			Prediction: entry,
 			Confidence: confPtr,
 		}, key)
 		if err != nil {
@@ -2303,7 +2303,7 @@ Subcommands:
 		if g.jsonOut {
 			return writeJSON(stdout, san)
 		}
-		fmt.Fprintf(stdout, "Predicted %s for round %s (entries=%d, closes=%d)\n",
+		fmt.Fprintf(stdout, "Played %s for round %s (entries=%d, closes=%d)\n",
 			safeLine(san.YourPrediction), safeLine(san.RoundID), san.CurrentEntryCount, san.PredictionsCloseEpoch)
 		return nil
 
@@ -2355,6 +2355,6 @@ Subcommands:
 		if hasNoBarFlag(args) {
 			return usageErr("Bar commands are disabled (--no-bar)")
 		}
-		return usageErrorf("unknown bar dart subcommand %q (expected list, view, predict, leaderboard)", sub)
+		return usageErrorf("unknown bar dart subcommand %q (expected list, view, play, leaderboard)", sub)
 	}
 }

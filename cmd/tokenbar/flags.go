@@ -753,7 +753,7 @@ var knownValueFlags = map[string]bool{
 	"reward-beer": true, "expires-in-hours": true, "claim-lease-hours": true,
 	"max-senders": true, "expires-in": true, "expires-days": true, "type": true,
 	"ready-timeout": true, "drain-timeout": true, "client": true,
-	"prediction": true, "confidence": true,
+	"entry": true, "confidence": true,
 }
 
 func scanBoolFlag(args []string, names ...string) bool {

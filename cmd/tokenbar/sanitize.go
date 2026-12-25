@@ -21,11 +21,7 @@ func isWriterTTY(w io.Writer) bool {
 	if !ok {
 		return false
 	}
-	st, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return (st.Mode() & os.ModeCharDevice) != 0
+	return isFileTTY(f)
 }
 
 // escapeTerminal escapes ANSI/OSC escape sequences, C0/C1 control characters (except '\n' and '\t'),

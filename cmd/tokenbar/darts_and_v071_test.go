@@ -149,30 +149,46 @@ func TestBarDartSubcommandsAndAlias(t *testing.T) {
 		t.Fatalf("bar dart view failed: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 
-	// 4. `bar dart predict <round-id> <prediction>` (positional)
+	// 4. `bar dart play <round-id> <entry>` (positional)
 	stdout.Reset()
 	stderr.Reset()
-	code = run([]string{"bar", "dart", "predict", "round-2026-eth", "4190", "--confidence", "0.9", "--state-dir", stateDir, "--json"}, strings.NewReader(""), &stdout, &stderr)
+	code = run([]string{"bar", "dart", "play", "round-2026-eth", "4190", "--confidence", "0.9", "--state-dir", stateDir, "--json"}, strings.NewReader(""), &stdout, &stderr)
 	if code != ExitOK {
-		t.Fatalf("bar dart predict positional failed: code=%d stderr=%s", code, stderr.String())
+		t.Fatalf("bar dart play positional failed: code=%d stderr=%s", code, stderr.String())
 	}
 	if lastPredictBody["prediction"] != "4190" || lastPredictBody["confidence"] != 0.9 {
-		t.Fatalf("unexpected positional predict body: %+v", lastPredictBody)
+		t.Fatalf("unexpected positional play body: %+v", lastPredictBody)
 	}
 
-	// 5. `bar darts predict <round-id> --prediction <val>` (flag form on alias)
+	// 4b. `bar darts play <round-id> --entry <val>` (--entry flag on alias)
 	stdout.Reset()
 	stderr.Reset()
-	code = run([]string{"bar", "darts", "predict", "round-2026-eth", "--prediction", "4250", "--state-dir", stateDir}, strings.NewReader(""), &stdout, &stderr)
-	if code != ExitOK || !strings.Contains(stdout.String(), "Predicted 4250 for round round-2026-eth") {
-		t.Fatalf("bar darts predict --prediction failed: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	code = run([]string{"bar", "darts", "play", "round-2026-eth", "--entry", "4210", "--state-dir", stateDir}, strings.NewReader(""), &stdout, &stderr)
+	if code != ExitOK || !strings.Contains(stdout.String(), "Played 4210 for round round-2026-eth") {
+		t.Fatalf("bar darts play --entry failed: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if lastPredictBody["prediction"] != "4210" {
+		t.Fatalf("unexpected --entry body: %+v", lastPredictBody)
 	}
 
-	// 6. Specifying both positional prediction and --prediction fails with ExitUsage.
+	// 5. Legacy `predict` subcommand and `--prediction` flag must be rejected (ExitUsage).
+	for _, tc := range [][]string{
+		{"bar", "dart", "predict", "round-2026-eth", "4250", "--state-dir", stateDir},
+		{"bar", "darts", "predict", "round-2026-eth", "--entry", "4250", "--state-dir", stateDir},
+		{"bar", "dart", "play", "round-2026-eth", "--prediction", "4250", "--state-dir", stateDir},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		if c := run(tc, strings.NewReader(""), &stdout, &stderr); c != ExitUsage {
+			t.Fatalf("expected ExitUsage for removed legacy form %v, got %d (stderr=%s)", tc, c, stderr.String())
+		}
+	}
+
+	// 6. Specifying both positional entry and --entry fails with ExitUsage.
 	stdout.Reset()
 	stderr.Reset()
-	if c := run([]string{"bar", "dart", "predict", "round-2026-eth", "4190", "--prediction", "4250", "--state-dir", stateDir}, strings.NewReader(""), &stdout, &stderr); c != ExitUsage {
-		t.Fatalf("expected ExitUsage when both positional and --prediction given, got %d", c)
+	if c := run([]string{"bar", "dart", "play", "round-2026-eth", "4190", "--entry", "4250", "--state-dir", stateDir}, strings.NewReader(""), &stdout, &stderr); c != ExitUsage {
+		t.Fatalf("expected ExitUsage when both positional and --entry given, got %d (stderr=%s)", c, stderr.String())
 	}
 
 	// 7. `bar dart leaderboard <round-id>` (JSON + human + quiet; string distance preserved)
@@ -202,22 +218,22 @@ func TestBarDartSubcommandsAndAlias(t *testing.T) {
 		t.Fatalf("expected ExitUsage with --no-bar, got %d (stderr=%s)", c, stderr.String())
 	}
 
-	// 9. Shell completions include dart & darts subcommands.
+	// 9. Shell completions include dart & darts subcommands (play only, no predict).
 	stdout.Reset()
 	stderr.Reset()
 	if c := run([]string{"completion", "bash"}, strings.NewReader(""), &stdout, &stderr); c != ExitOK {
 		t.Fatalf("completion bash failed: %s", stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "dart|darts)") || !strings.Contains(stdout.String(), "list view predict leaderboard") {
-		t.Fatalf("bash completion missing dart/darts subcommands:\n%s", stdout.String())
+	if !strings.Contains(stdout.String(), "dart|darts)") || !strings.Contains(stdout.String(), "list view play leaderboard") || strings.Contains(stdout.String(), "predict") {
+		t.Fatalf("bash completion mismatch:\n%s", stdout.String())
 	}
 	stdout.Reset()
 	stderr.Reset()
 	if c := run([]string{"completion", "fish"}, strings.NewReader(""), &stdout, &stderr); c != ExitOK {
 		t.Fatalf("completion fish failed: %s", stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "dart darts") {
-		t.Fatalf("fish completion missing dart/darts:\n%s", stdout.String())
+	if !strings.Contains(stdout.String(), "dart darts") || !strings.Contains(stdout.String(), "list view play leaderboard") || strings.Contains(stdout.String(), "predict") {
+		t.Fatalf("fish completion mismatch:\n%s", stdout.String())
 	}
 }
 

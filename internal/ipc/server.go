@@ -1511,18 +1511,18 @@ func (s *Server) dispatch(ctx context.Context, req RPCRequest, conn net.Conn, wr
 		san := protocol.SanitizeDartsRound(*res)
 		return san, nil
 
-	case "bar.darts_predict":
+	case "bar.darts_play":
 		var params struct {
 			RoundID        string   `json:"round_id"`
-			Prediction     string   `json:"prediction"`
+			Entry          string   `json:"entry"`
 			Confidence     *float64 `json:"confidence"`
 			IdempotencyKey string   `json:"idempotency_key"`
 		}
-		if len(req.Params) == 0 || json.Unmarshal(req.Params, &params) != nil || strings.TrimSpace(params.RoundID) == "" || strings.TrimSpace(params.Prediction) == "" {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "bar.darts_predict requires params.round_id and params.prediction"}
+		if len(req.Params) == 0 || json.Unmarshal(req.Params, &params) != nil || strings.TrimSpace(params.RoundID) == "" || strings.TrimSpace(params.Entry) == "" {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "bar.darts_play requires params.round_id and params.entry"}
 		}
 		res, err := s.cfg.Client.BarDartsPredict(ctx, params.RoundID, protocol.DartsPredictRequest{
-			Prediction: params.Prediction,
+			Prediction: params.Entry,
 			Confidence: params.Confidence,
 		}, params.IdempotencyKey)
 		if err != nil {

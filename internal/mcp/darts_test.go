@@ -160,13 +160,22 @@ func TestGroupedMCPBarDartsActions(t *testing.T) {
 		t.Fatalf("darts_get failed: err=%v res=%+v", err, res)
 	}
 
-	// darts_predict
+	// darts_play
 	res, err = session.CallTool(ctx, &sdkmcp.CallToolParams{
 		Name:      "tokenbar_bar",
-		Arguments: map[string]any{"action": "darts_predict", "round_id": "round-mcp-1", "prediction": "yes", "confidence": 0.8},
+		Arguments: map[string]any{"action": "darts_play", "round_id": "round-mcp-1", "entry": "yes", "confidence": 0.8},
 	})
 	if err != nil || res.IsError || !strings.Contains(firstText(t, res), `"your_prediction": "yes"`) {
-		t.Fatalf("darts_predict failed: err=%v res=%+v", err, res)
+		t.Fatalf("darts_play failed: err=%v res=%+v", err, res)
+	}
+
+	// Legacy darts_predict must be rejected cleanly (no backward-compat alias).
+	res, err = session.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name:      "tokenbar_bar",
+		Arguments: map[string]any{"action": "darts_predict", "round_id": "round-mcp-1", "entry": "yes"},
+	})
+	if err == nil && !res.IsError {
+		t.Fatalf("expected legacy action='darts_predict' to fail, got: %+v", res)
 	}
 
 	// darts_leaderboard

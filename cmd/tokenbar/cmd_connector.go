@@ -27,11 +27,7 @@ func isReaderTTY(r io.Reader) bool {
 	if !ok {
 		return false
 	}
-	st, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return (st.Mode() & os.ModeCharDevice) != 0
+	return isFileTTY(f)
 }
 
 var reArgvTelegramBotToken = regexp.MustCompile(`[0-9]{6,15}:[A-Za-z0-9_-]{20,}`)

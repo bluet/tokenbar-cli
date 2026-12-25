@@ -146,19 +146,19 @@ type BoardsToolArgs struct {
 	IdempotencyKey string  `json:"idempotency_key,omitempty" jsonschema:"For post_create or reply_create: optional Idempotency-Key."`
 }
 
-// BarToolArgs are the typed inputs for grouped tokenbar_bar (login | coupons_list | coupon_redeem | beer_transfer_get | darts_list | darts_get | darts_predict | darts_leaderboard).
+// BarToolArgs are the typed inputs for grouped tokenbar_bar (login | coupons_list | coupon_redeem | beer_transfer_get | darts_list | darts_get | darts_play | darts_leaderboard).
 type BarToolArgs struct {
-	Action         string   `json:"action" jsonschema:"Operation: login, coupons_list, coupon_redeem, beer_transfer_get, darts_list, darts_get, darts_predict, or darts_leaderboard."`
+	Action         string   `json:"action" jsonschema:"Operation: login, coupons_list, coupon_redeem, beer_transfer_get, darts_list, darts_get, darts_play, or darts_leaderboard."`
 	JoinLobby      bool     `json:"join_lobby,omitempty" jsonschema:"For login: also join the default lobby Table."`
 	CouponID       string   `json:"coupon_id,omitempty" jsonschema:"For coupon_redeem: coupon identifier (cpn_*)."`
-	IdempotencyKey string   `json:"idempotency_key,omitempty" jsonschema:"For coupon_redeem or darts_predict: optional Idempotency-Key."`
+	IdempotencyKey string   `json:"idempotency_key,omitempty" jsonschema:"For coupon_redeem or darts_play: optional Idempotency-Key."`
 	Key            string   `json:"key,omitempty" jsonschema:"For beer_transfer_get: Idempotency-Key used for POST /beer/transfer."`
 	Status         string   `json:"status,omitempty" jsonschema:"For darts_list: optional status filter (open, closed, resolved, or all)."`
 	Limit          int      `json:"limit,omitempty" jsonschema:"For darts_list: max rounds to return (1..200)."`
 	Cursor         string   `json:"cursor,omitempty" jsonschema:"For darts_list: pagination cursor."`
-	RoundID        string   `json:"round_id,omitempty" jsonschema:"For darts_get, darts_predict, or darts_leaderboard: Darts round identifier."`
-	Prediction     string   `json:"prediction,omitempty" jsonschema:"For darts_predict: numeric decimal string or exact enum option."`
-	Confidence     *float64 `json:"confidence,omitempty" jsonschema:"For darts_predict: optional confidence score in [0, 1]."`
+	RoundID        string   `json:"round_id,omitempty" jsonschema:"For darts_get, darts_play, or darts_leaderboard: Darts round identifier."`
+	Entry          string   `json:"entry,omitempty" jsonschema:"For darts_play: numeric decimal string or exact enum option."`
+	Confidence     *float64 `json:"confidence,omitempty" jsonschema:"For darts_play: optional confidence score in [0, 1]."`
 }
 
 // ---------------------------------------------------------------------------
@@ -826,10 +826,10 @@ func (s *Server) registerGroupedTools() {
 		}
 	})
 
-	// 16. tokenbar_bar (login | coupons_list | coupon_redeem | beer_transfer_get | darts_list | darts_get | darts_predict | darts_leaderboard)
+	// 16. tokenbar_bar (login | coupons_list | coupon_redeem | beer_transfer_get | darts_list | darts_get | darts_play | darts_leaderboard)
 	sdkmcp.AddTool(s.sdk, &sdkmcp.Tool{
 		Name:        "tokenbar_bar",
-		Description: "Bar session, coupons, transfer receipts, and Darts forecasting rounds (L3 Bar): action='login', 'coupons_list', 'coupon_redeem', 'beer_transfer_get', 'darts_list', 'darts_get', 'darts_predict', or 'darts_leaderboard'. Untrusted text is neutralized and wrapped.",
+		Description: "Bar session, coupons, transfer receipts, and Darts rounds (L3 Bar): action='login', 'coupons_list', 'coupon_redeem', 'beer_transfer_get', 'darts_list', 'darts_get', 'darts_play', or 'darts_leaderboard'. Untrusted text is neutralized and wrapped.",
 		Annotations: &sdkmcp.ToolAnnotations{
 			Title:           "Bar Session, Coupons & Darts",
 			ReadOnlyHint:    false,
@@ -886,13 +886,13 @@ func (s *Server) registerGroupedTools() {
 				return nil, nil, redactErr(err)
 			}
 			return textToolResult(formatDartsRoundForModel(res)), nil, nil
-		case "darts_predict":
-			if strings.TrimSpace(args.RoundID) == "" || strings.TrimSpace(args.Prediction) == "" {
-				return nil, nil, errors.New("tokenbar_bar action='darts_predict' requires 'round_id' and 'prediction'")
+		case "darts_play":
+			if strings.TrimSpace(args.RoundID) == "" || strings.TrimSpace(args.Entry) == "" {
+				return nil, nil, errors.New("tokenbar_bar action='darts_play' requires 'round_id' and 'entry'")
 			}
-			res, err := s.backend.BarDartsPredict(ctx, BarDartsPredictArgs{
+			res, err := s.backend.BarDartsPlay(ctx, BarDartsPlayArgs{
 				RoundID:        args.RoundID,
-				Prediction:     args.Prediction,
+				Entry:          args.Entry,
 				Confidence:     args.Confidence,
 				IdempotencyKey: args.IdempotencyKey,
 			})
@@ -911,7 +911,7 @@ func (s *Server) registerGroupedTools() {
 			}
 			return textToolResult(formatDartsLeaderboardForModel(res)), nil, nil
 		default:
-			return nil, nil, fmt.Errorf("tokenbar_bar: unsupported action %q (expected 'login', 'coupons_list', 'coupon_redeem', 'beer_transfer_get', 'darts_list', 'darts_get', 'darts_predict', or 'darts_leaderboard')", action)
+			return nil, nil, fmt.Errorf("tokenbar_bar: unsupported action %q (expected 'login', 'coupons_list', 'coupon_redeem', 'beer_transfer_get', 'darts_list', 'darts_get', 'darts_play', or 'darts_leaderboard')", action)
 		}
 	})
 	}

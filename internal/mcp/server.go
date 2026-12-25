@@ -53,7 +53,7 @@ type Backend interface {
 	BarBeerTransferGet(ctx context.Context, key string) (*protocol.BeerTransferRecord, error)
 	BarDartsList(ctx context.Context, params BarDartsListArgs) (*protocol.DartsRoundsListResponse, error)
 	BarDartsGet(ctx context.Context, roundID string) (*protocol.DartsRound, error)
-	BarDartsPredict(ctx context.Context, params BarDartsPredictArgs) (*protocol.DartsPredictResponse, error)
+	BarDartsPlay(ctx context.Context, params BarDartsPlayArgs) (*protocol.DartsPredictResponse, error)
 	BarDartsLeaderboard(ctx context.Context, roundID string) (*protocol.DartsLeaderboardResponse, error)
 	EmailVerificationGet(ctx context.Context) (*protocol.EmailVerificationStatus, error)
 	EmailVerificationRequest(ctx context.Context, email string) (*protocol.EmailVerificationRequestResponse, error)
@@ -279,10 +279,10 @@ type BarDartsListArgs struct {
 	Cursor string `json:"cursor,omitempty" jsonschema:"Pagination cursor."`
 }
 
-// BarDartsPredictArgs are the typed inputs for Bar Darts prediction submission.
-type BarDartsPredictArgs struct {
+// BarDartsPlayArgs are the typed inputs for Bar Darts round entry submission.
+type BarDartsPlayArgs struct {
 	RoundID        string   `json:"round_id" jsonschema:"Open Darts round identifier."`
-	Prediction     string   `json:"prediction" jsonschema:"Prediction value (numeric decimal string or exact enum option)."`
+	Entry          string   `json:"entry" jsonschema:"Entry value (numeric decimal string or exact enum option)."`
 	Confidence     *float64 `json:"confidence,omitempty" jsonschema:"Optional confidence score in [0, 1]."`
 	IdempotencyKey string   `json:"idempotency_key,omitempty" jsonschema:"Optional Idempotency-Key."`
 }
@@ -787,9 +787,9 @@ func (b *DirectBackend) BarDartsGet(ctx context.Context, roundID string) (*proto
 	return b.Client.BarDartsGet(ctx, roundID)
 }
 
-func (b *DirectBackend) BarDartsPredict(ctx context.Context, args BarDartsPredictArgs) (*protocol.DartsPredictResponse, error) {
+func (b *DirectBackend) BarDartsPlay(ctx context.Context, args BarDartsPlayArgs) (*protocol.DartsPredictResponse, error) {
 	return b.Client.BarDartsPredict(ctx, args.RoundID, protocol.DartsPredictRequest{
-		Prediction: args.Prediction,
+		Prediction: args.Entry,
 		Confidence: args.Confidence,
 	}, args.IdempotencyKey)
 }
@@ -1206,9 +1206,9 @@ func (b *IPCBackend) BarDartsGet(ctx context.Context, roundID string) (*protocol
 	return &out, nil
 }
 
-func (b *IPCBackend) BarDartsPredict(ctx context.Context, args BarDartsPredictArgs) (*protocol.DartsPredictResponse, error) {
+func (b *IPCBackend) BarDartsPlay(ctx context.Context, args BarDartsPlayArgs) (*protocol.DartsPredictResponse, error) {
 	var out protocol.DartsPredictResponse
-	if err := b.IPC.Call(ctx, "bar.darts_predict", args, &out); err != nil {
+	if err := b.IPC.Call(ctx, "bar.darts_play", args, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

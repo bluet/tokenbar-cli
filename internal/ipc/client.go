@@ -291,6 +291,12 @@ func AttachBridge(ctx context.Context, socketPath, capabilityToken, clientName s
 			line, err := ReadNDJSONLine(inReader, MaxLineBytes)
 			if err != nil {
 				if errors.Is(err, io.EOF) {
+					// Half-close the write side so the daemon finishes any in-flight RPCs,
+					// flushes their responses to stdout, and then closes the socket cleanly.
+					if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+						_ = cw.CloseWrite()
+						return
+					}
 					errCh <- nil
 					return
 				}

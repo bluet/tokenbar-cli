@@ -190,7 +190,7 @@
             "bar.board_reply_delete",
             "bar.darts_list",
             "bar.darts_get",
-            "bar.darts_predict",
+            "bar.darts_play",
             "bar.darts_leaderboard",
             "stream.status",
             "stream.subscribe",
@@ -401,8 +401,8 @@
           "then": { "required": ["params"], "properties": { "params": { "$ref": "#/$defs/BarDartsRoundIDParams" } } }
         },
         {
-          "if": { "properties": { "method": { "const": "bar.darts_predict" } } },
-          "then": { "required": ["params"], "properties": { "params": { "$ref": "#/$defs/BarDartsPredictParams" } } }
+          "if": { "properties": { "method": { "const": "bar.darts_play" } } },
+          "then": { "required": ["params"], "properties": { "params": { "$ref": "#/$defs/BarDartsPlayParams" } } }
         },
         {
           "if": { "properties": { "method": { "const": "bar.darts_leaderboard" } } },
@@ -910,12 +910,12 @@
       },
       "additionalProperties": false
     },
-    "BarDartsPredictParams": {
+    "BarDartsPlayParams": {
       "type": "object",
-      "required": ["round_id", "prediction"],
+      "required": ["round_id", "entry"],
       "properties": {
         "round_id": { "type": "string", "minLength": 1 },
-        "prediction": { "type": "string", "minLength": 1 },
+        "entry": { "type": "string", "minLength": 1 },
         "confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
         "idempotency_key": { "type": "string", "maxLength": 255 }
       },
