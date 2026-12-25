@@ -108,12 +108,32 @@ func TestBarDartsUnifiedSingleOrigin(t *testing.T) {
 						"rank":            1,
 						"contact_ref":     "alice@id.tokenbar.me",
 						"display_handle":  "alice",
-						"prediction":      "101",
+						"prediction":      "1.0700",
 						"confidence":      0.8,
 						"submitted_epoch": 1789990000,
-						"distance":        1.0,
+						"distance":        "0.0005",
 						"winner":          true,
 						"prize_beer":      10,
+					},
+					{
+						"rank":            2,
+						"contact_ref":     "bob@id.tokenbar.me",
+						"display_handle":  "bob",
+						"prediction":      "1.0688",
+						"confidence":      nil,
+						"submitted_epoch": 1789990100,
+						"distance":        0.0007,
+						"winner":          false,
+						"prize_beer":      0,
+					},
+					{
+						"rank":            3,
+						"prediction":      "1.0500",
+						"confidence":      nil,
+						"submitted_epoch": 1789990200,
+						"distance":        nil,
+						"winner":          false,
+						"prize_beer":      0,
 					},
 				},
 			})
@@ -205,12 +225,21 @@ func TestBarDartsUnifiedSingleOrigin(t *testing.T) {
 		t.Fatalf("expected ErrInvalidInput for out-of-range confidence, got %v", err)
 	}
 
-	// Leaderboard.
+	// Leaderboard (verifies canonical string distance "0.0005", numeric fallback 0.0007, and null).
 	lb, err := c.BarDartsLeaderboard(ctx, "round-2026-done")
 	if err != nil {
 		t.Fatalf("BarDartsLeaderboard: %v", err)
 	}
-	if lb.RoundID != "round-2026-done" || len(lb.Predictions) != 1 || !lb.Predictions[0].Winner {
+	if lb.RoundID != "round-2026-done" || len(lb.Predictions) != 3 || !lb.Predictions[0].Winner {
 		t.Fatalf("unexpected leaderboard: %+v", lb)
+	}
+	if lb.Predictions[0].Distance == nil || string(*lb.Predictions[0].Distance) != "0.0005" {
+		t.Fatalf("expected string distance 0.0005, got %v", lb.Predictions[0].Distance)
+	}
+	if lb.Predictions[1].Distance == nil || string(*lb.Predictions[1].Distance) != "0.0007" {
+		t.Fatalf("expected numeric distance 0.0007, got %v", lb.Predictions[1].Distance)
+	}
+	if lb.Predictions[2].Distance != nil {
+		t.Fatalf("expected nil distance, got %v", *lb.Predictions[2].Distance)
 	}
 }

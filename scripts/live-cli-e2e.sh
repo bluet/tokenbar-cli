@@ -333,6 +333,35 @@ print(f"  bar dart view ok: id={d['id']} status={d.get('status')} entries={d.get
 PY
 fi
 
+# Verify bar darts leaderboard on a real resolved round (string distance wire contract, v0.7.2 regression).
+RESOLVED_DART_ID="$(python3 - "${BAR_DARTS_ALIAS_OUT}" <<'PY'
+import json, sys
+rounds = json.loads(sys.argv[1]).get("rounds") or []
+for r in rounds:
+    if r.get("status") == "resolved":
+        print(r["id"])
+        break
+PY
+)"
+if [ -z "${RESOLVED_DART_ID}" ] && [ "${ORIGIN}" = "https://tokenbar.me" ]; then
+  RESOLVED_DART_ID="eurusd-2026-12-24"
+fi
+if [ -n "${RESOLVED_DART_ID}" ]; then
+  BAR_DART_LB_OUT="$(run_alice bar darts leaderboard "${RESOLVED_DART_ID}" --json)"
+  BAR_DART_LB_TXT="$(run_alice bar darts leaderboard "${RESOLVED_DART_ID}")"
+  python3 - "${RESOLVED_DART_ID}" "${BAR_DART_LB_OUT}" "${BAR_DART_LB_TXT}" <<'PY'
+import json, sys
+rid, raw, txt = sys.argv[1], sys.argv[2], sys.argv[3]
+d = json.loads(raw)
+assert d.get("round_id") == rid, f"leaderboard round_id mismatch: {d}"
+preds = d.get("predictions") or []
+assert isinstance(preds, list) and len(preds) >= 1, f"expected predictions: {d}"
+assert isinstance(preds[0].get("distance"), str), f"expected exact decimal string distance: {preds[0]}"
+assert f"distance={preds[0]['distance']}" in txt, f"human leaderboard missing distance: {txt}"
+print(f"  bar darts leaderboard ok: round={rid} outcome={d.get('outcome')} entries={len(preds)} top_distance={preds[0]['distance']}")
+PY
+fi
+
 # Verify legacy v0.5 credentials.json (no "origin" field) works with both default origin and explicit --origin.
 LEGACY_CREDS="${WORK_DIR}/legacy-v05-credentials.json"
 python3 - "${HOME_ALICE}/.tokenbar/profiles/default/credentials.json" "${LEGACY_CREDS}" <<'PY'

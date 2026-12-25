@@ -91,7 +91,7 @@ func TestBarDartSubcommandsAndAlias(t *testing.T) {
 						"prediction":      "4190",
 						"confidence":      0.9,
 						"submitted_epoch": 1789990000,
-						"distance":        10.0,
+						"distance":        "0.0017",
 						"winner":          true,
 						"prize_beer":      10,
 					},
@@ -175,12 +175,18 @@ func TestBarDartSubcommandsAndAlias(t *testing.T) {
 		t.Fatalf("expected ExitUsage when both positional and --prediction given, got %d", c)
 	}
 
-	// 7. `bar dart leaderboard <round-id>` (JSON + quiet + human)
+	// 7. `bar dart leaderboard <round-id>` (JSON + human + quiet; string distance preserved)
 	stdout.Reset()
 	stderr.Reset()
 	code = run([]string{"bar", "dart", "leaderboard", "round-2026-eth", "--state-dir", stateDir, "--json"}, strings.NewReader(""), &stdout, &stderr)
-	if code != ExitOK || !strings.Contains(stdout.String(), `"outcome": "4200"`) {
+	if code != ExitOK || !strings.Contains(stdout.String(), `"outcome": "4200"`) || !strings.Contains(stdout.String(), `"distance": "0.0017"`) {
 		t.Fatalf("bar dart leaderboard --json failed: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{"bar", "darts", "leaderboard", "round-2026-eth", "--state-dir", stateDir}, strings.NewReader(""), &stdout, &stderr)
+	if code != ExitOK || !strings.Contains(stdout.String(), "distance=0.0017") {
+		t.Fatalf("bar darts leaderboard human failed: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 	stdout.Reset()
 	stderr.Reset()

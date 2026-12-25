@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/bluet/tokenbar-cli/main/scripts/install.sh | sh
 #
 # Environment overrides:
-#   TOKENBAR_VERSION             Release version (e.g. 0.7.1; default: 0.7.1)
+#   TOKENBAR_VERSION             Release version (e.g. 0.7.2; default: 0.7.2)
 #   TOKENBAR_REPO                GitHub owner/repo (default: bluet/tokenbar-cli)
 #   TOKENBAR_INSTALL_DIR         Destination directory (default: $HOME/.local/bin)
 #   TOKENBAR_BASE_URL            Custom release download base URL (HTTPS only unless TOKENBAR_INSTALL_ALLOW_FILE=1)
@@ -12,7 +12,7 @@
 set -eu
 
 REPO="${TOKENBAR_REPO:-bluet/tokenbar-cli}"
-VERSION="${TOKENBAR_VERSION:-0.7.1}"
+VERSION="${TOKENBAR_VERSION:-0.7.2}"
 VERSION="${VERSION#v}"
 INSTALL_DIR="${TOKENBAR_INSTALL_DIR:-${HOME}/.local/bin}"
 ALLOW_FILE="${TOKENBAR_INSTALL_ALLOW_FILE:-0}"

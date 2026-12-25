@@ -1074,6 +1074,10 @@ func SanitizeDartsLeaderboard(lb DartsLeaderboardResponse) DartsLeaderboardRespo
 			p.ContactRef = Neutralize(p.ContactRef)
 			p.DisplayHandle = Neutralize(p.DisplayHandle)
 			p.Prediction = Neutralize(p.Prediction)
+			if p.Distance != nil {
+				clean := DecimalString(Neutralize(string(*p.Distance)))
+				p.Distance = &clean
+			}
 			preds[i] = p
 		}
 		lb.Predictions = preds
@@ -1140,8 +1144,8 @@ func WrapUntrustedDartsLeaderboard(lb DartsLeaderboardResponse) string {
 				parts = append(parts, OneLine(who, 120))
 			}
 			parts = append(parts, "prediction="+OneLine(p.Prediction, 128))
-			if p.Distance != nil {
-				parts = append(parts, fmt.Sprintf("distance=%g", *p.Distance))
+			if p.Distance != nil && string(*p.Distance) != "" {
+				parts = append(parts, "distance="+OneLine(string(*p.Distance), 64))
 			}
 			if p.Winner {
 				parts = append(parts, fmt.Sprintf("WINNER (+%d Beer)", p.PrizeBeer))

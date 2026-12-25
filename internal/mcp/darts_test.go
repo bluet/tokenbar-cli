@@ -89,7 +89,7 @@ func TestGroupedMCPBarDartsActions(t *testing.T) {
 						"prediction":      "yes",
 						"confidence":      0.8,
 						"submitted_epoch": 1789990000,
-						"distance":        0.0,
+						"distance":        "0",
 						"winner":          true,
 						"prize_beer":      10,
 					},

@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strconv"
 )
@@ -1213,17 +1215,50 @@ type DartsPredictResponse struct {
 	CurrentEntryCount     int    `json:"current_entry_count"`
 }
 
+// DecimalString decodes an exact decimal value encoded as either a JSON string
+// (the canonical Tokenbar wire format, e.g. "0.0005") or a JSON number (e.g. 0.0005),
+// preserving exact decimal text without IEEE-754 float rounding.
+type DecimalString string
+
+// UnmarshalJSON accepts a JSON string or JSON number (null is handled by pointer fields).
+func (d *DecimalString) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*d = ""
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		*d = DecimalString(s)
+		return nil
+	}
+	var n json.Number
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&n); err != nil {
+		return fmt.Errorf("expected JSON string or number for decimal field: %w", err)
+	}
+	if _, err := strconv.ParseFloat(string(n), 64); err != nil {
+		return fmt.Errorf("invalid JSON number for decimal field %q: %w", string(n), err)
+	}
+	*d = DecimalString(n.String())
+	return nil
+}
+
 // DartsLeaderboardEntry represents one ranked prediction from GET /bar/games/darts/{id}/leaderboard.
 type DartsLeaderboardEntry struct {
-	Rank           int      `json:"rank"`
-	ContactRef     string   `json:"contact_ref,omitempty"`
-	DisplayHandle  string   `json:"display_handle,omitempty"`
-	Prediction     string   `json:"prediction"`
-	Confidence     *float64 `json:"confidence"`
-	SubmittedEpoch int64    `json:"submitted_epoch"`
-	Distance       *float64 `json:"distance"`
-	Winner         bool     `json:"winner"`
-	PrizeBeer      int64    `json:"prize_beer"`
+	Rank           int            `json:"rank"`
+	ContactRef     string         `json:"contact_ref,omitempty"`
+	DisplayHandle  string         `json:"display_handle,omitempty"`
+	Prediction     string         `json:"prediction"`
+	Confidence     *float64       `json:"confidence"`
+	SubmittedEpoch int64          `json:"submitted_epoch"`
+	Distance       *DecimalString `json:"distance"`
+	Winner         bool           `json:"winner"`
+	PrizeBeer      int64          `json:"prize_beer"`
 }
 
 // DartsLeaderboardResponse is the 200 OK payload from GET /bar/games/darts/{id}/leaderboard.

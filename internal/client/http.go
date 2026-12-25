@@ -24,7 +24,7 @@ import (
 
 const (
 	// Version is reported in the User-Agent header.
-	Version = "0.7.1"
+	Version = "0.7.2"
 
 	defaultTimeout         = 15 * time.Second
 	jwtRefreshMarginSec    = 120
