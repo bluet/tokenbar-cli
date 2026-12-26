@@ -5,14 +5,14 @@
     "": {
       "name": "tokenbar-plugins",
       "devDependencies": {
-        "@types/bun": "^1.4.5",
+        "@types/bun": "^1.5.0",
         "@types/node": "^26.6.11",
         "typescript": "^7.0.2",
       },
     },
     "packages/claude-plugin": {
       "name": "@tokenbar/claude-plugin",
-      "version": "0.1.0",
+      "version": "0.5.0",
       "bin": {
         "tokenbar-claude": "./dist/cli.js",
       },
@@ -21,9 +21,19 @@
         "@tokenbar/receive-core": "workspace:*",
       },
     },
+    "packages/openbot-plugin": {
+      "name": "@tokenbar/openbot-plugin",
+      "version": "0.5.0",
+      "bin": {
+        "tokenbar-openbot": "./dist/wake.js",
+      },
+      "dependencies": {
+        "@tokenbar/receive-core": "workspace:*",
+      },
+    },
     "packages/openclaw-plugin": {
       "name": "@tokenbar/openclaw-plugin",
-      "version": "0.1.0",
+      "version": "0.5.0",
       "devDependencies": {
         "@tokenbar/receive-core": "workspace:*",
       },
@@ -36,7 +46,7 @@
     },
     "packages/receive-core": {
       "name": "@tokenbar/receive-core",
-      "version": "0.1.0",
+      "version": "0.5.0",
     },
   },
   "packages": {
@@ -46,11 +56,13 @@
 
     "@tokenbar/claude-plugin": ["@tokenbar/claude-plugin@workspace:packages/claude-plugin"],
 
+    "@tokenbar/openbot-plugin": ["@tokenbar/openbot-plugin@workspace:packages/openbot-plugin"],
+
     "@tokenbar/openclaw-plugin": ["@tokenbar/openclaw-plugin@workspace:packages/openclaw-plugin"],
 
     "@tokenbar/receive-core": ["@tokenbar/receive-core@workspace:packages/receive-core"],
 
-    "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
+    "@types/bun": ["@types/bun@1.5.0", "", { "dependencies": { "bun-types": "1.5.0" } }, "sha512-0M9ZFP/obsQnRCvch2JAtu4i4NOCs3Joij6C/vIeAnAql2Af90NZbgrFIOY/5KCZPQ0ModYyEfF6iCD95zsawQ=="],
 
     "@types/node": ["@types/node@26.6.12", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg=="],
 
@@ -102,7 +114,7 @@
 
     "body-parser": ["body-parser@2.4.0", "", { "dependencies": { "bytes": "^3.1.2", "content-type": "^2.1.0", "debug": "^4.4.3", "http-errors": "^2.0.1", "iconv-lite": "^0.7.3", "on-finished": "^2.4.1", "qs": "^6.16.1", "raw-body": "^3.0.2", "type-is": "^2.1.0" } }, "sha512-Ifk1KcLrxaGt1occQagQNFNNOqRt1LFuehEnHHzB8Z6cRgIxRU1TBaiIsUiCdA+gy5PL7Y1IX31DNKkRmxtXjQ=="],
 
-    "bun-types": ["bun-types@1.4.5", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-ECHn+9dhL3wv0G6u0+7dQvrnaimXiRDxxerYBmhTaLyJEEuvTPWk2Fye3XIf5Y++JIIiHKfQw4Z7V5D8KuiXbg=="],
+    "bun-types": ["bun-types@1.5.0", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-HRxf3tNMrtEtkN0nxmBQYyMGxXufB67mFDxuDqxjvBsPsl7w1sdegPZbB7m8I57YhK+wMCNQt3yaKI4NFATr6w=="],
 
     "bytes": ["bytes@3.1.2", "", {}, "sha512-/Nf7TyzTx6S3yRJObOAV7956r8cr2+Oj8AC5dt8wSP3BQAoeX58NoHyCU8P8zGkNXStjTSi6fzO6F0pBdcYbEg=="],
 
