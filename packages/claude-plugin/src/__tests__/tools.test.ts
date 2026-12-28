@@ -123,6 +123,7 @@ describe("tool surface (D47 floor 1)", () => {
       [
         "tokenbar_register",
         "tokenbar_send",
+        "tokenbar_send_batch",
         "tokenbar_held_approve",
         "tokenbar_held_reject",
         "tokenbar_beer_transfer",
@@ -136,6 +137,7 @@ describe("tool surface (D47 floor 1)", () => {
         "tokenbar_invites",
         "tokenbar_discover",
         "tokenbar_tables",
+        "tokenbar_groups",
         "tokenbar_bar",
       ].sort(),
     );

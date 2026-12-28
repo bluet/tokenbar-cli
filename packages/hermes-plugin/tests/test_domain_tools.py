@@ -23,10 +23,11 @@ import yaml
 
 from tbtest import PEER, PLUGIN_DIR, STRANGER, text_mod, tools_mod
 
-STANDALONE = ("tokenbar_send", "tokenbar_held_approve", "tokenbar_held_reject", "tokenbar_beer_transfer",
-              "tokenbar_otk_create", "tokenbar_account_delete", "tokenbar_approval_tighten", "tokenbar_account_register")
+STANDALONE = ("tokenbar_send", "tokenbar_send_batch", "tokenbar_held_approve", "tokenbar_held_reject",
+              "tokenbar_beer_transfer", "tokenbar_otk_create", "tokenbar_account_delete",
+              "tokenbar_approval_tighten", "tokenbar_account_register")
 DOMAINS = ("tokenbar_inbox", "tokenbar_account", "tokenbar_policy", "tokenbar_invites", "tokenbar_discover",
-           "tokenbar_tables")
+           "tokenbar_tables", "tokenbar_groups", "tokenbar_bar")
 PLACES = {
     "peer": PEER,
     "notices": text_mod.NOTICES_CHAT_ID,
@@ -59,7 +60,7 @@ def _gate_says(internal: str, args: dict):
 # ── (1) the registered surface ───────────────────────────────────────────────────────────────────────
 
 def test_fourteen_tools_are_registered_in_order_and_the_manifest_lists_the_same():
-    assert len(tools_mod.TOOL_NAMES) == 14 and len(set(tools_mod.TOOL_NAMES)) == 14
+    assert len(tools_mod.TOOL_NAMES) == 17 and len(set(tools_mod.TOOL_NAMES)) == 17
     assert set(tools_mod.TOOL_NAMES) == set(STANDALONE) | set(DOMAINS)
     assert tools_mod.STANDALONE_TOOL_NAMES == STANDALONE and tools_mod.DOMAIN_TOOL_NAMES == DOMAINS
     assert list(tools_mod.TOOLS) == list(tools_mod.TOOL_NAMES)
@@ -74,8 +75,8 @@ def test_fourteen_tools_are_registered_in_order_and_the_manifest_lists_the_same(
     manifest = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text())
     assert manifest["provides_tools"] == list(tools_mod.TOOL_NAMES)
     internal_only = set(tools_mod.ACTION_NAMES) - set(tools_mod.TOOL_NAMES)
-    # 45 internal tools: the eight standalone ones and tokenbar_inbox keep their names; the other 36 are actions only.
-    assert len(tools_mod.ACTION_NAMES) == 45 and len(internal_only) == 36
+    # 60 internal tools: the nine standalone ones and tokenbar_inbox keep their names; the other 50 are actions only.
+    assert len(tools_mod.ACTION_NAMES) == 60 and len(internal_only) == 50
     assert not internal_only & {t["name"] for t in seen}
     for t in seen:
         params = t["schema"]["parameters"]
@@ -98,13 +99,13 @@ def test_the_registered_schemas_are_much_smaller_than_the_former_surface():
 
 def test_every_internal_tool_is_one_action_or_a_standalone_tool_exactly_once():
     actions = [internal for acts in text_mod.DOMAIN_ACTIONS.values() for internal in acts.values()]
-    assert len(actions) == len(set(actions)) == 37
+    assert len(actions) == len(set(actions)) == 51
     assert set(actions) | set(STANDALONE) == set(tools_mod.ACTION_NAMES)
     assert not set(actions) & (set(STANDALONE) - {"tokenbar_inbox"})
     assert set(tools_mod.ACTION_TOOLS) == set(tools_mod.ACTION_NAMES)
     assert set(text_mod.DOMAIN_ACTIONS["tokenbar_tables"].values()) == set(tools_mod.rc.TABLE_TOOL_NAMES)
     assert text_mod.DOMAIN_DEFAULT_ACTION == {"tokenbar_inbox": "unread", "tokenbar_account": "whoami"}
-    assert "tokenbar_bar" not in tools_mod.TOOL_NAMES  # no darts or coupon tool exists to consolidate
+    assert "tokenbar_groups" in tools_mod.TOOL_NAMES and "tokenbar_bar" in tools_mod.TOOL_NAMES
 
 
 # ── (3) and (4) every action in every place ──────────────────────────────────────────────────────────

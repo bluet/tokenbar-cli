@@ -39,6 +39,7 @@ const CONFIRM = { "anthropic/requiresUserInteraction": true };
 const MANIFEST = [
   "tokenbar_register",
   "tokenbar_send",
+  "tokenbar_send_batch",
   "tokenbar_held_approve",
   "tokenbar_held_reject",
   "tokenbar_beer_transfer",
@@ -52,6 +53,7 @@ const MANIFEST = [
   "tokenbar_invites",
   "tokenbar_discover",
   "tokenbar_tables",
+  "tokenbar_groups",
   "tokenbar_bar",
 ];
 
@@ -136,19 +138,19 @@ async function connect(approval: "human" | "agent", clientName: string) {
 const LEGACY = new RegExp(`(?<![A-Za-z0-9._+@/-])(${Object.keys(LEGACY_TOOL_ACTIONS).join("|")})(?![A-Za-z0-9_]|[A-Za-z0-9._+-]*@)`);
 
 describe("the sixteen-tool contract", () => {
-  it("tools/list shows exactly the sixteen names, in order, in both modes; the 48 granular tools of before became 16", async () => {
+  it("tools/list shows exactly the eighteen names, in order, in both modes; all 64 granular tools map cleanly", async () => {
     expect([...TOOL_NAMES] as string[]).toEqual(MANIFEST);
     expect([...DOMAIN_TOOL_NAMES] as string[]).toEqual(MANIFEST);
-    expect(GRANULAR_TOOL_NAMES).toHaveLength(51);
+    expect(GRANULAR_TOOL_NAMES).toHaveLength(64);
     for (const approval of ["human", "agent"] as const) {
       const { client } = await connect(approval, CLAUDE_CODE_CLIENT_NAME);
       expect((await client.listTools()).tools.map((t) => t.name)).toEqual(MANIFEST);
     }
-    // Every granular name of before is one action of one domain tool, or one of the nine standalone tools.
+    // Every granular name is one action of one domain tool, or one of the ten standalone tools.
     const covered = new Set<string>([...STANDALONE_TOOL_NAMES, ...ACTION_TOOL_NAMES.flatMap((t) => Object.values(DOMAIN_ACTIONS[t]) as string[])]);
     expect([...covered].sort()).toEqual([...GRANULAR_TOOL_NAMES].sort());
-    // 51 granular names: 9 standalone, tokenbar_inbox (kept: now the inbox domain, unread by default), 41 renamed.
-    expect(Object.keys(LEGACY_TOOL_ACTIONS)).toHaveLength(41);
+    // 64 granular names: 10 standalone, tokenbar_inbox (kept: now the inbox domain, unread by default), 53 renamed.
+    expect(Object.keys(LEGACY_TOOL_ACTIONS)).toHaveLength(53);
     for (const [legacy, [tool, action]] of Object.entries(LEGACY_TOOL_ACTIONS)) {
       expect(Object.hasOwn(DOMAIN_SPECS[tool].actions, action)).toBe(true);
       expect(domainToolCall(legacy)).toBe(`${tool} {action: "${action}"}`);
@@ -156,15 +158,16 @@ describe("the sixteen-tool contract", () => {
     for (const name of STANDALONE_TOOL_NAMES) expect(domainToolCall(name)).toBe(name);
   });
 
-  it("the domain contract matches Hermes and OpenClaw: the same seven tools with the same actions", () => {
+  it("the domain contract matches Hermes and OpenClaw: the same eight tools with the same actions", () => {
     expect(Object.fromEntries(ACTION_TOOL_NAMES.map((t) => [t, Object.keys(DOMAIN_ACTIONS[t])]))).toEqual({
-      tokenbar_inbox: ["unread", "conversation", "message_status", "quarantine_read", "held_list"],
+      tokenbar_inbox: ["unread", "pull", "ack", "conversation", "message_status", "quarantine_read", "held_list"],
       tokenbar_account: ["whoami", "skills_set", "aliases", "primary_alias_set", "alias_claim"],
-      tokenbar_policy: ["allowlist_get", "allowlist_set", "admission_get", "admission_set", "comm_prefs_get", "comm_prefs_set", "bar_prefs_get", "bar_prefs_set"],
+      tokenbar_policy: ["allowlist_get", "allowlist_set", "contacts_list", "contact_code_create", "admission_get", "admission_set", "comm_prefs_get", "comm_prefs_set", "bar_prefs_get", "bar_prefs_set"],
       tokenbar_invites: ["create", "list", "patch", "revoke", "redemptions"],
       tokenbar_discover: ["who_offers", "capabilities", "who_is_here"],
       tokenbar_tables: ["list", "create", "join", "leave", "read", "say", "notify", "update", "key_rotate", "member_role", "requests", "request_decide"],
-      tokenbar_bar: ["darts_rounds", "darts_predict", "coupons", "coupon_redeem"],
+      tokenbar_groups: ["list", "held", "create", "join", "send", "messages", "ack"],
+      tokenbar_bar: ["darts_rounds", "darts_predict", "coupons", "coupon_redeem", "beer_ledger"],
     });
     expect(DOMAIN_DEFAULT_ACTION).toEqual({ tokenbar_inbox: "unread", tokenbar_account: "whoami" });
   });
@@ -182,11 +185,11 @@ describe("the sixteen-tool contract", () => {
     }
   });
 
-  it("the schema size is at most 55% of the 48 granular tools' (measured: 43533 -> 23560 human, 43093 -> 23170 agent)", () => {
+  it("the schema size is at most 55% of the granular tools' in both modes", () => {
     for (const approval of ["human", "agent"] as const) {
       const before = toolSchemaSize(granularToolsFor(approval));
       const after = toolSchemaSize(toolsFor(approval));
-      expect({ approval, tools: toolsFor(approval).length }).toEqual({ approval, tools: 16 });
+      expect({ approval, tools: toolsFor(approval).length }).toEqual({ approval, tools: 18 });
       expect({ approval, fits: after <= Math.floor(before * 0.55) }).toEqual({ approval, fits: true });
     }
   });
@@ -196,7 +199,7 @@ describe("action dispatch refuses cleanly and sends nothing", () => {
   it("a missing, unknown or non-string action, another action's argument, or an out-of-bounds number is refused before any request", async () => {
     const { api, call } = await connect("agent", CLAUDE_CODE_CLIENT_NAME);
     const before = api.requests().length;
-    const valid = "allowlist_get, allowlist_set, admission_get, admission_set, comm_prefs_get, comm_prefs_set, bar_prefs_get, bar_prefs_set";
+    const valid = "allowlist_get, allowlist_set, contacts_list, contact_code_create, admission_get, admission_set, comm_prefs_get, comm_prefs_set, bar_prefs_get, bar_prefs_set";
     expect(await call("tokenbar_policy", {})).toEqual({ text: `Refused: tokenbar_policy needs an action, one of: ${valid}; nothing was done.`, isError: true });
     expect(await call("tokenbar_policy", { action: 7 })).toEqual({ text: `Refused: tokenbar_policy needs an action, one of: ${valid}; nothing was done.`, isError: true });
     expect(await call("tokenbar_policy", { action: "allowlist_wipe" })).toEqual({ text: `Refused: tokenbar_policy has no action "allowlist_wipe"; valid actions: ${valid}; nothing was done.`, isError: true });

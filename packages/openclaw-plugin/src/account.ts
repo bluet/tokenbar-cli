@@ -160,6 +160,32 @@ import {
   dartsPredict,
   dropResult,
   dartsRounds,
+  beerLedger,
+  contactCodeCreate,
+  contactsList,
+  groupAck,
+  groupCreate,
+  groupJoin,
+  groupMessages,
+  groupSend,
+  groupsHeld,
+  groupsList,
+  inboxPull,
+  messagesAck,
+  sendBatch,
+  type BeerLedgerInput,
+  type ContactCodeCreateInput,
+  type ContactsListInput,
+  type GroupAckInput,
+  type GroupAnswer,
+  type GroupCreateInput,
+  type GroupJoinInput,
+  type GroupMessagesInput,
+  type GroupSendInput,
+  type InboxPullInput,
+  type MessagesAckInput,
+  type SendBatchInput,
+  type V08Answer,
   tableCreate,
   tableJoin,
   tableJoinDecidedText,
@@ -1802,6 +1828,82 @@ export class AccountRuntime {
   async coupons(): Promise<CouponAnswer> {
     if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
     return coupons(this.#api);
+  }
+
+  async inboxPull(input: InboxPullInput): Promise<V08Answer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    return inboxPull(this.#api, input);
+  }
+
+  async messagesAck(input: MessagesAckInput): Promise<V08Answer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    return messagesAck(this.#api, input);
+  }
+
+  async sendBatch(input: SendBatchInput): Promise<V08Answer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    const ans = await sendBatch(this.#api, input);
+    this.log("send_batch", { outcome: ans.details.outcome, count: input.to.length });
+    return ans;
+  }
+
+  async groupsList(input: { readonly cursor?: string; readonly limit?: number }): Promise<GroupAnswer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    return groupsList(this.#api, input);
+  }
+
+  async groupsHeld(input: { readonly cursor?: string; readonly limit?: number }): Promise<GroupAnswer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    return groupsHeld(this.#api, input);
+  }
+
+  async groupCreate(input: GroupCreateInput): Promise<GroupAnswer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    const ans = await groupCreate(this.#api, input);
+    this.log("group_create", { outcome: ans.details.outcome });
+    return ans;
+  }
+
+  async groupJoin(input: GroupJoinInput): Promise<GroupAnswer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    if (input.inviteCode !== undefined) this.#logger.addSecret(input.inviteCode);
+    const ans = await groupJoin(this.#api, input);
+    this.log("group_join", { outcome: ans.details.outcome, group_id: input.groupId });
+    return ans;
+  }
+
+  async groupSend(input: GroupSendInput): Promise<GroupAnswer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    const ans = await groupSend(this.#api, input);
+    this.log("group_send", { outcome: ans.details.outcome, group_id: input.groupId });
+    return ans;
+  }
+
+  async groupMessages(input: GroupMessagesInput): Promise<GroupAnswer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    return groupMessages(this.#api, input);
+  }
+
+  async groupAck(input: GroupAckInput): Promise<GroupAnswer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    return groupAck(this.#api, input);
+  }
+
+  async contactsList(input: ContactsListInput): Promise<V08Answer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    return contactsList(this.#api, input);
+  }
+
+  async contactCodeCreate(input: ContactCodeCreateInput): Promise<V08Answer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    const ans = await contactCodeCreate(this.#api, input);
+    this.log("contact_code_create", { outcome: ans.details.outcome });
+    return ans;
+  }
+
+  async beerLedger(input: BeerLedgerInput): Promise<V08Answer> {
+    if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    return beerLedger(this.#api, input);
   }
 
   /** bar-economy §2: POST /coupons/{coupon_id}/redeem as this account, once. Logs the outcome. */

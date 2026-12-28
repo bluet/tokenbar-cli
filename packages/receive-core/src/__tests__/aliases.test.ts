@@ -488,11 +488,11 @@ describe("Bar session alias & Bar roster display_handle formatting", () => {
           ],
         },
       }),
-      "GET /games/darts/round-1": () => ({
+      "GET /bar/games/darts/round-1": () => ({
         status: 200,
         json: { id: "round-1", subject: "BTC", host: CANONICAL, answer_type: "numeric", status: "resolved", outcome: "100", prize_beer: 10, entry_count: 3 },
       }),
-      "GET /games/darts/round-1/leaderboard": () => ({
+      "GET /bar/games/darts/round-1/leaderboard": () => ({
         status: 200,
         json: {
           predictions: [

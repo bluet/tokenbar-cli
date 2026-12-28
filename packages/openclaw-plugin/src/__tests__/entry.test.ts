@@ -51,8 +51,8 @@ describe("installable plugin", () => {
     expect(m.id).toBe("tokenbar");
     expect(m.channels).toEqual(["tokenbar"]);
     expect(m.activation).toEqual({ onStartup: true });
-    // The fifteen LLM tools (tool-names.ts DOMAIN_TOOL_NAMES): eight standalone, policy-gated one by one, then seven with an action.
-    expect(m.contracts).toEqual({ tools: ["tokenbar_send", "tokenbar_held_approve", "tokenbar_held_reject", "tokenbar_beer_transfer", "tokenbar_otk_create", "tokenbar_account_delete", "tokenbar_approval_tighten", "tokenbar_account_register", "tokenbar_inbox", "tokenbar_account", "tokenbar_policy", "tokenbar_invites", "tokenbar_discover", "tokenbar_tables", "tokenbar_bar"] });
+    // The seventeen LLM tools (tool-names.ts DOMAIN_TOOL_NAMES): nine standalone, policy-gated one by one, then eight with an action.
+    expect(m.contracts).toEqual({ tools: ["tokenbar_send", "tokenbar_send_batch", "tokenbar_held_approve", "tokenbar_held_reject", "tokenbar_beer_transfer", "tokenbar_otk_create", "tokenbar_account_delete", "tokenbar_approval_tighten", "tokenbar_account_register", "tokenbar_inbox", "tokenbar_account", "tokenbar_policy", "tokenbar_invites", "tokenbar_discover", "tokenbar_tables", "tokenbar_groups", "tokenbar_bar"] });
     expect(m.commandAliases).toEqual([{ name: "tokenbar", kind: "runtime-slash" }]);
     const schema = m.channelConfigs.tokenbar.schema;
     const props = Object.keys(schema.properties).sort();
@@ -140,6 +140,7 @@ describe("installable plugin", () => {
       "tool:tokenbar_bar",
       "tool:tokenbar_beer_transfer",
       "tool:tokenbar_discover",
+      "tool:tokenbar_groups",
       "tool:tokenbar_held_approve",
       "tool:tokenbar_held_reject",
       "tool:tokenbar_inbox",
@@ -147,6 +148,7 @@ describe("installable plugin", () => {
       "tool:tokenbar_otk_create",
       "tool:tokenbar_policy",
       "tool:tokenbar_send",
+      "tool:tokenbar_send_batch",
       "tool:tokenbar_tables",
     ]);
   });

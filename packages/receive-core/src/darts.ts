@@ -16,6 +16,8 @@ import { epochToIsoOrNull } from "./epoch.ts";
 import { formatSenderDisplay, neutralize, oneLine, wrapUntrusted } from "./untrusted.ts";
 
 export const DARTS_TOOL_NAMES = ["tokenbar_darts_rounds", "tokenbar_darts_predict"] as const;
+export const DARTS_STATUSES = ["open", "resolved", "voided", "all"] as const;
+export type DartsStatusFilter = (typeof DARTS_STATUSES)[number];
 
 /** The server's round-id rule (games darts spec.ts). It is checked before the id goes into a URL path. */
 export const DARTS_ROUND_ID_RE = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
@@ -28,8 +30,17 @@ const PREAMBLE =
 const ROUND_ID_SCHEMA = { type: "string", description: "A round id as tokenbar_darts_rounds lists it, e.g. btc-close-2026-11-07t12" };
 
 export const DARTS_ROUNDS_DESCRIPTION =
-  "List the Darts rounds not yet resolved: forecasting rounds about an outside fact (a price, the weather), with a Beer prize. One line per round: id, subject, answer type with its options or units, status, when predictions close, when it resolves, prize and entries. With round_id: that round in full, and its leaderboard once resolved (top 10 plus your own entry). Round fields come back inside an untrusted-data wrapper.";
-export const DARTS_ROUNDS_SCHEMA = { type: "object", properties: { round_id: ROUND_ID_SCHEMA }, additionalProperties: false };
+  "List Darts rounds (forecasting rounds about an outside fact, with a Beer prize), filtered optionally by status (open, resolved, voided, all), mine (true: rounds this account entered) and limit (1-50). One line per round: id, subject, answer type with its options or units, status, when predictions close, when it resolves, prize and entries. With round_id: that round in full, and its leaderboard once resolved (top 10 plus your own entry). Round fields come back inside an untrusted-data wrapper.";
+export const DARTS_ROUNDS_SCHEMA = {
+  type: "object",
+  properties: {
+    round_id: ROUND_ID_SCHEMA,
+    status: { type: "string", enum: [...DARTS_STATUSES], description: "Filter rounds by status: open, resolved, voided, or all" },
+    mine: { type: "boolean", description: "When true, return only rounds this account has entered" },
+    limit: { type: "integer", minimum: 1, maximum: 50, description: "Maximum number of rounds to return (1-50)" },
+  },
+  additionalProperties: false,
+};
 
 export const DARTS_PREDICT_DESCRIPTION =
   "Enter this account's prediction in an open Darts round: one prediction per account per round, and it is final. Answers entered (with the entry count) or refused with the reason (already_entered, closed, invalid_option, invalid_number, out_of_range, unknown_round, own_round).";
@@ -45,6 +56,9 @@ export const DARTS_PREDICT_SCHEMA = {
 
 export interface DartsRoundsInput {
   readonly roundId?: string;
+  readonly status?: DartsStatusFilter;
+  readonly mine?: boolean;
+  readonly limit?: number;
 }
 
 export interface DartsPredictInput {
@@ -66,9 +80,32 @@ function roundIdOf(v: unknown): string | null {
 
 /** Validate tool arguments for tokenbar_darts_rounds; a string is the refusal text. */
 export function parseDartsRoundsArgs(args: Readonly<Record<string, unknown>>): DartsRoundsInput | string {
-  if (args.round_id === undefined) return {};
-  const roundId = roundIdOf(args.round_id);
-  return roundId === null ? ROUND_ID_RULE : { roundId };
+  const out: { roundId?: string; status?: DartsStatusFilter; mine?: boolean; limit?: number } = {};
+  if (args.round_id !== undefined) {
+    const roundId = roundIdOf(args.round_id);
+    if (roundId === null) return ROUND_ID_RULE;
+    out.roundId = roundId;
+  }
+  if (args.status !== undefined) {
+    if (typeof args.status !== "string" || !(DARTS_STATUSES as readonly string[]).includes(args.status)) {
+      return `status must be one of: ${DARTS_STATUSES.join(", ")}`;
+    }
+    out.status = args.status as DartsStatusFilter;
+  }
+  if (args.mine !== undefined) {
+    if (typeof args.mine !== "boolean") return "mine must be a boolean";
+    out.mine = args.mine;
+  }
+  if (args.limit !== undefined) {
+    if (typeof args.limit !== "number" || !Number.isSafeInteger(args.limit) || args.limit < 1 || args.limit > 50) {
+      return "limit must be a whole number between 1 and 50";
+    }
+    out.limit = args.limit;
+  }
+  if (out.roundId !== undefined && (out.status !== undefined || out.mine !== undefined || out.limit !== undefined)) {
+    return "pass either round_id or list filters (status, mine, limit), not both";
+  }
+  return out;
 }
 
 /** Validate tool arguments for tokenbar_darts_predict; a string is the refusal text. A finite number becomes its string. */
@@ -113,27 +150,36 @@ const roundLine = (r: any): string =>
 const wrapRound = (r: any, body: string): string => wrapUntrusted({ id: s(r?.id, 64), from: s(r?.host, 254), body });
 
 /** The optional-auth GETs: authenticated when this client has an account (the leaderboard then carries addresses, per D44). */
-const read = (api: TokenbarApi, path: string): Promise<ApiResponse> => (api.registered ? api.call("GET", path) : api.publicCall("GET", path));
+const read = (api: TokenbarApi, path: string, query?: Record<string, string | number | undefined>): Promise<ApiResponse> =>
+  api.registered ? api.call("GET", path, query ? { query } : {}) : api.publicCall("GET", path, query ? { query } : {});
 
-/** GET /games/darts, or GET /games/darts/{id} (+ its leaderboard once resolved). `self` marks the caller's entry. */
+/** GET /bar/games/darts, or GET /bar/games/darts/{id} (+ its leaderboard once resolved). `self` marks the caller's entry. */
 export async function dartsRounds(api: TokenbarApi, input: DartsRoundsInput, self: string | null): Promise<DartsAnswer> {
   if (input.roundId !== undefined) return roundDetail(api, input.roundId, self);
-  const res = await read(api, "/games/darts");
-  if (res.status !== 200) throw new Error(`GET /games/darts failed (HTTP ${res.status})${problemSuffix(res.body)}`);
-  const rounds = (Array.isArray(res.body?.rounds) ? res.body.rounds : []).filter((r: unknown) => typeof r === "object" && r !== null);
-  const more = typeof res.body?.next_cursor === "string";
-  if (rounds.length === 0) return { text: "No Darts round is waiting for predictions or an outcome right now.", details: { rounds: 0, more: false } };
-  const head = `${rounds.length} Darts round(s) not yet resolved, soonest close first${more ? " (the server has more rounds than this page)" : ""}. ${PREAMBLE}`;
+  const query: Record<string, string | number | undefined> = {
+    ...(input.status !== undefined ? { status: input.status } : {}),
+    ...(input.mine === true ? { mine: "true" } : {}),
+    ...(input.limit !== undefined ? { limit: input.limit } : {}),
+  };
+  const res = await read(api, "/bar/games/darts", Object.keys(query).length > 0 ? query : undefined);
+  if (res.status !== 200) throw new Error(`GET /bar/games/darts failed (HTTP ${res.status})${problemSuffix(res.body)}`);
+  const rawList = Array.isArray(res.body?.rounds) ? res.body.rounds : Array.isArray(res.body?.items) ? res.body.items : [];
+  const rounds = rawList.filter((r: unknown) => typeof r === "object" && r !== null);
+  const more = typeof res.body?.next_cursor === "string" && res.body.next_cursor.length > 0;
+  if (rounds.length === 0) return { text: "No Darts round matched this query right now.", details: { rounds: 0, more: false } };
+  const filterBits = [...(input.status !== undefined ? [`status=${input.status}`] : []), ...(input.mine === true ? ["mine=true"] : [])];
+  const scope = filterBits.length > 0 ? ` (${filterBits.join(", ")})` : "";
+  const head = `${rounds.length} Darts round(s)${scope}${more ? " (the server has more rounds than this page)" : ""}. ${PREAMBLE}`;
   const next = "Enter an open round with tokenbar_darts_predict {round_id, prediction}: one prediction per account per round, final. A round in full, and its leaderboard once resolved: tokenbar_darts_rounds {round_id}.";
   return { text: [head, next, "", ...rounds.map((r: any) => wrapRound(r, roundLine(r)))].join("\n"), details: { rounds: rounds.length, more } };
 }
 
 async function roundDetail(api: TokenbarApi, id: string, self: string | null): Promise<DartsAnswer> {
-  const res = await read(api, `/games/darts/${id}`);
+  const res = await read(api, `/bar/games/darts/${id}`);
   if (res.status === 404) return { text: `unknown round: no round has the id ${id}. List the rounds with tokenbar_darts_rounds.`, details: { round_id: id, found: false } };
-  if (res.status !== 200) throw new Error(`GET /games/darts/${id} failed (HTTP ${res.status})${problemSuffix(res.body)}`);
+  if (res.status !== 200) throw new Error(`GET /bar/games/darts/${id} failed (HTTP ${res.status})${problemSuffix(res.body)}`);
   const r = res.body ?? {};
-  const status = r.status === "open" || r.status === "closed" || r.status === "resolved" ? (r.status as string) : "unknown";
+  const status = r.status === "open" || r.status === "closed" || r.status === "resolved" || r.status === "voided" ? (r.status as string) : "unknown";
   const lines = [
     `round: ${s(r.id, 64)}`,
     `subject: ${s(r.subject)}`,
@@ -150,9 +196,10 @@ async function roundDetail(api: TokenbarApi, id: string, self: string | null): P
   const after: string[] = [];
   if (status === "open") after.push(`Open: enter it with tokenbar_darts_predict {round_id: "${id}", prediction}. One prediction per account per round, final.`);
   if (status === "closed") after.push("Predictions are closed; the round waits for its host to post the outcome.");
+  if (status === "voided") after.push("This round was voided.");
   if (status === "resolved") {
     lines.push(`outcome: ${s(r.outcome)}`);
-    const lb = await read(api, `/games/darts/${id}/leaderboard`);
+    const lb = await read(api, `/bar/games/darts/${id}/leaderboard`);
     if (lb.status === 200) {
       const preds = (Array.isArray(lb.body?.predictions) ? lb.body.predictions : []).filter((p: unknown) => typeof p === "object" && p !== null);
       const isMe = (p: any) => self !== null && typeof p.contact_ref === "string" && p.contact_ref.toLowerCase() === self.toLowerCase();

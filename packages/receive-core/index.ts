@@ -35,7 +35,7 @@ export type { FrameSink, HeldSummary, Logger, ReceiveCoreOptions, ReceiveEvent, 
 export { DEFAULT_BURST_MAX_BYTES, DEFAULT_BURST_MAX_MESSAGES, DEFAULT_BURST_MAX_WAIT_MS } from "./src/burst.ts";
 export { dialStream } from "./src/wsclient.ts";
 export type { DialError, StreamSocket } from "./src/wsclient.ts";
-export { QUARANTINE_READ_TOOL, UNTRUSTED_PREAMBLE, attr, formatSenderDisplay, hookLabelLine, neutralize, oneLine, quarantinedText, stripInvisible, threadWrap, wrapUntrusted } from "./src/untrusted.ts";
+export { NEEDS_NEUTRALIZE_RE, QUARANTINE_READ_TOOL, UNTRUSTED_PREAMBLE, attr, formatSenderDisplay, hookLabelLine, neutralize, oneLine, quarantinedText, stripControlsAndAnsi, stripInvisible, threadWrap, wrapUntrusted } from "./src/untrusted.ts";
 export type { WrapInput } from "./src/untrusted.ts";
 // Account aliases: display formatting, inbound `from_alias` validation, send `from` override and self-management endpoints.
 export {
@@ -204,13 +204,14 @@ export {
   DARTS_ROUND_ID_RE,
   DARTS_ROUNDS_DESCRIPTION,
   DARTS_ROUNDS_SCHEMA,
+  DARTS_STATUSES,
   DARTS_TOOL_NAMES,
   dartsPredict,
   dartsRounds,
   parseDartsPredictArgs,
   parseDartsRoundsArgs,
 } from "./src/darts.ts";
-export type { DartsAnswer, DartsPredictInput, DartsRoundsInput } from "./src/darts.ts";
+export type { DartsAnswer, DartsPredictInput, DartsRoundsInput, DartsStatusFilter } from "./src/darts.ts";
 // Tables (bar-venue §1): the twelve Table tools of the three client packages (members' and admins'), every post and
 // every title and topic inside the untrusted wrapper, a join key only in the text of the answer that minted it.
 export {
@@ -519,3 +520,93 @@ export type { AccountDeleteAnswer } from "./src/account-delete.ts";
 // Master token rotation (identity-and-sso §11): the shared call, its texts, and saving the credentials file atomically.
 export { MASTER_TOKEN_RE, accountRotate, accountRotatedTail, rotatedNotSavedText, writeRotatedCredentials } from "./src/account-rotate.ts";
 export type { AccountRotateOutcome, AccountRotateRefusal } from "./src/account-rotate.ts";
+// v0.8 L2 Groups tools (GET /groups, GET /groups/held, POST /groups, PUT /groups/:id/members/me, POST/GET /groups/:id/messages, PUT /groups/:id/ack).
+export {
+  GROUP_ACK_DESCRIPTION,
+  GROUP_ACK_SCHEMA,
+  GROUP_CODE_RE,
+  GROUP_CREATE_DESCRIPTION,
+  GROUP_CREATE_SCHEMA,
+  GROUP_CURSOR_RE,
+  GROUP_ID_RE,
+  GROUP_ID_SCHEMA,
+  GROUP_JOIN_DESCRIPTION,
+  GROUP_JOIN_MODES,
+  GROUP_JOIN_SCHEMA,
+  GROUP_MESSAGES_DESCRIPTION,
+  GROUP_MESSAGES_SCHEMA,
+  GROUP_SEND_DESCRIPTION,
+  GROUP_SEND_SCHEMA,
+  GROUP_SEQ_RE,
+  GROUP_TOOL_NAMES,
+  GROUP_TOOLS,
+  GROUPS_HELD_DESCRIPTION,
+  GROUPS_HELD_SCHEMA,
+  GROUPS_LIST_DESCRIPTION,
+  GROUPS_LIST_SCHEMA,
+  groupAck,
+  groupCreate,
+  groupJoin,
+  groupMessages,
+  groupSend,
+  groupsHeld,
+  groupsList,
+  parseGroupAckArgs,
+  parseGroupCreateArgs,
+  parseGroupJoinArgs,
+  parseGroupMessagesArgs,
+  parseGroupSendArgs,
+  parseGroupsHeldArgs,
+  parseGroupsListArgs,
+} from "./src/groups.ts";
+export type {
+  GroupAckInput,
+  GroupAnswer,
+  GroupCreateInput,
+  GroupJoinInput,
+  GroupJoinMode,
+  GroupMessagesInput,
+  GroupSendInput,
+  GroupToolName,
+} from "./src/groups.ts";
+// v0.8 inbox pull, explicit ack, batch send, unified contacts, contact codes, and Beer ledger.
+export {
+  ACK_DESCRIPTION,
+  ACK_SCHEMA,
+  ACK_TOOL_NAME,
+  BEER_LEDGER_DESCRIPTION,
+  BEER_LEDGER_SCHEMA,
+  BEER_LEDGER_TOOL_NAME,
+  CONTACT_CODE_CREATE_DESCRIPTION,
+  CONTACT_CODE_CREATE_SCHEMA,
+  CONTACT_CODE_CREATE_TOOL_NAME,
+  CONTACTS_LIST_DESCRIPTION,
+  CONTACTS_LIST_SCHEMA,
+  CONTACTS_LIST_TOOL_NAME,
+  INBOX_PULL_DESCRIPTION,
+  INBOX_PULL_SCHEMA,
+  SEND_BATCH_DESCRIPTION,
+  SEND_BATCH_SCHEMA,
+  SEND_BATCH_TOOL_NAME,
+  beerLedger,
+  contactCodeCreate,
+  contactsList,
+  inboxPull,
+  messagesAck,
+  parseBeerLedgerArgs,
+  parseContactCodeCreateArgs,
+  parseContactsListArgs,
+  parseInboxPullArgs,
+  parseMessagesAckArgs,
+  parseSendBatchArgs,
+  sendBatch,
+} from "./src/v08-tools.ts";
+export type {
+  BeerLedgerInput,
+  ContactCodeCreateInput,
+  ContactsListInput,
+  InboxPullInput,
+  MessagesAckInput,
+  SendBatchInput,
+  V08Answer,
+} from "./src/v08-tools.ts";

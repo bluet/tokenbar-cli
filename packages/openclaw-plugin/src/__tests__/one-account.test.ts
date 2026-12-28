@@ -74,8 +74,8 @@ const callsOf = (tools: ReturnType<typeof assemble>) =>
 const callIds = (tools: ReturnType<typeof assemble>) => callsOf(tools).map((c) => c.id);
 /** The 51 calls of the fifteen tools: the eight standalone tools and each (tool, action) that replaced a granular tool. */
 const ALL_CALLS = [...STANDALONE_TOOL_NAMES, ...Object.values(LEGACY_TOOL_ACTIONS).map(([tool, action]) => `${tool}.${action}`)];
-/** The one call an agent without the account is offered (tools.ts accountCreateOffered); the other 50 act on the account. */
-const ACCOUNT_CALL_COUNT = 50;
+/** The one call an agent without the account is offered (tools.ts accountCreateOffered); the other 63 act on the account. */
+const ACCOUNT_CALL_COUNT = 63;
 const CREATE = "tokenbar_account.create";
 const onlyCreate = [{ name: "tokenbar_account", description: domainToolDescription("tokenbar_account", ["create"]) }];
 const accountCalls = (tools: ReturnType<typeof assemble>) => callsOf(tools).filter((c) => c.id !== CREATE);
@@ -106,7 +106,7 @@ describe("one account, several agents: the account belongs to the agent its acco
       const g = gateway({ bindings: [...bindings] });
       const asHolder = shown(assemble(g, holder));
       expect(callIds(assemble(g, holder))).toHaveLength(ACCOUNT_CALL_COUNT);
-      expect(asHolder).toHaveLength(15);
+      expect(asHolder).toHaveLength(17);
       expect(asHolder).toEqual(shown(assembleIn(g, ctxIn(undefined, `agent:${holder}:main`, "telegram"))));
       expect(textOf(await heldList(assemble(g, holder)))).toBe("No held messages.");
       expect(toolAccount(g.deps, ctxOf(holder))).toEqual({ ok: true, accountId: "default", several: false });

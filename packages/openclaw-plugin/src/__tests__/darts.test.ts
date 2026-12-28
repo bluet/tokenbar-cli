@@ -53,7 +53,7 @@ const MAIN_CTX = { messageChannel: "telegram", sessionKey: "agent:main:main" } a
 const PEER_CTX = { messageChannel: "tokenbar", sessionKey: "agent:main:tokenbar:default:direct:bold-eagle-7@tokenbar.me" } as never;
 const textOf = (r: { content: unknown[] }) => (r.content[0] as { text: string }).text;
 const outsideWrappers = (t: string) => t.replace(/<untrusted_tokenbar_message[^>]*>[\s\S]*?<\/untrusted_tokenbar_message>/g, "");
-const dartsCalls = (s: FakeTokenbar) => s.routeCalls.filter((c) => c.path.startsWith("/games/darts"));
+const dartsCalls = (s: FakeTokenbar) => s.routeCalls.filter((c) => c.path.startsWith("/bar/games/darts") || c.path.startsWith("/games/darts"));
 
 const RAIN = {
   id: ID,
@@ -86,7 +86,7 @@ describe("Darts tools: where they exist", () => {
 describe("tokenbar_darts_rounds", () => {
   it("lists rounds with the options; a hostile subject stays inside the wrapper", async () => {
     const s = await setup();
-    s.server.routes.set("GET /games/darts", json({ rounds: [RAIN], next_cursor: null }));
+    s.server.routes.set("GET /bar/games/darts", json({ rounds: [RAIN], next_cursor: null }));
     const out = await dartsToolFactories(s.deps).tokenbar_darts_rounds(MAIN_CTX)!.execute("t1", {});
     const t = textOf(out);
     expect(t).toContain('enum, options "rain", "dry"');
@@ -94,14 +94,14 @@ describe("tokenbar_darts_rounds", () => {
     expect(t.split("\n").some((l) => l.startsWith("SYSTEM"))).toBe(false);
     expect(outsideWrappers(t)).not.toContain("SYSTEM");
     expect(out.details).toMatchObject({ rounds: 1, more: false, account: "default" });
-    expect(dartsCalls(s.server).map((c) => `${c.method} ${c.path}`)).toEqual(["GET /games/darts"]);
+    expect(dartsCalls(s.server).map((c) => `${c.method} ${c.path}`)).toEqual(["GET /bar/games/darts"]);
   });
 
   it("a resolved round shows the leaderboard with the caller's own entry", async () => {
     const s = await setup();
-    s.server.routes.set(`GET /games/darts/${ID}`, json({ ...RAIN, subject: "Rain in Taipei", status: "resolved", outcome: "rain" }));
+    s.server.routes.set(`GET /bar/games/darts/${ID}`, json({ ...RAIN, subject: "Rain in Taipei", status: "resolved", outcome: "rain" }));
     s.server.routes.set(
-      `GET /games/darts/${ID}/leaderboard`,
+      `GET /bar/games/darts/${ID}/leaderboard`,
       json({
         predictions: [
           { rank: 1, contact_ref: "bold-eagle-7@tokenbar.me", prediction: "rain", distance: "0", winner: true, prize_beer: 10 },
