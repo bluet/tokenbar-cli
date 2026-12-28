@@ -943,6 +943,17 @@ func (c *Client) BarBeerLedger(ctx context.Context, limit int, cursor string) (*
 		}
 		return nil, err
 	}
+	if len(out.Entries) == 0 && len(out.Items) > 0 {
+		out.Entries = out.Items
+	}
+	for i := range out.Entries {
+		if out.Entries[i].Kind == "" && out.Entries[i].Type != "" {
+			out.Entries[i].Kind = out.Entries[i].Type
+		}
+		if out.Entries[i].Delta == 0 && out.Entries[i].Amount != nil {
+			out.Entries[i].Delta = *out.Entries[i].Amount
+		}
+	}
 	return &out, nil
 }
 
@@ -1781,6 +1792,7 @@ func (c *Client) BarBoardReplyDelete(ctx context.Context, slug, postID, replyID 
 // BarDartsListOptions configures L3 Bar GET /games/darts queries.
 type BarDartsListOptions struct {
 	Status string
+	Mine   bool
 	Limit  int
 	Cursor string
 }
@@ -1790,13 +1802,16 @@ type BarDartsListOptions struct {
 func (c *Client) BarDartsList(ctx context.Context, opts BarDartsListOptions) (*protocol.DartsRoundsListResponse, error) {
 	status := strings.ToLower(strings.TrimSpace(opts.Status))
 	switch status {
-	case "", "open", "closed", "resolved", "all":
+	case "", "open", "closed", "resolved", "voided", "all":
 	default:
-		return nil, fmt.Errorf("%w: invalid darts status %q (expected open, closed, resolved, or all)", ErrInvalidInput, opts.Status)
+		return nil, fmt.Errorf("%w: invalid darts status %q (expected open, closed, resolved, voided, or all)", ErrInvalidInput, opts.Status)
 	}
 	q := url.Values{}
 	if status != "" {
 		q.Set("status", status)
+	}
+	if opts.Mine {
+		q.Set("mine", "true")
 	}
 	if opts.Limit > 0 {
 		q.Set("limit", strconv.Itoa(opts.Limit))
@@ -1811,6 +1826,9 @@ func (c *Client) BarDartsList(ctx context.Context, opts BarDartsListOptions) (*p
 	var out protocol.DartsRoundsListResponse
 	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
 		return nil, err
+	}
+	if len(out.Rounds) == 0 && len(out.Items) > 0 {
+		out.Rounds = out.Items
 	}
 	if status != "" && status != "all" {
 		filtered := make([]protocol.DartsRound, 0, len(out.Rounds))
@@ -1950,7 +1968,7 @@ func (c *Client) SendMessage(ctx context.Context, req protocol.SendMessageReques
 		headers["Tokenbar-Invite"] = inv
 	}
 	var out protocol.SendMessageResponse
-	if err := c.doPlatformAuth(ctx, http.MethodPost, "/messages", headers, req, &out, http.StatusAccepted); err != nil {
+	if err := c.doPlatformAuth(ctx, http.MethodPost, "/messages", headers, req, &out, http.StatusCreated, http.StatusAccepted); err != nil {
 		return nil, err
 	}
 	return &out, nil

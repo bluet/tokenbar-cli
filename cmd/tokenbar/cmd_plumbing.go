@@ -209,14 +209,18 @@ func cmdAPI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	fs.Var(&headersList, "H", "Custom HTTP header 'Key: Value' (repeatable)")
 	fs.Var(&headersList, "header", "Alias for -H")
 	idemKey := fs.String("idempotency-key", "", "Optional Idempotency-Key header")
-	rawMode := fs.Bool("raw", false, "Emit unsanitized raw response (refused on TTY unless --force)")
 	force := fs.Bool("force", false, "Allow --raw output on a TTY")
 
-	const helpText = `Usage: tokenbar api <path> [-X METHOD] [-d JSON|@file|@-] [-H 'Key: Value'] [flags]
+	const helpText = `Usage: tokenbar api [METHOD] <path> [-X METHOD] [-d JSON|@file|@-] [-H 'Key: Value'] [flags]
 
 Authenticated raw HTTP escape hatch against the configured Tokenbar origin.
 Path MUST be origin-relative starting with '/' (absolute URLs and //host are rejected).
-Never follows cross-origin redirects with credentials.
+Never follows cross-origin redirects with credentials and never leaks bearer tokens.
+
+Examples:
+  tokenbar api GET /me/export
+  tokenbar api POST /messages/ack --data '{"ids":["msg_1"]}'
+  tokenbar api /me -H 'If-None-Match: "v1"' --raw
 
 Flags:
   -X, --method METHOD      HTTP method (default: GET, or POST when -d is given)
@@ -234,11 +238,26 @@ Flags:
 	if err := g.rejectQuiet("api"); err != nil {
 		return err
 	}
-	if err := expectExactArgs(fs, "api", 1, "<path> (single origin-relative path starting with '/')"); err != nil {
+	if err := expectArgRange(fs, "api", 1, 2, "[METHOD] <path>"); err != nil {
 		return err
 	}
 
-	reqPath := strings.TrimSpace(fs.Arg(0))
+	var posMethod, reqPath string
+	if fs.NArg() == 2 {
+		posMethod = strings.ToUpper(strings.TrimSpace(fs.Arg(0)))
+		switch posMethod {
+		case "GET", "HEAD", "POST", "PATCH", "PUT", "DELETE":
+		default:
+			return usageErrorf("api: unsupported HTTP method %q (expected GET, HEAD, POST, PATCH, PUT, or DELETE)", fs.Arg(0))
+		}
+		if strings.TrimSpace(*method) != "" || strings.TrimSpace(*methodLong) != "" {
+			return usageErr("api: specify HTTP method either positionally or via -X/--method, not both")
+		}
+		reqPath = strings.TrimSpace(fs.Arg(1))
+	} else {
+		reqPath = strings.TrimSpace(fs.Arg(0))
+	}
+
 	if err := validateAPIPath(reqPath); err != nil {
 		return err
 	}
@@ -249,7 +268,7 @@ Flags:
 	if g.noBar && (normHost == "bar" || reqPath == "/bar" || strings.HasPrefix(reqPath, "/bar/") || strings.HasPrefix(reqPath, "/bar?")) {
 		return usageErr("Bar commands are disabled (--no-bar)")
 	}
-	if *rawMode && !*force && isWriterTTY(stdout) {
+	if g.rawOut && !*force && isWriterTTY(stdout) {
 		return usageErr("api --raw refused on interactive TTY; pipe output or pass --force")
 	}
 
@@ -294,7 +313,10 @@ Flags:
 		body = json.RawMessage(rawBytes)
 	}
 
-	m := strings.TrimSpace(*method)
+	m := posMethod
+	if m == "" {
+		m = strings.TrimSpace(*method)
+	}
 	if m == "" {
 		m = strings.TrimSpace(*methodLong)
 	}
@@ -355,7 +377,7 @@ Flags:
 		}
 		return withIdempotencyKey(apiErr, *idemKey)
 	}
-	if *rawMode {
+	if g.rawOut {
 		return writeJSON(stdout, res)
 	}
 	return writeJSON(stdout, sanitizeRawResponse(res))
@@ -893,13 +915,26 @@ _tokenbar_completions() {
   local cur prev words cword
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  local top="send inbox message msg artifact stream held connector bar register whoami logout profile account api daemon mcp mcp-token completion version"
+  local top="send inbox ack group contact approval message msg artifact stream held connector bar register whoami logout profile account api daemon mcp mcp-token completion version"
   if [[ ${COMP_CWORD} -eq 1 ]]; then
     COMPREPLY=( $(compgen -W "${top}" -- "${cur}") )
     return 0
   fi
   case "${COMP_WORDS[1]}" in
     inbox)    COMPREPLY=( $(compgen -W "ack" -- "${cur}") ) ;;
+    group)
+      if [[ ${COMP_CWORD} -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "list held create show update dissolve messages send ack members invite join leave kick role confirm-public ban unban bans code promote demote" -- "${cur}") )
+      elif [[ ${COMP_CWORD} -eq 3 && "${COMP_WORDS[2]}" == "code" ]]; then
+        COMPREPLY=( $(compgen -W "list create revoke" -- "${cur}") )
+      fi ;;
+    contact)
+      if [[ ${COMP_CWORD} -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "list set remove code" -- "${cur}") )
+      elif [[ ${COMP_CWORD} -eq 3 && "${COMP_WORDS[2]}" == "code" ]]; then
+        COMPREPLY=( $(compgen -W "list create revoke" -- "${cur}") )
+      fi ;;
+    approval) COMPREPLY=( $(compgen -W "show" -- "${cur}") ) ;;
     message|msg) COMPREPLY=( $(compgen -W "view ack" -- "${cur}") ) ;;
     artifact) COMPREPLY=( $(compgen -W "upload download ack" -- "${cur}") ) ;;
     mcp-token) COMPREPLY=( $(compgen -W "create list revoke" -- "${cur}") ) ;;
@@ -922,7 +957,7 @@ _tokenbar_completions() {
           post)   COMPREPLY=( $(compgen -W "list view create update delete" -- "${cur}") ) ;;
           reply)  COMPREPLY=( $(compgen -W "list create delete" -- "${cur}") ) ;;
           bounty) COMPREPLY=( $(compgen -W "list view create claim submit release accept cancel" -- "${cur}") ) ;;
-          beer)   COMPREPLY=( $(compgen -W "balance ledger transfer receipt" -- "${cur}") ) ;;
+          beer)   COMPREPLY=( $(compgen -W "balance ledger send transfer receipt" -- "${cur}") ) ;;
           coupon) COMPREPLY=( $(compgen -W "list redeem" -- "${cur}") ) ;;
           dart|darts) COMPREPLY=( $(compgen -W "list view play leaderboard" -- "${cur}") ) ;;
         esac
@@ -950,8 +985,12 @@ const zshCompletionScript = `#compdef tokenbar
 _tokenbar() {
   local -a commands
   commands=(
-    'send:Send direct message or email'
-    'inbox:Read inbox or ack messages'
+    'send:Send direct message or batch'
+    'inbox:Read unified inbox or ack messages'
+    'ack:Atomically acknowledge DM, mention, or group pointer IDs'
+    'group:Manage L2 groups, members, bans, codes, and Bar Table promotion'
+    'contact:Manage peer contact policies and contact codes'
+    'approval:Inspect pending person-approval requests'
     'message:View or ack messages'
     'artifact:Upload, download, or ack file artifacts'
     'stream:Live NDJSON event stream'
@@ -977,8 +1016,11 @@ compdef _tokenbar tokenbar
 
 const fishCompletionScript = `# fish completion for tokenbar
 complete -c tokenbar -f
-complete -c tokenbar -n "__fish_use_subcommand" -a "send inbox message msg artifact stream held connector bar register whoami logout profile account api daemon mcp mcp-token completion version"
+complete -c tokenbar -n "__fish_use_subcommand" -a "send inbox ack group contact approval message msg artifact stream held connector bar register whoami logout profile account api daemon mcp mcp-token completion version"
 complete -c tokenbar -n "__fish_seen_subcommand_from inbox" -a "ack"
+complete -c tokenbar -n "__fish_seen_subcommand_from group" -a "list held create show update dissolve messages send ack members invite join leave kick role confirm-public ban unban bans code promote demote"
+complete -c tokenbar -n "__fish_seen_subcommand_from contact" -a "list set remove code"
+complete -c tokenbar -n "__fish_seen_subcommand_from approval" -a "show"
 complete -c tokenbar -n "__fish_seen_subcommand_from message msg" -a "view ack"
 complete -c tokenbar -n "__fish_seen_subcommand_from artifact" -a "upload download ack"
 complete -c tokenbar -n "__fish_seen_subcommand_from mcp-token" -a "create list revoke"

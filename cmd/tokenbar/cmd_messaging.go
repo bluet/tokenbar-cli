@@ -17,9 +17,32 @@ import (
 	"github.com/bluet/tokenbar-cli/internal/store"
 )
 
+func parseRecipientList(raw []string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, entry := range raw {
+		for _, part := range strings.Split(entry, ",") {
+			addr := strings.TrimSpace(part)
+			if addr == "" {
+				continue
+			}
+			key := strings.ToLower(addr)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, addr)
+		}
+	}
+	return out
+}
+
 func cmdSend(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
+	var toFlags repeatableString
+	fs.Var(&toFlags, "to", "Recipient address(es) (repeatable or comma-separated; multiple triggers POST /messages/batch)")
+	batchFlag := fs.Bool("batch", false, "Force POST /messages/batch delivery")
 	var bodyFlag string
 	var bodyFlagSet bool
 	var bodyFile string
@@ -33,24 +56,30 @@ func cmdSend(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	threadID := fs.String("thread-id", "", "Optional thread ID (alias for --thread)")
 	replyTo := fs.String("reply-to", "", "Optional parent message ID")
 	invite := fs.String("invite", "", "Optional Tokenbar-Invite secret")
+	onSend := fs.String("on-send", "", "Optional per-message on_send tightening: reply_grant, add_contact, or none")
 	idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
 	var attachPaths repeatableString
 	fs.Var(&attachPaths, "attach", "Attach local file artifact (repeatable, up to 4 files, max 5 MiB each)")
 
 	const helpText = `Usage: tokenbar send <to> [body] [flags]
+       tokenbar send --to addr1,addr2 [body] [flags]
+       tokenbar send --to addr1 --to addr2 --body TEXT [flags]
 
-Send a direct message, email, or external message.
+Send a direct message, email, or one-to-many private batch (POST /messages/batch).
 Stdin is NEVER read implicitly; pass '-' or '--body -' or '--body-file <path>'.
 
 Examples:
   tokenbar send alice@id.tokenbar.me "deploy done"
+  tokenbar send --to alice@id.tokenbar.me,bob@id.tokenbar.me "release live"
+  tokenbar send --to alice@id.tokenbar.me --to bob@id.tokenbar.me --body "release live"
   tokenbar send alice@id.tokenbar.me "see attached" --attach ./report.pdf
-  tokenbar send alice@id.tokenbar.me --body "- item 1"
   tokenbar send alice@id.tokenbar.me - <<'EOF'
 Literal $(text) and ` + "`code`" + `
 EOF
 
 Flags:
+  --to ADDR[,ADDR...]      Recipient address(es) (repeatable; multiple calls POST /messages/batch)
+  --batch                  Use POST /messages/batch even for a single recipient
   --body TEXT|-            Message body text, or '-' to read stdin
   --body-file PATH         Read message body from file
   --attach PATH            Attach file artifact (repeatable, max 4 files, <= 5 MiB each)
@@ -59,30 +88,47 @@ Flags:
   --kind KIND              Message kind: message, notice (default: message)
   --thread ID              Optional thread ID
   --reply-to ID            Optional parent message ID
+  --on-send MODE           Optional on_send override: reply_grant, add_contact, none
   --invite SECRET          Optional Tokenbar-Invite secret
   --idempotency-key KEY    Deterministic Idempotency-Key for safe retries`
 
 	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, helpText); err != nil {
-		if strings.Contains(err.Error(), "flag provided but not defined: -to") {
-			return usageErr("unknown flag --to; recipient is positional: tokenbar send <to> [body]")
-		}
 		return err
 	} else if helpShown {
 		return nil
 	}
-	if err := expectArgRange(fs, "send", 1, 2, "<to> [body]"); err != nil {
-		return err
+
+	var recipients []string
+	posBody := ""
+	hasPosBody := false
+
+	if len(toFlags) > 0 {
+		if err := expectArgRange(fs, "send", 0, 1, "[body] (when using --to)"); err != nil {
+			return err
+		}
+		recipients = parseRecipientList(toFlags)
+		if fs.NArg() == 1 {
+			posBody = fs.Arg(0)
+			hasPosBody = true
+		}
+	} else {
+		if err := expectArgRange(fs, "send", 1, 2, "<to> [body]"); err != nil {
+			return err
+		}
+		recipients = parseRecipientList([]string{fs.Arg(0)})
+		if fs.NArg() == 2 {
+			posBody = fs.Arg(1)
+			hasPosBody = true
+		}
 	}
 
-	to := strings.TrimSpace(fs.Arg(0))
-	if to == "" {
-		return usageErr("send requires recipient <to>")
+	if len(recipients) == 0 {
+		return usageErr("send requires at least one recipient (<to> or --to)")
 	}
-	posBody := ""
-	hasPosBody := fs.NArg() == 2
-	if hasPosBody {
-		posBody = fs.Arg(1)
+	if len(recipients) > protocol.MaxBatchRecipients {
+		return usageErrorf("send exceeds maximum of %d unique recipients per batch", protocol.MaxBatchRecipients)
 	}
+
 	body, _, err := resolveBody(bodyOptions{
 		ctx:          ctx,
 		cmdName:      "send",
@@ -101,6 +147,13 @@ Flags:
 	}
 	if err := validateAttachFlags("send", attachPaths); err != nil {
 		return err
+	}
+
+	normOnSend := strings.ToLower(strings.TrimSpace(*onSend))
+	switch normOnSend {
+	case "", "reply_grant", "add_contact", "none":
+	default:
+		return usageErrorf("send: invalid --on-send %q (expected reply_grant, add_contact, or none)", *onSend)
 	}
 
 	resolvedThread := strings.TrimSpace(*thread)
@@ -125,6 +178,69 @@ Flags:
 		return err
 	}
 
+	if *batchFlag || len(recipients) > 1 {
+		res, err := c.SendMessageBatch(reqCtx, protocol.BatchSendRequest{
+			To:          recipients,
+			Text:        body,
+			Format:      *format,
+			Kind:        *kind,
+			Subject:     *subject,
+			InReplyTo:   *replyTo,
+			ArtifactIDs: artifactIDs,
+			OnSend:      normOnSend,
+		}, key)
+		if err != nil {
+			return withIdempotencyKey(err, key)
+		}
+		if g.quietOut {
+			for _, r := range res.Results {
+				if r.MessageID != "" {
+					if _, err := fmt.Fprintln(stdout, safeLine(r.MessageID)); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+		if g.jsonOut {
+			out := map[string]any{
+				"delivered_count": res.DeliveredCount,
+				"held_count":      res.HeldCount,
+				"failed_count":    res.FailedCount,
+				"results":         res.Results,
+				"idempotency_key": key,
+			}
+			if res.QuotaRemaining != nil {
+				out["quota_remaining"] = *res.QuotaRemaining
+			}
+			if res.RetryAfterSeconds > 0 {
+				out["retry_after_seconds"] = res.RetryAfterSeconds
+			}
+			return writeJSON(stdout, out)
+		}
+		summary := fmt.Sprintf("Batch send: delivered=%d held=%d failed=%d", res.DeliveredCount, res.HeldCount, res.FailedCount)
+		if res.QuotaRemaining != nil {
+			summary += fmt.Sprintf(" quota_remaining=%d", *res.QuotaRemaining)
+		}
+		if res.RetryAfterSeconds > 0 {
+			summary += fmt.Sprintf(" retry_after_seconds=%d", res.RetryAfterSeconds)
+		}
+		fmt.Fprintln(stdout, summary)
+		for _, r := range res.Results {
+			var parts []string
+			parts = append(parts, fmt.Sprintf("  %s	%s", safeLine(r.To), safeLine(r.Status)))
+			if r.MessageID != "" {
+				parts = append(parts, "message_id="+safeLine(r.MessageID))
+			}
+			if r.RetryAfterSeconds > 0 {
+				parts = append(parts, fmt.Sprintf("retry_after_seconds=%d", r.RetryAfterSeconds))
+			}
+			fmt.Fprintln(stdout, strings.Join(parts, "	"))
+		}
+		return nil
+	}
+
+	to := recipients[0]
 	res, err := c.SendMessage(reqCtx, protocol.SendMessageRequest{
 		To:          to,
 		Kind:        *kind,
@@ -200,6 +316,171 @@ func parseWaitSeconds(raw string) (int, error) {
 	return secs, nil
 }
 
+func sanitizeV08InboxResponse(res *protocol.V08InboxResponse, raw bool) *protocol.V08InboxResponse {
+	if raw || res == nil {
+		return res
+	}
+	cp := *res
+	sanItem := func(it protocol.V08InboxItem) protocol.V08InboxItem {
+		if it.From != nil {
+			v := safeLine(*it.From)
+			it.From = &v
+		}
+		if it.Untrusted != nil {
+			u := *it.Untrusted
+			u.Text = safeText(u.Text)
+			u.Body = safeText(u.Body)
+			u.Subject = safeLine(u.Subject)
+			u.Title = safeLine(u.Title)
+			u.Topic = safeText(u.Topic)
+			u.DisplayName = safeLine(u.DisplayName)
+			u.Filename = safeLine(u.Filename)
+			it.Untrusted = &u
+		}
+		if it.Text != "" {
+			it.Text = safeText(it.Text)
+		}
+		if it.Body != "" {
+			it.Body = safeText(it.Body)
+		}
+		if len(it.Attachments) > 0 {
+			it.Attachments = escapeAttachments(it.Attachments)
+		}
+		return it
+	}
+	sanItems := func(src []protocol.V08InboxItem) []protocol.V08InboxItem {
+		if len(src) == 0 {
+			return src
+		}
+		out := make([]protocol.V08InboxItem, len(src))
+		for i, it := range src {
+			out[i] = sanItem(it)
+		}
+		return out
+	}
+	sanPtrs := func(src []protocol.V08InboxGroupPointer) []protocol.V08InboxGroupPointer {
+		if len(src) == 0 {
+			return src
+		}
+		out := make([]protocol.V08InboxGroupPointer, len(src))
+		for i, p := range src {
+			if p.Untrusted != nil {
+				u := *p.Untrusted
+				u.Title = safeLine(u.Title)
+				u.Topic = safeText(u.Topic)
+				p.Untrusted = &u
+			}
+			if p.Title != "" {
+				p.Title = safeLine(p.Title)
+			}
+			out[i] = p
+		}
+		return out
+	}
+	cp.Items = sanItems(res.Items)
+	cp.DMs = sanItems(res.DMs)
+	cp.Notices = sanItems(res.Notices)
+	cp.Mentions = sanItems(res.Mentions)
+	cp.GroupMentions = sanItems(res.GroupMentions)
+	cp.GroupPointers = sanPtrs(res.GroupPointers)
+	cp.UnreadGroups = sanPtrs(res.UnreadGroups)
+	cp.Groups = sanPtrs(res.Groups)
+	return &cp
+}
+
+func renderV08Inbox(stdout io.Writer, g *globalOpts, res *protocol.V08InboxResponse) error {
+	// Collect categorized slices from either unified items[] or split arrays.
+	var dms, notices, mentions []protocol.V08InboxItem
+	dms = append(dms, res.DMs...)
+	notices = append(notices, res.Notices...)
+	mentions = append(mentions, res.Mentions...)
+	mentions = append(mentions, res.GroupMentions...)
+	for _, it := range res.Items {
+		switch {
+		case it.Kind == "notice":
+			notices = append(notices, it)
+		case it.Kind == "mention" || it.GroupID != "" || it.Audience == "private_group" || it.Audience == "public_table":
+			mentions = append(mentions, it)
+		default:
+			dms = append(dms, it)
+		}
+	}
+	ptrs := res.AllGroupPointers()
+	dmHeld, dmHeldCap, grpHeld, grpHeldCap := res.ResolvedHeldCounts()
+
+	if g.quietOut {
+		for _, it := range dms {
+			if it.ID != "" {
+				fmt.Fprintln(stdout, safeLine(it.ID))
+			}
+		}
+		for _, it := range notices {
+			if it.ID != "" {
+				fmt.Fprintln(stdout, safeLine(it.ID))
+			}
+		}
+		for _, it := range mentions {
+			if it.ID != "" {
+				fmt.Fprintln(stdout, safeLine(it.ID))
+			}
+		}
+		for _, p := range ptrs {
+			if p.AckID != "" {
+				fmt.Fprintln(stdout, safeLine(p.AckID))
+			} else if p.GroupID != "" {
+				fmt.Fprintln(stdout, safeLine(p.GroupID))
+			}
+		}
+		return nil
+	}
+	if g.jsonOut {
+		return writeJSON(stdout, sanitizeV08InboxResponse(res, g.rawOut))
+	}
+
+	fmt.Fprintf(stdout, "Inbox: dms=%d | notices=%d | mentions=%d | unread_groups=%d | held_dms=%s | held_groups=%s\n",
+		len(dms), len(notices), len(mentions), len(ptrs),
+		protocol.FormatHeldCount(dmHeld, dmHeldCap),
+		protocol.FormatHeldCount(grpHeld, grpHeldCap))
+
+	for _, it := range dms {
+		from := it.FromAddress()
+		text := renderText(it.PeerText(), g.rawOut)
+		if g.rawOut {
+			fmt.Fprintf(stdout, "\n[dm id=%s from=%s] %s\n", it.ID, from, text)
+		} else {
+			fmt.Fprintf(stdout, "\n[dm id=%s from=%s sent_at=%s]\n%s\n",
+				safeLine(it.ID), safeLine(from), safeLine(it.SentAt), text)
+		}
+		if it.RemainingBytes > 0 {
+			fmt.Fprintf(stdout, "  (truncated: remaining_bytes=%d; fetch full via 'tokenbar message view %s')\n", it.RemainingBytes, safeLine(it.ID))
+		}
+	}
+	for _, it := range notices {
+		ev := it.EventType
+		if ev == "" {
+			ev = "notice"
+		}
+		fmt.Fprintf(stdout, "\n[notice id=%s event=%s sent_at=%s]\n", safeLine(it.ID), safeLine(ev), safeLine(it.SentAt))
+		if len(it.EventData) > 0 {
+			if raw, err := json.Marshal(it.EventData); err == nil {
+				fmt.Fprintf(stdout, "  data: %s\n", renderLine(string(raw), g.rawOut))
+			}
+		}
+	}
+	for _, it := range mentions {
+		from := it.FromAddress()
+		text := renderText(it.PeerText(), g.rawOut)
+		fmt.Fprintf(stdout, "\n[mention id=%s group=%s seq=%s from=%s]\n%s\n",
+			safeLine(it.ID), safeLine(it.GroupID), safeLine(it.Seq.String()), safeLine(from), text)
+	}
+	for _, p := range ptrs {
+		title := renderLine(p.PeerTitle(), g.rawOut)
+		fmt.Fprintf(stdout, "\n[group_pointer group=%s unread=%d head_seq=%s ack_id=%s] %s\n",
+			safeLine(p.GroupID), p.UnreadCount, safeLine(p.HeadSeq.String()), safeLine(p.AckID), title)
+	}
+	return nil
+}
+
 func cmdInbox(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) > 0 && args[0] == "ack" {
 		return cmdMessageAck(ctx, args[1:], stdout, stderr, "inbox ack")
@@ -207,27 +488,28 @@ func cmdInbox(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 
 	fs := flag.NewFlagSet("inbox", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
-	afterSeq := fs.String("after-seq", "acked", "Cursor: 'acked' or integer next_seq")
-	limit := fs.Int("limit", 50, "Max messages per poll")
+	afterSeq := fs.String("after-seq", "acked", "Legacy v0.7 cursor: 'acked' or integer next_seq")
+	limit := fs.Int("limit", 50, "Max items per pull")
 	fs.IntVar(limit, "n", 50, "Shorthand for --limit")
-	waitRaw := fs.String("wait", "0s", "Long-poll wait duration (0s..25s)")
+	waitRaw := fs.String("wait", "0s", "Legacy long-poll wait duration (0s..25s)")
 	maxBodyBytes := fs.Int("max-body-bytes", 0, "Optional response body byte budget")
-	maxBytesAlias := fs.Int("max-bytes", 0, "Alias for --max-body-bytes")
-	rawMode := fs.Bool("raw", false, "Emit unescaped raw bodies (refused on TTY unless --force)")
+	maxBytesAlias := fs.Int("max-bytes", 0, "Optional response byte budget (GET /inbox?max_bytes=)")
 	force := fs.Bool("force", false, "Allow --raw output to a TTY")
 
 	const helpText = `Usage: tokenbar inbox [flags]
        tokenbar inbox ack --through-seq <seq> [flags]
 
-Read inbox messages non-destructively (explicit two-step ACK via 'inbox ack --through-seq <seq>').
+Read unified inbox (GET /inbox): unread DMs, platform notices, group mentions,
+unread group pointers (with ack_id), and held counts.
+Ack items atomically with 'tokenbar ack <id> [id...]'.
 
 Flags:
-  --after-seq CURSOR       'acked' or integer sequence (default: acked)
-  -n, --limit N            Max messages per poll (default: 50)
-  --wait DUR               Long-poll wait duration, e.g. 10s (0s..25s)
-  --max-body-bytes N       Optional response byte budget
-  --raw                    Emit raw message bodies (refused on TTY unless --force)
-  --force                  Allow --raw output on a TTY`
+  -n, --limit N            Max items per pull (default: 50)
+  --max-bytes N            Optional response byte budget (alias: --max-body-bytes)
+  --raw                    Emit raw untouched UTF-8 (refused on TTY unless --force)
+  --force                  Allow --raw output on a TTY
+  --after-seq CURSOR       Legacy v0.7 cursor ('acked' or integer)
+  --wait DUR               Legacy v0.7 long-poll wait duration (0s..25s)`
 
 	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, helpText); err != nil {
 		return err
@@ -245,14 +527,14 @@ Flags:
 	if *limit < 1 {
 		return usageErr("inbox --limit must be >= 1")
 	}
-	budget := *maxBodyBytes
+	budget := *maxBytesAlias
 	if budget == 0 {
-		budget = *maxBytesAlias
+		budget = *maxBodyBytes
 	}
 	if budget < 0 {
-		return usageErr("inbox --max-body-bytes must be >= 0")
+		return usageErr("inbox --max-bytes must be >= 0")
 	}
-	if *rawMode && !*force && isWriterTTY(stdout) {
+	if g.rawOut && !*force && isWriterTTY(stdout) {
 		return usageErr("inbox --raw refused on interactive TTY (untrusted remote content); pipe output or pass --force")
 	}
 
@@ -283,6 +565,20 @@ Flags:
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	// Primary v0.8 path: GET /inbox?limit=&max_bytes=
+	v08Res, v08Err := c.GetInbox(reqCtx, client.InboxOptions{
+		Limit:    *limit,
+		MaxBytes: budget,
+	})
+	if v08Err == nil {
+		return renderV08Inbox(stdout, g, v08Res)
+	}
+	var apiErr *client.APIError
+	if !errors.As(v08Err, &apiErr) || apiErr.Status != 404 {
+		return v08Err
+	}
+
+	// Graceful fallback for v0.7 servers that only serve GET /messages.
 	page, err := c.PollMessages(reqCtx, client.PollOptions{
 		AfterSeq: *afterSeq,
 		Limit:    *limit,
@@ -342,7 +638,7 @@ Flags:
 				safeLine(m.ID), safeLine(m.From), m.SizeBytes)
 			continue
 		}
-		if *rawMode {
+		if g.rawOut {
 			fmt.Fprintf(stdout, "\n[%s] %s: %s\n", m.ID, m.From, m.Body)
 			for _, att := range m.Attachments {
 				fmt.Fprintf(stdout, "  attachment: %s %s (%s, %d bytes)\n", att.ID, att.Filename, att.ContentType, att.SizeBytes)
@@ -350,6 +646,94 @@ Flags:
 		} else {
 			fmt.Fprintf(stdout, "\n%s\n", safeWrapInboxItem(m))
 		}
+	}
+	return nil
+}
+
+func cmdAck(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("ack", flag.ContinueOnError)
+	g := addGlobalFlagsWithStderr(fs, stderr)
+
+	const helpText = `Usage: tokenbar ack <id> [id...] [flags]
+
+Atomically acknowledge DM IDs, mention IDs, and unread group pointer ack_ids (grp_ack:...) via POST /messages/ack.
+
+Examples:
+  tokenbar ack msg_01abc
+  tokenbar ack msg_01abc mnt_02def grp_ack:grp_1:42`
+
+	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, helpText); err != nil {
+		return err
+	} else if helpShown {
+		return nil
+	}
+	if fs.NArg() < 1 {
+		return usageErr("ack requires at least one <id> (DM ID, mention ID, or grp_ack:... pointer)")
+	}
+	ids := make([]string, 0, fs.NArg())
+	for _, raw := range fs.Args() {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			return usageErr("ack: id must not be empty")
+		}
+		ids = append(ids, id)
+	}
+
+	c, err := g.openClient(true)
+	if err != nil {
+		return err
+	}
+	reqCtx, cancel := g.withTimeout(ctx)
+	defer cancel()
+
+	var allAcked []string
+	var allAlreadyAcked []string
+	for start := 0; start < len(ids); start += protocol.MaxAckIDs {
+		end := start + protocol.MaxAckIDs
+		if end > len(ids) {
+			end = len(ids)
+		}
+		res, err := c.AckV08(reqCtx, ids[start:end])
+		if err != nil {
+			return err
+		}
+		allAcked = append(allAcked, res.Acked...)
+		allAlreadyAcked = append(allAlreadyAcked, res.AlreadyAcked...)
+	}
+	if allAcked == nil {
+		allAcked = []string{}
+	}
+	if allAlreadyAcked == nil {
+		allAlreadyAcked = []string{}
+	}
+
+	if g.quietOut {
+		for _, id := range allAcked {
+			fmt.Fprintln(stdout, safeLine(id))
+		}
+		return nil
+	}
+	if g.jsonOut {
+		return writeJSON(stdout, map[string]any{
+			"acked":         allAcked,
+			"already_acked": allAlreadyAcked,
+		})
+	}
+	if len(allAcked) > 0 {
+		safeAcked := make([]string, len(allAcked))
+		for i, id := range allAcked {
+			safeAcked[i] = safeLine(id)
+		}
+		fmt.Fprintf(stdout, "acked (%d): %s\n", len(allAcked), strings.Join(safeAcked, ", "))
+	} else {
+		fmt.Fprintln(stdout, "acked (0)")
+	}
+	if len(allAlreadyAcked) > 0 {
+		safeAlready := make([]string, len(allAlreadyAcked))
+		for i, id := range allAlreadyAcked {
+			safeAlready[i] = safeLine(id)
+		}
+		fmt.Fprintf(stdout, "already_acked (%d): %s\n", len(allAlreadyAcked), strings.Join(safeAlready, ", "))
 	}
 	return nil
 }
@@ -458,7 +842,6 @@ Subcommands:
 	case "view":
 		fs := flag.NewFlagSet("message view", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		rawMode := fs.Bool("raw", false, "Emit raw message body (refused on TTY unless --force)")
 		force := fs.Bool("force", false, "Allow --raw output on a TTY")
 
 		const helpText = `Usage: tokenbar message view <id> [flags]
@@ -472,7 +855,7 @@ Fetch a single message by ID (from local store or remote hydration).`
 		if err := expectExactArgs(fs, "message view", 1, "<id>"); err != nil {
 			return err
 		}
-		if *rawMode && !*force && isWriterTTY(stdout) {
+		if g.rawOut && !*force && isWriterTTY(stdout) {
 			return usageErr("message view --raw refused on interactive TTY; pipe output or pass --force")
 		}
 
@@ -530,7 +913,7 @@ Fetch a single message by ID (from local store or remote hydration).`
 		if g.jsonOut {
 			return writeJSON(stdout, item)
 		}
-		if *rawMode {
+		if g.rawOut {
 			fmt.Fprintf(stdout, "[%s] %s: %s\n", item.ID, item.From, item.Body)
 			for _, att := range item.Attachments {
 				fmt.Fprintf(stdout, "  attachment: %s %s (%s, %d bytes)\n", att.ID, att.Filename, att.ContentType, att.SizeBytes)

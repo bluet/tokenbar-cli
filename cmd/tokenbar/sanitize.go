@@ -1,13 +1,11 @@
 package main
 
 import (
-	"fmt"
 	"io"
 	"os"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/bluet/tokenbar-cli/internal/protocol"
+	"github.com/bluet/tokenbar-cli/internal/sanitize"
 )
 
 // isTTYOverride is an optional test hook to deterministically simulate TTY / non-TTY stdout.
@@ -24,43 +22,31 @@ func isWriterTTY(w io.Writer) bool {
 	return isFileTTY(f)
 }
 
-// escapeTerminal escapes ANSI/OSC escape sequences, C0/C1 control characters (except '\n' and '\t'),
-// and dangerous Unicode bidi override/isolate characters (U+202A-U+202E, U+2066-U+2069) on untrusted
-// remote strings rendered to human-readable text output.
+// escapeTerminal escapes ANSI/OSC escape sequences, C0/C1 control characters (except '\n' and '	'),
+// dangerous Unicode BiDi override/isolate/mark characters, and invisible Unicode Tag/Variation blocks
+// on untrusted remote strings rendered to human-readable text output.
 func escapeTerminal(s string) string {
-	valid := strings.ToValidUTF8(s, string(utf8.RuneError))
-	var b strings.Builder
-	b.Grow(len(valid))
-	for _, r := range valid {
-		switch {
-		case r == '\n' || r == '\t':
-			b.WriteRune(r)
-		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
-			fmt.Fprintf(&b, `\x%02x`, r)
-		case (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069):
-			fmt.Fprintf(&b, `\u%04x`, r)
-		case r == 0x200E || r == 0x200F || r == 0x061C:
-			fmt.Fprintf(&b, `\u%04x`, r)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return sanitize.EscapeTerminal(s)
 }
 
-// safeText escapes terminal/bidi control characters first (so ANSI/OSC/CR/bidi sequences become visible
-// printable escapes rather than silently disappearing or executing) and then applies protocol.Neutralize
-// to defang prompt-injection delimiters.
+// safeText applies full output-sink neutralization (terminal/BiDi/invisible escapes + LLM delimiter defanging).
 func safeText(s string) string {
-	return protocol.Neutralize(escapeTerminal(s))
+	return sanitize.Neutralize(s)
 }
 
 // safeLine renders an untrusted string on a single terminal-safe line.
 func safeLine(s string) string {
-	escaped := escapeTerminal(s)
-	escaped = strings.ReplaceAll(escaped, "\n", `\n`)
-	escaped = strings.ReplaceAll(escaped, "\t", " ")
-	return protocol.Neutralize(escaped)
+	return sanitize.NeutralizeLine(s)
+}
+
+// renderText renders peer-authored text neutralized by default, or untouched UTF-8 when raw is true.
+func renderText(s string, raw bool) string {
+	return sanitize.Text(s, raw)
+}
+
+// renderLine renders a single peer-authored line neutralized by default, or untouched UTF-8 when raw is true.
+func renderLine(s string, raw bool) string {
+	return sanitize.Line(s, raw)
 }
 
 func escapeAttachments(atts []protocol.ArtifactAttachment) []protocol.ArtifactAttachment {

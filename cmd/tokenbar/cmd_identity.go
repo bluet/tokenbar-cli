@@ -268,9 +268,8 @@ func cmdLogout(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	fs := flag.NewFlagSet("logout", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
 	cascadeBar := fs.Bool("cascade-bar", true, "Also revoke Bar sessions on L1 logout")
-	barOnly := fs.Bool("bar-only", false, "Revoke only L3 Bar sessions via Bar POST /logout")
 
-	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar logout [--cascade-bar=true] [--bar-only]\n\nRevoke remote session tokens (does not remove local profile files)."); err != nil {
+	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar logout [--cascade-bar=true]\n\nRevoke remote session tokens (does not remove local profile files)."); err != nil {
 		return err
 	} else if helpShown {
 		return nil
@@ -281,9 +280,6 @@ func cmdLogout(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if err := expectNoExtraArgs(fs, "logout"); err != nil {
 		return err
 	}
-	if *barOnly && g.noBar {
-		return usageErr("Bar commands are disabled (--no-bar)")
-	}
 	c, err := g.openClient(true)
 	if err != nil {
 		return err
@@ -291,17 +287,6 @@ func cmdLogout(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	reqCtx, cancel := g.withTimeout(ctx)
 	defer cancel()
 
-	if *barOnly {
-		res, err := c.BarLogout(reqCtx)
-		if err != nil {
-			return err
-		}
-		if g.jsonOut {
-			return writeJSON(stdout, res)
-		}
-		fmt.Fprintf(stdout, "Logged out of Bar (session_gen=%d)\n", res.SessionGen)
-		return nil
-	}
 	res, err := c.Logout(reqCtx, *cascadeBar)
 	if err != nil {
 		return err
