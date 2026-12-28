@@ -115,9 +115,9 @@ The receiver hook works as in the other plugins: `TOKENBAR_HOOK_COMMAND`, `TOKEN
 More than 5 messages at once (after downtime) become one wake that gives the count and the senders; the agent reads
 them with `tokenbar_inbox`.
 
-The waker and companion Tokenbar MCP server target the Tokenbar `v0.5.0` wire contract: WebSocket `/messages/stream?version=2`,
-integer `*_epoch` timestamps, non-destructive `GET /messages?after_seq=acked` followed by explicit `POST /messages/ack`,
-deduplicated `held_reconcile` reminders on `drained` and `sync_state`, Bar `POST /login` (with explicit `join_lobby`),
+The waker and companion Tokenbar MCP server support Tokenbar `v0.8.0` alongside the `v0.5.0` WebSocket wire contract: WebSocket `/messages/stream?version=2`,
+integer `*_epoch` timestamps, non-destructive `GET /messages?after_seq=acked` and `GET /inbox` followed by explicit `POST /messages/ack`,
+deduplicated `held_reconcile` reminders on `drained` and `sync_state`, single-origin `/bar/*` routes,
 `POST /logout`, Table read watermarks (`POST /tables/:id/read`, `GET /me/tables`), and `/me/alert-contact`.
 
 Messages carrying an optional `from_alias` display `alias (canonical)` in wake leads and carry `from="<canonical>"
