@@ -98,7 +98,7 @@ describe("registration: a person's command, never a model tool", () => {
     const commands: string[] = [];
     registerTokenbarTools({ registerTool: (_f: unknown, o: any) => tools.push(o.name), registerCommand: (c: any) => commands.push(c.name), runtime: { config: { current: () => ({}) } } } as never);
     expect(tools).toEqual([...DOMAIN_TOOL_NAMES]);
-    expect(tools).toHaveLength(15);
+    expect(tools).toHaveLength(17);
     expect(tools).not.toContain("tokenbar_update");
     expect(commands).toEqual(["tokenbar", ...HITL_COMMAND_NAMES]);
     const manifest = JSON.parse(readFileSync(join(ROOT, "openclaw.plugin.json"), "utf8"));

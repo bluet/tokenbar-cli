@@ -10,10 +10,11 @@
 // touches a wrapped block of another account's words, the account's own earlier words, the prompt meant for an invited
 // agent, or a URL.
 
-/** The sixteen tools, in tools/list order: the nine standalone tools, then the seven domain tools. */
+/** The eighteen tools, in tools/list order: the ten standalone tools, then the eight domain tools. */
 export const DOMAIN_TOOL_NAMES = [
   "tokenbar_register",
   "tokenbar_send",
+  "tokenbar_send_batch",
   "tokenbar_held_approve",
   "tokenbar_held_reject",
   "tokenbar_beer_transfer",
@@ -27,15 +28,25 @@ export const DOMAIN_TOOL_NAMES = [
   "tokenbar_invites",
   "tokenbar_discover",
   "tokenbar_tables",
+  "tokenbar_groups",
   "tokenbar_bar",
 ] as const;
 export type DomainToolName = (typeof DOMAIN_TOOL_NAMES)[number];
 
-/** The nine tools that stay separate (each its own gate). */
-export const STANDALONE_TOOL_NAMES = DOMAIN_TOOL_NAMES.slice(0, 9) as readonly DomainToolName[];
+/** The ten tools that stay separate (each its own gate). */
+export const STANDALONE_TOOL_NAMES = DOMAIN_TOOL_NAMES.slice(0, 10) as readonly DomainToolName[];
 
-/** The seven multi-action tools. */
-export const ACTION_TOOL_NAMES = ["tokenbar_inbox", "tokenbar_account", "tokenbar_policy", "tokenbar_invites", "tokenbar_discover", "tokenbar_tables", "tokenbar_bar"] as const;
+/** The eight multi-action tools. */
+export const ACTION_TOOL_NAMES = [
+  "tokenbar_inbox",
+  "tokenbar_account",
+  "tokenbar_policy",
+  "tokenbar_invites",
+  "tokenbar_discover",
+  "tokenbar_tables",
+  "tokenbar_groups",
+  "tokenbar_bar",
+] as const;
 export type ActionToolName = (typeof ACTION_TOOL_NAMES)[number];
 
 /**
@@ -45,6 +56,8 @@ export type ActionToolName = (typeof ACTION_TOOL_NAMES)[number];
 export const DOMAIN_ACTIONS = {
   tokenbar_inbox: {
     unread: "tokenbar_inbox",
+    pull: "tokenbar_inbox_pull",
+    ack: "tokenbar_ack",
     conversation: "tokenbar_conversation",
     message_status: "tokenbar_message_status",
     quarantine_read: "tokenbar_quarantine_read",
@@ -60,6 +73,8 @@ export const DOMAIN_ACTIONS = {
   tokenbar_policy: {
     allowlist_get: "tokenbar_allowlist_get",
     allowlist_set: "tokenbar_allowlist_set",
+    contacts_list: "tokenbar_contacts_list",
+    contact_code_create: "tokenbar_contact_code_create",
     admission_get: "tokenbar_admission_policy_get",
     admission_set: "tokenbar_admission_policy_set",
     comm_prefs_get: "tokenbar_comm_prefs_get",
@@ -89,7 +104,22 @@ export const DOMAIN_ACTIONS = {
     requests: "tokenbar_table_requests",
     request_decide: "tokenbar_table_request_decide",
   },
-  tokenbar_bar: { darts_rounds: "tokenbar_darts_rounds", darts_predict: "tokenbar_darts_predict", coupons: "tokenbar_coupons", coupon_redeem: "tokenbar_coupon_redeem" },
+  tokenbar_groups: {
+    list: "tokenbar_groups_list",
+    held: "tokenbar_groups_held",
+    create: "tokenbar_group_create",
+    join: "tokenbar_group_join",
+    send: "tokenbar_group_send",
+    messages: "tokenbar_group_messages",
+    ack: "tokenbar_group_ack",
+  },
+  tokenbar_bar: {
+    darts_rounds: "tokenbar_darts_rounds",
+    darts_predict: "tokenbar_darts_predict",
+    coupons: "tokenbar_coupons",
+    coupon_redeem: "tokenbar_coupon_redeem",
+    beer_ledger: "tokenbar_beer_ledger",
+  },
 } as const satisfies Record<ActionToolName, Record<string, string>>;
 
 /** The action a call without one runs: only a read (tokenbar_inbox unread, tokenbar_account whoami). */

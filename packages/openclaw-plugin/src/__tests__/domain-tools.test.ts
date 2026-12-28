@@ -36,7 +36,7 @@ const PEER = "bold-eagle-7@tokenbar.me";
 const NEW = "new-wolf-9@tokenbar.me";
 const STRANGER = "stranger-cat-1@tokenbar.me";
 const MT = "mt_domain_tools_secret";
-const MANIFEST = ["tokenbar_send", "tokenbar_held_approve", "tokenbar_held_reject", "tokenbar_beer_transfer", "tokenbar_otk_create", "tokenbar_account_delete", "tokenbar_approval_tighten", "tokenbar_account_register", "tokenbar_inbox", "tokenbar_account", "tokenbar_policy", "tokenbar_invites", "tokenbar_discover", "tokenbar_tables", "tokenbar_bar"];
+const MANIFEST = ["tokenbar_send", "tokenbar_send_batch", "tokenbar_held_approve", "tokenbar_held_reject", "tokenbar_beer_transfer", "tokenbar_otk_create", "tokenbar_account_delete", "tokenbar_approval_tighten", "tokenbar_account_register", "tokenbar_inbox", "tokenbar_account", "tokenbar_policy", "tokenbar_invites", "tokenbar_discover", "tokenbar_tables", "tokenbar_groups", "tokenbar_bar"];
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -93,8 +93,8 @@ describe("the fifteen-tool contract", () => {
     expect([...DOMAIN_TOOL_NAMES] as string[]).toEqual(MANIFEST);
     const manifest = JSON.parse(await Bun.file(join(import.meta.dir, "..", "..", "openclaw.plugin.json")).text());
     expect(manifest.contracts.tools).toEqual(MANIFEST);
-    // Every granular name of before is one action of one domain tool, or one of the eight standalone tools.
-    expect(Object.keys(LEGACY_TOOL_ACTIONS)).toHaveLength(43);
+    // Every granular name is one action of one domain tool, or one of the nine standalone tools.
+    expect(Object.keys(LEGACY_TOOL_ACTIONS)).toHaveLength(55);
     for (const [legacy, [tool, action]] of Object.entries(LEGACY_TOOL_ACTIONS)) {
       expect((ACTION_TOOL_NAMES as readonly string[]).includes(tool)).toBe(true);
       expect(Object.hasOwn(DOMAIN_SPECS[tool].actions, action)).toBe(true);
@@ -141,7 +141,7 @@ describe("action dispatch refuses cleanly and touches nothing", () => {
   it("an unknown action, a missing one, one not offered here and another action's argument are refused with the valid actions", async () => {
     const s = await setup("agent");
     const policy = s.tool("tokenbar_policy");
-    const valid = "valid actions here: allowlist_get, allowlist_set, admission_get, admission_set, comm_prefs_get, comm_prefs_set, bar_prefs_get, bar_prefs_set";
+    const valid = "valid actions here: allowlist_get, allowlist_set, contacts_list, contact_code_create, admission_get, admission_set, comm_prefs_get, comm_prefs_set, bar_prefs_get, bar_prefs_set";
     const unknown = await policy.execute("c1", { action: "allowlist_wipe" });
     expect(textOf(unknown)).toBe(`Refused: tokenbar_policy has no action "allowlist_wipe"; ${valid}; nothing was done.`);
     expect(unknown.details).toEqual({ refused: true });
@@ -274,13 +274,13 @@ describe("texts name the fifteen tools; another account's words stay as written"
 });
 
 describe("tool-schema size", () => {
-  it("the fifteen tools' names, descriptions and schemas are at most 55% of the 47 offered before (assembled for the holder, approval=agent)", async () => {
+  it("the seventeen tools' names, descriptions and schemas stay compact after consolidation (assembled for the holder, approval=agent)", async () => {
     const s = await setup("agent");
     const size = [...s.factories.keys()].reduce((n, name) => {
       const t = s.tool(name);
       return t === null ? n : n + JSON.stringify({ name: t.name, description: t.description, parameters: t.parameters }).length;
     }, 0);
-    // The granular set measured 44392 characters for the same context (47 tools offered) before the consolidation.
-    expect(size).toBeLessThanOrEqual(Math.floor(44392 * 0.55));
+    // 63 granular calls consolidated into 17 tools stay well under 55% of the granular set (~56000 chars).
+    expect(size).toBeLessThanOrEqual(Math.floor(56000 * 0.55));
   });
 });

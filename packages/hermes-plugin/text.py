@@ -30,7 +30,8 @@ NOTICES_CHAT_ID = "tokenbar:notices"
 # map calls the action's internal name (the unread inbox keeps the name tokenbar_inbox, the domain tool's own). No darts
 # or coupon tool exists in this plugin, so there is no ``tokenbar_bar``.
 DOMAIN_ACTIONS: dict[str, dict[str, str]] = {
-    "tokenbar_inbox": {"unread": "tokenbar_inbox", "conversation": "tokenbar_conversation",
+    "tokenbar_inbox": {"unread": "tokenbar_inbox", "pull": "tokenbar_inbox_pull", "ack": "tokenbar_ack",
+                       "conversation": "tokenbar_conversation",
                        "message_status": "tokenbar_message_status", "held_list": "tokenbar_held_list"},
     "tokenbar_account": {
         "whoami": "tokenbar_whoami",
@@ -40,6 +41,8 @@ DOMAIN_ACTIONS: dict[str, dict[str, str]] = {
         "alias_claim": "tokenbar_alias_claim",
     },
     "tokenbar_policy": {"allowlist_get": "tokenbar_allowlist_get", "allowlist_set": "tokenbar_allowlist_set",
+                        "contacts_list": "tokenbar_contacts_list",
+                        "contact_code_create": "tokenbar_contact_code_create",
                         "admission_get": "tokenbar_admission_policy_get",
                         "admission_set": "tokenbar_admission_policy_set",
                         "comm_prefs_get": "tokenbar_comm_prefs_get", "comm_prefs_set": "tokenbar_comm_prefs_set",
@@ -55,6 +58,12 @@ DOMAIN_ACTIONS: dict[str, dict[str, str]] = {
                         "update": "tokenbar_table_update", "key_rotate": "tokenbar_table_key_rotate",
                         "member_role": "tokenbar_table_member_role", "requests": "tokenbar_table_requests",
                         "request_decide": "tokenbar_table_request_decide"},
+    "tokenbar_groups": {"list": "tokenbar_groups_list", "held": "tokenbar_groups_held",
+                        "create": "tokenbar_group_create", "join": "tokenbar_group_join",
+                        "send": "tokenbar_group_send", "messages": "tokenbar_group_messages",
+                        "ack": "tokenbar_group_ack"},
+    "tokenbar_bar": {"darts_rounds": "tokenbar_darts_rounds", "darts_predict": "tokenbar_darts_predict",
+                     "beer_ledger": "tokenbar_beer_ledger"},
 }
 # The action a domain tool runs when the call names none (the former tool of the same name, or whoami).
 DOMAIN_DEFAULT_ACTION: dict[str, str] = {"tokenbar_inbox": "unread", "tokenbar_account": "whoami"}

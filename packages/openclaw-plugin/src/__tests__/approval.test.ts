@@ -168,12 +168,12 @@ describe("tool gating per mode", () => {
     const commands: any[] = [];
     registerTokenbarTools({ registerTool: (_f: unknown, o: any) => tools.push(o.name), registerCommand: (c: any) => commands.push(c), runtime: { config: { current: () => ({}) } } } as never);
     expect(tools).toEqual([...DOMAIN_TOOL_NAMES]);
-    expect(tools).toHaveLength(15);
+    expect(tools).toHaveLength(17);
     // Every granular name of before maps to exactly one (tool, action); the eight standalone tools keep their names.
     const before = [...HELD_TOOL_NAMES, PAUSED_TOOL_NAME, QUARANTINE_TOOL_NAME, ...INVITE_TOOL_NAMES, MESSAGE_STATUS_TOOL_NAME, CONVERSATION_TOOL_NAME, ...SELF_TOOL_NAMES, ...ALIAS_TOOL_NAMES, ...DARTS_TOOL_NAMES, ...TABLE_TOOL_NAMES, ...COUPON_TOOL_NAMES, BEER_TRANSFER_TOOL_NAME, OTK_CREATE_TOOL_NAME, ...DISCOVERY_TOOL_NAMES, ...ADMISSION_POLICY_TOOL_NAMES, ...COMM_PREFS_TOOL_NAMES, ...BAR_PREFS_TOOL_NAMES, ACCOUNT_DELETE_TOOL_NAME, APPROVAL_TIGHTEN_TOOL_NAME, ACCOUNT_CREATE_TOOL_NAME, ACCOUNT_REGISTER_TOOL_NAME];
     expect(before).toHaveLength(51);
     for (const name of before) expect({ name, mapped: (STANDALONE_TOOL_NAMES as readonly string[]).includes(name) || Object.hasOwn(LEGACY_TOOL_ACTIONS, name) }).toEqual({ name, mapped: true });
-    expect(Object.keys(LEGACY_TOOL_ACTIONS).length + STANDALONE_TOOL_NAMES.length).toBe(51);
+    expect(Object.keys(LEGACY_TOOL_ACTIONS).length + STANDALONE_TOOL_NAMES.length).toBe(64);
     // The legacy "/tokenbar" and the person's six noun commands beside it (hitl-commands.test.ts, update-command.test.ts).
     expect(commands.map((c) => c.name)).toEqual(["tokenbar", ...HITL_COMMAND_NAMES]);
   });

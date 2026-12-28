@@ -14,6 +14,7 @@
   "contracts": {
     "tools": [
       "tokenbar_send",
+      "tokenbar_send_batch",
       "tokenbar_held_approve",
       "tokenbar_held_reject",
       "tokenbar_beer_transfer",
@@ -27,6 +28,7 @@
       "tokenbar_invites",
       "tokenbar_discover",
       "tokenbar_tables",
+      "tokenbar_groups",
       "tokenbar_bar"
     ]
   },

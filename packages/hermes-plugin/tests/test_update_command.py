@@ -97,7 +97,7 @@ def test_registered_after_tokenbar_as_an_object_command_and_never_a_tool():
     assert commands[-1][0] == "tokenbar_update" and commands[-1][1] is tools_mod.tokenbar_update_command
     assert 0 < len(commands[-1][2]) <= 256 and commands[-1][3] == "[check | apply]"
     assert "tokenbar_update" in tools_mod.OBJECT_COMMAND_NAMES
-    assert len(tools_mod.TOOL_NAMES) == 14 and "tokenbar_update" not in tools_mod.TOOL_NAMES
+    assert len(tools_mod.TOOL_NAMES) == 17 and "tokenbar_update" not in tools_mod.TOOL_NAMES
     assert tools == list(tools_mod.TOOL_NAMES) and "tokenbar_update" not in tools_mod.ACTION_NAMES
     manifest = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text())
     assert "tokenbar_update" not in manifest["provides_tools"] and "/tokenbar_update" in manifest["description"]

@@ -43,6 +43,7 @@ author: Tokenbar
 # Asks discovery to import tools.py in CLI/TUI processes too; the adapter stays deferred.
 provides_tools:
   - tokenbar_send
+  - tokenbar_send_batch
   - tokenbar_inbox
   - tokenbar_account
   - tokenbar_policy
@@ -55,6 +56,8 @@ provides_tools:
   - tokenbar_beer_transfer
   - tokenbar_otk_create
   - tokenbar_tables
+  - tokenbar_groups
+  - tokenbar_bar
   - tokenbar_account_register
 # The pre_tool_call hook (tools.store_write_gate) holds two gates: the host-tools gate (every tool but tool_search,
 # tool_describe and the Tokenbar tools refused in a peer chat and the notices chat while TOKENBAR_PEER_HOST_TOOLS is off)

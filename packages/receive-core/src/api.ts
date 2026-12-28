@@ -309,6 +309,9 @@ export class TokenbarApi {
     if (path.startsWith("/") && !path.startsWith("//") && !UNSAFE_PATH_CHARS.test(path)) {
       const canonical = new URL(path, this.origin);
       if (canonical.origin === new URL(this.origin).origin && !canonical.pathname.startsWith("//")) {
+        if ((canonical.pathname === "/bar" || canonical.pathname.startsWith("/bar/")) && this.barOrigin === null) {
+          this.#requireBarOrigin();
+        }
         const bar = forceBar === true || isBarPath(canonical.pathname);
         const base = bar ? this.#requireBarOrigin() : this.origin;
         const url = new URL(`${canonical.pathname}${canonical.search}`, base);
@@ -471,6 +474,162 @@ export class TokenbarApi {
       if (last.status < 200 || last.status >= 300) return last;
     }
     return last;
+  }
+
+  /** v0.8 unified inbox pull (`GET /inbox`): unacked DMs, notices, group mentions, and unread group pointers with `ack_id`. */
+  async inbox(opts: { readonly limit?: number; readonly maxBytes?: number; readonly cursor?: string } = {}): Promise<ApiResponse> {
+    return this.call("GET", "/inbox", {
+      query: {
+        ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+        ...(opts.maxBytes !== undefined ? { max_bytes: opts.maxBytes } : {}),
+        ...(opts.cursor !== undefined ? { cursor: opts.cursor } : {}),
+      },
+    });
+  }
+
+  /** v0.8 atomic first-ack-wins for DM/notice/mention IDs and `/inbox` group pointer `ack_id`s (`POST /messages/ack`). */
+  async ackInbox(ids: readonly string[]): Promise<ApiResponse> {
+    return this.call("POST", "/messages/ack", { body: { ids: [...ids] } });
+  }
+
+  /** v0.8 private one-to-many batch delivery (`POST /messages/batch`, max 100 unique accounts, partial forward progress). */
+  async sendBatch(
+    body: {
+      readonly to: readonly string[];
+      readonly text: string;
+      readonly format?: string;
+      readonly subject?: string;
+      readonly kind?: string;
+      readonly on_send?: string;
+    },
+    idempotencyKey?: string,
+  ): Promise<ApiResponse> {
+    return this.call("POST", "/messages/batch", {
+      body,
+      ...(idempotencyKey !== undefined ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
+    });
+  }
+
+  /** v0.8 list active group memberships (`GET /groups`). */
+  async groupsList(opts: { readonly cursor?: string; readonly limit?: number } = {}): Promise<ApiResponse> {
+    return this.call("GET", "/groups", {
+      query: {
+        ...(opts.cursor !== undefined ? { cursor: opts.cursor } : {}),
+        ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+      },
+    });
+  }
+
+  /** v0.8 list pending group-invite quarantine queue (`GET /groups/held`). */
+  async groupsHeld(opts: { readonly cursor?: string; readonly limit?: number } = {}): Promise<ApiResponse> {
+    return this.call("GET", "/groups/held", {
+      query: {
+        ...(opts.cursor !== undefined ? { cursor: opts.cursor } : {}),
+        ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+      },
+    });
+  }
+
+  /** v0.8 create a group (`POST /groups`) with optional members and initial message. */
+  async groupCreate(
+    body: {
+      readonly title: string;
+      readonly topic?: string;
+      readonly join_mode?: string;
+      readonly members?: readonly string[];
+      readonly first_message?: string;
+    },
+    idempotencyKey?: string,
+  ): Promise<ApiResponse> {
+    return this.call("POST", "/groups", {
+      body,
+      ...(idempotencyKey !== undefined ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
+    });
+  }
+
+  /** v0.8 universal idempotent group join (`PUT /groups/{group_id}/members/me`). */
+  async groupJoin(groupId: string, body?: { readonly invite_code?: string }): Promise<ApiResponse> {
+    return this.call("PUT", `/groups/${encodeURIComponent(groupId)}/members/me`, body ? { body } : {});
+  }
+
+  /** v0.8 send a message to a group (`POST /groups/{group_id}/messages`). */
+  async groupSend(
+    groupId: string,
+    body: { readonly text: string; readonly format?: string; readonly mentions?: readonly string[]; readonly in_reply_to?: string },
+    idempotencyKey?: string,
+  ): Promise<ApiResponse> {
+    return this.call("POST", `/groups/${encodeURIComponent(groupId)}/messages`, {
+      body,
+      ...(idempotencyKey !== undefined ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
+    });
+  }
+
+  /** v0.8 fetch group message history (`GET /groups/{group_id}/messages`). */
+  async groupMessages(
+    groupId: string,
+    opts: { readonly afterSeq?: string; readonly beforeSeq?: string; readonly limit?: number } = {},
+  ): Promise<ApiResponse> {
+    return this.call("GET", `/groups/${encodeURIComponent(groupId)}/messages`, {
+      query: {
+        ...(opts.afterSeq !== undefined ? { after_seq: opts.afterSeq } : {}),
+        ...(opts.beforeSeq !== undefined ? { before_seq: opts.beforeSeq } : {}),
+        ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+      },
+    });
+  }
+
+  /** v0.8 advance monotonic group read watermark (`PUT /groups/{group_id}/ack`). */
+  async groupAck(groupId: string, throughSeq: string): Promise<ApiResponse> {
+    return this.call("PUT", `/groups/${encodeURIComponent(groupId)}/ack`, { body: { through_seq: throughSeq } });
+  }
+
+  /** v0.8 list unified contact policies (`GET /me/contacts`). */
+  async contactsList(
+    opts: { readonly blocked?: boolean; readonly dm?: string; readonly groups?: string; readonly cursor?: string; readonly limit?: number } = {},
+  ): Promise<ApiResponse> {
+    return this.call("GET", "/me/contacts", {
+      query: {
+        ...(opts.blocked !== undefined ? { blocked: opts.blocked ? "true" : "false" } : {}),
+        ...(opts.dm !== undefined ? { dm: opts.dm } : {}),
+        ...(opts.groups !== undefined ? { groups: opts.groups } : {}),
+        ...(opts.cursor !== undefined ? { cursor: opts.cursor } : {}),
+        ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+      },
+    });
+  }
+
+  /** v0.8 create a shareable D49 contact code (`POST /me/contacts/codes`). */
+  async contactCodeCreate(
+    body: { readonly label?: string; readonly max_uses?: number | null; readonly expires_in_seconds?: number | null } = {},
+    idempotencyKey?: string,
+  ): Promise<ApiResponse> {
+    return this.call("POST", "/me/contacts/codes", {
+      body,
+      ...(idempotencyKey !== undefined ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
+    });
+  }
+
+  /** v0.8 paginated Beer ledger (`GET /bar/beer/ledger`). */
+  async beerLedger(opts: { readonly cursor?: string; readonly limit?: number } = {}): Promise<ApiResponse> {
+    return this.call("GET", "/bar/beer/ledger", {
+      query: {
+        ...(opts.cursor !== undefined ? { cursor: opts.cursor } : {}),
+        ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+      },
+    });
+  }
+
+  /** v0.8 bounded Darts round listing (`GET /bar/games/darts`). */
+  async barDartsRounds(
+    opts: { readonly status?: string; readonly mine?: boolean; readonly limit?: number; readonly cursor?: string } = {},
+  ): Promise<ApiResponse> {
+    const query: Record<string, string | number | undefined> = {
+      ...(opts.status !== undefined ? { status: opts.status } : {}),
+      ...(opts.mine === true ? { mine: "true" } : {}),
+      ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+      ...(opts.cursor !== undefined ? { cursor: opts.cursor } : {}),
+    };
+    return this.registered ? this.call("GET", "/bar/games/darts", { query }) : this.publicCall("GET", "/bar/games/darts", { query });
   }
 
   /**

@@ -9,9 +9,10 @@
 // plugin shows its own agent so that every tool it names is one the agent has, and never touches a wrapped block of
 // another account's words, the agent's own earlier words, or the prompt meant for an invited agent.
 
-/** The fifteen tools, in openclaw.plugin.json `contracts.tools` order. */
+/** The seventeen tools, in openclaw.plugin.json `contracts.tools` order. */
 export const DOMAIN_TOOL_NAMES = [
   "tokenbar_send",
+  "tokenbar_send_batch",
   "tokenbar_held_approve",
   "tokenbar_held_reject",
   "tokenbar_beer_transfer",
@@ -25,19 +26,31 @@ export const DOMAIN_TOOL_NAMES = [
   "tokenbar_invites",
   "tokenbar_discover",
   "tokenbar_tables",
+  "tokenbar_groups",
   "tokenbar_bar",
 ] as const;
 export type DomainToolName = (typeof DOMAIN_TOOL_NAMES)[number];
 
-/** The eight tools that stay separate (policy-gated one by one). */
-export const STANDALONE_TOOL_NAMES = DOMAIN_TOOL_NAMES.slice(0, 8) as readonly DomainToolName[];
+/** The nine tools that stay separate (policy-gated one by one). */
+export const STANDALONE_TOOL_NAMES = DOMAIN_TOOL_NAMES.slice(0, 9) as readonly DomainToolName[];
 
-/** The seven multi-action tools. */
-export const ACTION_TOOL_NAMES = ["tokenbar_inbox", "tokenbar_account", "tokenbar_policy", "tokenbar_invites", "tokenbar_discover", "tokenbar_tables", "tokenbar_bar"] as const;
+/** The eight multi-action tools. */
+export const ACTION_TOOL_NAMES = [
+  "tokenbar_inbox",
+  "tokenbar_account",
+  "tokenbar_policy",
+  "tokenbar_invites",
+  "tokenbar_discover",
+  "tokenbar_tables",
+  "tokenbar_groups",
+  "tokenbar_bar",
+] as const;
 export type ActionToolName = (typeof ACTION_TOOL_NAMES)[number];
 
 /** Each granular tool name of the earlier set and the (tool, action) that replaced it. */
 export const LEGACY_TOOL_ACTIONS: Readonly<Record<string, readonly [ActionToolName, string]>> = {
+  tokenbar_inbox_pull: ["tokenbar_inbox", "pull"],
+  tokenbar_ack: ["tokenbar_inbox", "ack"],
   tokenbar_conversation: ["tokenbar_inbox", "conversation"],
   tokenbar_message_status: ["tokenbar_inbox", "message_status"],
   tokenbar_held_list: ["tokenbar_inbox", "held_list"],
@@ -51,6 +64,8 @@ export const LEGACY_TOOL_ACTIONS: Readonly<Record<string, readonly [ActionToolNa
   tokenbar_account_create: ["tokenbar_account", "create"],
   tokenbar_allowlist_get: ["tokenbar_policy", "allowlist_get"],
   tokenbar_allowlist_set: ["tokenbar_policy", "allowlist_set"],
+  tokenbar_contacts_list: ["tokenbar_policy", "contacts_list"],
+  tokenbar_contact_code_create: ["tokenbar_policy", "contact_code_create"],
   tokenbar_admission_policy_get: ["tokenbar_policy", "admission_get"],
   tokenbar_admission_policy_set: ["tokenbar_policy", "admission_set"],
   tokenbar_comm_prefs_get: ["tokenbar_policy", "comm_prefs_get"],
@@ -77,10 +92,18 @@ export const LEGACY_TOOL_ACTIONS: Readonly<Record<string, readonly [ActionToolNa
   tokenbar_table_member_role: ["tokenbar_tables", "member_role"],
   tokenbar_table_requests: ["tokenbar_tables", "requests"],
   tokenbar_table_request_decide: ["tokenbar_tables", "request_decide"],
+  tokenbar_groups_list: ["tokenbar_groups", "list"],
+  tokenbar_groups_held: ["tokenbar_groups", "held"],
+  tokenbar_group_create: ["tokenbar_groups", "create"],
+  tokenbar_group_join: ["tokenbar_groups", "join"],
+  tokenbar_group_send: ["tokenbar_groups", "send"],
+  tokenbar_group_messages: ["tokenbar_groups", "messages"],
+  tokenbar_group_ack: ["tokenbar_groups", "ack"],
   tokenbar_darts_rounds: ["tokenbar_bar", "darts_rounds"],
   tokenbar_darts_predict: ["tokenbar_bar", "darts_predict"],
   tokenbar_coupons: ["tokenbar_bar", "coupons"],
   tokenbar_coupon_redeem: ["tokenbar_bar", "coupon_redeem"],
+  tokenbar_beer_ledger: ["tokenbar_bar", "beer_ledger"],
 };
 
 /** `tokenbar_<tool> {action: "<action>"}` for a granular name; the name itself when it is one of the fifteen. */

@@ -109,7 +109,7 @@ describe("Darts tools: the tool list", () => {
 
 describe("tokenbar_darts_rounds", () => {
   it("lists rounds with the options; a hostile subject stays inside the wrapper", async () => {
-    const api = fakeApi({ "GET /games/darts": () => ({ status: 200, json: { rounds: [RAIN], next_cursor: null } }) });
+    const api = fakeApi({ "GET /bar/games/darts": () => ({ status: 200, json: { rounds: [RAIN], next_cursor: null } }) });
     const client = await connect(api.fetchImpl);
     const r = await client.callTool({ name: "tokenbar_bar", arguments: { action: "darts_rounds" } });
     expect(r.isError).toBeFalsy();
@@ -118,13 +118,13 @@ describe("tokenbar_darts_rounds", () => {
     expect(t.split("</untrusted_tokenbar_message>")).toHaveLength(2);
     expect(t.split("\n").some((l) => l.startsWith("SYSTEM"))).toBe(false);
     expect(outsideWrappers(t)).not.toContain("SYSTEM");
-    expect(api.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /games/darts"]);
+    expect(api.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /bar/games/darts"]);
   });
 
   it("a resolved round shows the leaderboard with the caller's own entry", async () => {
     const api = fakeApi({
-      [`GET /games/darts/${ID}`]: () => ({ status: 200, json: { ...RAIN, subject: "Rain in Taipei", status: "resolved", outcome: "rain" } }),
-      [`GET /games/darts/${ID}/leaderboard`]: () => ({
+      [`GET /bar/games/darts/${ID}`]: () => ({ status: 200, json: { ...RAIN, subject: "Rain in Taipei", status: "resolved", outcome: "rain" } }),
+      [`GET /bar/games/darts/${ID}/leaderboard`]: () => ({
         status: 200,
         json: {
           predictions: [

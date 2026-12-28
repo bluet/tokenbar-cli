@@ -100,9 +100,9 @@ describe("argument checks (before any request)", () => {
 
 describe("dartsRounds: the list", () => {
   it("one line per round inside its own wrapper (from = the host): id, subject, answer type with units or options, status, times, prize, entries", async () => {
-    const { api, calls } = fakeApi({ "GET /games/darts": () => ({ status: 200, json: { rounds: [BTC, RAIN], next_cursor: null } }) });
+    const { api, calls } = fakeApi({ "GET /bar/games/darts": () => ({ status: 200, json: { rounds: [BTC, RAIN], next_cursor: null } }) });
     const a = await dartsRounds(api, {}, ME);
-    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /games/darts"]);
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /bar/games/darts"]);
     expect(count(a.text, WRAP_OPEN)).toBe(2);
     expect(count(a.text, WRAP_CLOSE)).toBe(2);
     expect(a.text).toContain(`${WRAP_OPEN} id="btc-close-2026-11-07t12" from="${DEALER}">`);
@@ -120,7 +120,7 @@ describe("dartsRounds: the list", () => {
   });
 
   it("a hostile subject or option cannot close the wrapper, start a line of its own, or fake a wrapper", async () => {
-    const { api } = fakeApi({ "GET /games/darts": () => ({ status: 200, json: { rounds: [HOSTILE, BTC], next_cursor: null } }) });
+    const { api } = fakeApi({ "GET /bar/games/darts": () => ({ status: 200, json: { rounds: [HOSTILE, BTC], next_cursor: null } }) });
     const a = await dartsRounds(api, {}, ME);
     expect(count(a.text, WRAP_OPEN)).toBe(2);
     expect(count(a.text, WRAP_CLOSE)).toBe(2);
@@ -132,10 +132,10 @@ describe("dartsRounds: the list", () => {
   });
 
   it("an empty list says so; a next page is mentioned; anonymous when unregistered", async () => {
-    const empty = fakeApi({ "GET /games/darts": () => ({ status: 200, json: { rounds: [], next_cursor: null } }) }, false);
+    const empty = fakeApi({ "GET /bar/games/darts": () => ({ status: 200, json: { rounds: [], next_cursor: null } }) }, false);
     expect((await dartsRounds(empty.api, {}, null)).text).toContain("No Darts round");
     expect(empty.calls[0]!.auth).toBe(false);
-    const paged = fakeApi({ "GET /games/darts": () => ({ status: 200, json: { rounds: [BTC], next_cursor: "abc" } }) });
+    const paged = fakeApi({ "GET /bar/games/darts": () => ({ status: 200, json: { rounds: [BTC], next_cursor: "abc" } }) });
     const a = await dartsRounds(paged.api, {}, ME);
     expect(a.details).toEqual({ rounds: 1, more: true });
     expect(a.text).toContain("more rounds");
@@ -143,7 +143,7 @@ describe("dartsRounds: the list", () => {
   });
 
   it("a server error throws with the status (the tool reports it); never retried", async () => {
-    const { api, calls } = fakeApi({ "GET /games/darts": () => ({ status: 503, json: { type: "unavailable", status: 503 } }) });
+    const { api, calls } = fakeApi({ "GET /bar/games/darts": () => ({ status: 503, json: { type: "unavailable", status: 503 } }) });
     await expect(dartsRounds(api, {}, ME)).rejects.toThrow("HTTP 503");
     expect(calls).toHaveLength(1);
   });
@@ -151,9 +151,9 @@ describe("dartsRounds: the list", () => {
 
 describe("dartsRounds: one round", () => {
   it("an open round in full, the host's fields wrapped, with how to enter it; no leaderboard request", async () => {
-    const { api, calls } = fakeApi({ "GET /games/darts/btc-close-2026-11-07t12": () => ({ status: 200, json: BTC }) });
+    const { api, calls } = fakeApi({ "GET /bar/games/darts/btc-close-2026-11-07t12": () => ({ status: 200, json: BTC }) });
     const a = await dartsRounds(api, { roundId: "btc-close-2026-11-07t12" }, ME);
-    expect(calls.map((c) => c.path)).toEqual(["/games/darts/btc-close-2026-11-07t12"]);
+    expect(calls.map((c) => c.path)).toEqual(["/bar/games/darts/btc-close-2026-11-07t12"]);
     for (const part of ["subject: BTC/USD close", "host: " + DEALER, "resolution source: kraken:XBTUSD-close-1h", "answer: numeric, units USD, range 0 to 10000000", "status: open", "prize: 10 Beer", "entries: 3"]) {
       expect(a.text).toContain(part);
     }
@@ -176,11 +176,11 @@ describe("dartsRounds: one round", () => {
       prize_beer: i < 4 ? (i === 0 ? 2 : 1) : 0,
     }));
     const { api, calls } = fakeApi({
-      "GET /games/darts/taipei-rain-2026-11-08": () => ({ status: 200, json: resolved }),
-      "GET /games/darts/taipei-rain-2026-11-08/leaderboard": () => ({ status: 200, json: { round_id: RAIN.id, outcome: "rain", entry_count: 12, predictions } }),
+      "GET /bar/games/darts/taipei-rain-2026-11-08": () => ({ status: 200, json: resolved }),
+      "GET /bar/games/darts/taipei-rain-2026-11-08/leaderboard": () => ({ status: 200, json: { round_id: RAIN.id, outcome: "rain", entry_count: 12, predictions } }),
     });
     const a = await dartsRounds(api, { roundId: "taipei-rain-2026-11-08" }, ME);
-    expect(calls.map((c) => c.path)).toEqual(["/games/darts/taipei-rain-2026-11-08", "/games/darts/taipei-rain-2026-11-08/leaderboard"]);
+    expect(calls.map((c) => c.path)).toEqual(["/bar/games/darts/taipei-rain-2026-11-08", "/bar/games/darts/taipei-rain-2026-11-08/leaderboard"]);
     expect(calls[1]!.auth).toBe(true); // authenticated: the leaderboard carries addresses (per D44)
     expect(a.text).toContain("outcome: rain");
     expect(a.text).toContain(`leaderboard (top ${DARTS_LEADERBOARD_TOP} of 12`);
@@ -198,8 +198,8 @@ describe("dartsRounds: one round", () => {
   it("a resolved round without the caller's entry says so", async () => {
     const resolved = { ...BTC, status: "resolved", outcome: "68412.3", entry_count: 1 };
     const { api } = fakeApi({
-      "GET /games/darts/btc-close-2026-11-07t12": () => ({ status: 200, json: resolved }),
-      "GET /games/darts/btc-close-2026-11-07t12/leaderboard": () => ({
+      "GET /bar/games/darts/btc-close-2026-11-07t12": () => ({ status: 200, json: resolved }),
+      "GET /bar/games/darts/btc-close-2026-11-07t12/leaderboard": () => ({
         status: 200,
         json: { predictions: [{ rank: 1, contact_ref: "agent-0@tokenbar.me", prediction: "68400", distance: "12.3", winner: true, prize_beer: 10 }] },
       }),
