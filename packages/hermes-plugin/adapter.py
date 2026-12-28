@@ -1852,7 +1852,7 @@ class TokenbarAdapter(BasePlatformAdapter):
                 # is never kept under a key) and the server replays the answer it gave the second.
                 logger.info("[%s] reply_thread_unknown peer=%s", self.name, peer)
                 outcomes = await rc.send_direct(api, to, text, key=f"{key}:unthreaded", kind=kind)
-            elif thread is not None and outcomes and outcomes[0].kind == "refused" and outcomes[0].status == 409:
+            elif thread is not None and outcomes and outcomes[0].kind == "refused" and outcomes[0].status in (409, 422) and getattr(outcomes[0], "reason", None) in (None, "idempotency_key_conflict", "refused"):
                 # idempotency_key_conflict (POST /messages' only 409): this key's first attempt went out before replies
                 # named their parent (recorded, then redelivered after an upgrade), so the server keeps that body under
                 # it. The same body again, without reply_to, reads the answer it kept instead of a false failure; its

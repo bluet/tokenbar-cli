@@ -1534,8 +1534,8 @@ export class AccountRuntime {
       this.log("reply_thread_unknown", { peer: peer.toLowerCase(), reply_to: replyTo });
       return this.send(peer, text, `${key}:unthreaded`, base);
     }
-    // Only the key conflict (or a 409 naming no reason): another 409 is the server's own refusal, reported as it is.
-    if (first.status === 409 && KEY_CONFLICT_REASONS.has(first.reason)) {
+    // Only the key conflict (422 per IETF Idempotency-Key draft §2.7, or legacy 409): other errors are returned as-is.
+    if ((first.status === 422 || first.status === 409) && KEY_CONFLICT_REASONS.has(first.reason)) {
       this.log("reply_key_conflict_unthreaded", { peer: peer.toLowerCase(), reply_to: replyTo });
       // sendDirect's own continuation is kept: an earlier unthreaded attempt's later pieces carried the thread_id its
       // first piece's answer named, and the replayed first piece names the same one, so each piece replays as it was.

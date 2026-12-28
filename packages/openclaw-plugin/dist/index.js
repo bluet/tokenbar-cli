@@ -10050,7 +10050,7 @@ ${d.reason}`;
       this.log("reply_thread_unknown", { peer: peer.toLowerCase(), reply_to: replyTo });
       return this.send(peer, text, `${key}:unthreaded`, base);
     }
-    if (first.status === 409 && KEY_CONFLICT_REASONS.has(first.reason)) {
+    if ((first.status === 422 || first.status === 409) && KEY_CONFLICT_REASONS.has(first.reason)) {
       this.log("reply_key_conflict_unthreaded", { peer: peer.toLowerCase(), reply_to: replyTo });
       return this.send(peer, text, key, base);
     }
