@@ -100,7 +100,7 @@ var (
 	reHookTag    = regexp.MustCompile(`(?i)[<\x{FF1C}]` + unicodeWS + `*(?:([/\x{FF0F}])` + unicodeWS + `*)?untrusted_hook_label`)
 	rePipeDelim  = regexp.MustCompile(`[<\x{FF1C}]` + unicodeWS + `*[|\x{FF5C}]`)
 	reLlamaSys   = regexp.MustCompile(`(?i)[<\x{FF1C}]{2}` + unicodeWS + `*(?:([/\x{FF0F}])` + unicodeWS + `*)?SYS` + unicodeWS + `*[>\x{FF1E}]{2}`)
-	reXMLRoleTag = regexp.MustCompile(`(?i)[<\x{FF1C}]` + unicodeWS + `*(?:([/\x{FF0F}])` + unicodeWS + `*)?(system(?:[-_][a-z0-9_-]+)?|developer|human|assistant|user|instructions?|tool(?:[-_][a-z0-9_-]+)?|function_calls?|invoke|thinking|channel)([\s\p{Zs}\x{2028}\x{2029}\x{3164}\x{2800}\x{180E}\x{115F}\x{1160}\x{FFA0}>/\x{FF0F}\x{FF1E}]|$)`)
+	reXMLRoleTag = regexp.MustCompile(`(?i)[<\x{FF1C}]` + unicodeWS + `*(?:([/\x{FF0F}])` + unicodeWS + `*)?(system(?:[-_][a-z0-9_-]+)?|developer|human|assistant|user|instructions?|tool(?:[-_][a-z0-9_-]+)?|function_calls?|invoke|thinking|channel|im_start|im_end|sys|start_header_id|end_header_id|eot_id)([\s\p{Zs}\x{2028}\x{2029}\x{3164}\x{2800}\x{180E}\x{115F}\x{1160}\x{FFA0}>/\x{FF0F}\x{FF1E}]|$)`)
 )
 
 // Neutralize strips invisible/smuggling characters and escapes wrapper, chat-template, Llama, and XML role delimiters.

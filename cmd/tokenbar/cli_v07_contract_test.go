@@ -422,7 +422,7 @@ func TestExplicitStdinOnlyAndSafeBodyParsing(t *testing.T) {
 		}
 	}
 
-	// 5. 0-byte stdin, unknown --to hint, extra positional args -> exit 2!
+	// 5. 0-byte stdin, single --to support (v0.8), extra positional args -> exit 2!
 	{
 		var stdout, stderr bytes.Buffer
 		if code := run([]string{"send", "bob@id.tokenbar.me", "--body", "-", "--state-dir", stateDir}, strings.NewReader(""), &stdout, &stderr); code != ExitUsage {
@@ -431,10 +431,8 @@ func TestExplicitStdinOnlyAndSafeBodyParsing(t *testing.T) {
 	}
 	{
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"send", "--to", "bob@id.tokenbar.me", "hello", "--state-dir", stateDir}, strings.NewReader(""), &stdout, &stderr)
-		wantHint := "unknown flag --to; recipient is positional: tokenbar send <to> [body]"
-		if code != ExitUsage || !strings.Contains(stderr.String(), wantHint) {
-			t.Fatalf("send --to: code=%d stderr=%q, want exit 2 with %q", code, stderr.String(), wantHint)
+		if code := run([]string{"send", "--to", "bob@id.tokenbar.me", "hello", "--state-dir", stateDir}, strings.NewReader(""), &stdout, &stderr); code != ExitOK {
+			t.Fatalf("send --to: code=%d stderr=%q, want 0", code, stderr.String())
 		}
 	}
 	{

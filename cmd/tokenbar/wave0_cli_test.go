@@ -306,7 +306,8 @@ func TestCLINoBarOptOut(t *testing.T) {
 		{"whoami", "--bar", "--no-bar", "--state-dir", dir},
 		{"api", "--host", "bar", "--no-bar", "--state-dir", dir, "/boards"},
 		{"api", "--no-bar", "--state-dir", dir, "/bar/boards"},
-		{"logout", "--bar-only", "--no-bar", "--state-dir", dir},
+		{"group", "promote", "grp_1", "--no-bar", "--state-dir", dir},
+		{"group", "demote", "grp_1", "--no-bar", "--state-dir", dir},
 	}
 	for _, args := range blocked {
 		var stdout, stderr bytes.Buffer

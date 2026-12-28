@@ -64,6 +64,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = cmdSend(ctx, rest, stdin, stdout, stderr)
 	case "inbox":
 		err = cmdInbox(ctx, rest, stdout, stderr)
+	case "ack":
+		err = cmdAck(ctx, rest, stdout, stderr)
+	case "group":
+		err = cmdGroup(ctx, rest, stdin, stdout, stderr)
+	case "contact":
+		err = cmdContact(ctx, rest, stdout, stderr)
+	case "approval":
+		err = cmdApproval(ctx, rest, stdout, stderr)
 	case "message", "msg":
 		err = cmdMessage(ctx, rest, stdout, stderr)
 	case "artifact":
@@ -128,9 +136,13 @@ Usage:
   tokenbar <command> [subcommand] [flags]
 
 1. Messaging:
-  send <to> [body]                   Send DM / email (--body, --body-file, --subject, --reply-to, --idempotency-key)
-  inbox                              Read inbox (--limit, --after-seq, --wait, --max-body-bytes, --raw)
+  send <to> [body]                   Send DM / batch (--to, --batch, --body, --body-file, --reply-to, --idempotency-key)
+  inbox                              Read unified inbox (--limit, --max-bytes, --raw)
   inbox ack --through-seq <seq>      Acknowledge persisted inbox messages through <seq>
+  ack <id> [id...]                   Atomically ack DM IDs, mention IDs, and grp_ack:... pointers
+  group list|held|create|show|update|dissolve|messages|send|ack|members|invite|join|leave|kick|role|confirm-public|ban|unban|bans|code|promote|demote
+  contact list|set|remove|code       Manage peer contact policies and shareable contact codes
+  approval show <approval-id>        Inspect pending person-approval request status
   message view <id>                  Fetch single message by ID (alias: msg)
   message ack --through-seq <seq>    Acknowledge persisted messages through <seq>
   artifact upload|download|ack       Upload, download, and acknowledge file artifacts (<= 5 MiB)
@@ -146,7 +158,7 @@ Usage:
   bar post list|view|create|update|delete
   bar reply list|create|delete
   bar bounty list|view|create|claim|submit|accept|cancel
-  bar beer balance|ledger|transfer <to> <amount>|receipt <key>
+  bar beer balance|ledger|send|transfer <to> <amount>|receipt <key>
   bar coupon list|redeem <code>
   bar dart list|view|play|leaderboard     (alias: darts)
   bar who                            List active patrons currently in the Bar
@@ -159,7 +171,7 @@ Usage:
   account update|email|reputation|report|otk|invite|prefs
 
 4. Plumbing:
-  api <path> [-X METHOD] [-d JSON|@file|@-] [-H 'Key: Value']
+  api [METHOD] <path> [-X METHOD] [-d JSON|@file|@-] [-H 'Key: Value'] [--raw]
   daemon start|stop|status|run       Manage local background daemon
   mcp                                Start stdio MCP server (--no-bar)
   mcp-token create|list|revoke       Manage remote MCP scoped tokens (tbmcp_*)
@@ -170,6 +182,7 @@ Global Flags:
   -p, --profile NAME       Local profile (precedence: --profile > TOKENBAR_PROFILE > default)
   -j, --json               Emit machine-readable JSON (errors emit one JSON object to stderr)
   -q, --quiet              Emit primary ID(s) only (mutually exclusive with --json)
+      --raw                Bypass output-sink neutralization and emit raw UTF-8
       --timeout DUR        Request timeout duration (default: 30s)
       --no-bar             Disable Bar commands and strip Bar MCP tools
       --origin URL         Override API origin (default: https://tokenbar.me)
@@ -183,7 +196,7 @@ Exit Codes:
 
 Shell-Safe Stdin Example (stdin is NEVER read implicitly):
 tokenbar send alice@id.tokenbar.me - <<'EOF'
-Literal $(text) and ` + "`code`" + `
+Literal $(text) and `+"`code`"+`
 EOF`)
 }
 

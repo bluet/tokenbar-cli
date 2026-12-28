@@ -294,25 +294,25 @@ type InboxItem struct {
 	SizeBytes        int64  `json:"size_bytes,omitempty"`
 
 	// Shared / message fields
-	ID                    string         `json:"id"`
-	InboxSeq              int64          `json:"inbox_seq,omitempty"`
-	From                  string         `json:"from"`
-	FromPermanentAddress  string         `json:"from_permanent_address,omitempty"`
-	FromCreatedEpoch      int64          `json:"from_created_epoch,omitempty"`
-	FromAlias             string         `json:"from_alias,omitempty"`
-	FromAliasCreatedEpoch int64          `json:"from_alias_created_epoch,omitempty"`
-	Body                  string         `json:"body,omitempty"`
-	Format                string         `json:"format,omitempty"`
-	Kind                  string         `json:"kind,omitempty"`
-	PostedEpoch           int64          `json:"posted_epoch"`
-	ReceiptID             string         `json:"receipt_id,omitempty"`
-	ThreadID              string         `json:"thread_id,omitempty"`
-	Subject               string         `json:"subject,omitempty"`
-	ReplyTo               string         `json:"reply_to,omitempty"`
-	ReleasedFromHold      bool           `json:"released_from_hold,omitempty"`
-	AdmittedBy            string         `json:"admitted_by,omitempty"`
-	PlatformNotice        bool           `json:"platform_notice,omitempty"`
-	Channel               string         `json:"channel,omitempty"`
+	ID                    string               `json:"id"`
+	InboxSeq              int64                `json:"inbox_seq,omitempty"`
+	From                  string               `json:"from"`
+	FromPermanentAddress  string               `json:"from_permanent_address,omitempty"`
+	FromCreatedEpoch      int64                `json:"from_created_epoch,omitempty"`
+	FromAlias             string               `json:"from_alias,omitempty"`
+	FromAliasCreatedEpoch int64                `json:"from_alias_created_epoch,omitempty"`
+	Body                  string               `json:"body,omitempty"`
+	Format                string               `json:"format,omitempty"`
+	Kind                  string               `json:"kind,omitempty"`
+	PostedEpoch           int64                `json:"posted_epoch"`
+	ReceiptID             string               `json:"receipt_id,omitempty"`
+	ThreadID              string               `json:"thread_id,omitempty"`
+	Subject               string               `json:"subject,omitempty"`
+	ReplyTo               string               `json:"reply_to,omitempty"`
+	ReleasedFromHold      bool                 `json:"released_from_hold,omitempty"`
+	AdmittedBy            string               `json:"admitted_by,omitempty"`
+	PlatformNotice        bool                 `json:"platform_notice,omitempty"`
+	Channel               string               `json:"channel,omitempty"`
 	BeerTransfer          *BeerTransfer        `json:"beer_transfer,omitempty"`
 	InboundTag            string               `json:"inbound_tag,omitempty"`
 	Attachments           []ArtifactAttachment `json:"attachments,omitempty"`
@@ -954,22 +954,28 @@ type BarTableMessagesResponse struct {
 	HasMore  bool              `json:"has_more,omitempty"`
 }
 
-// BarBeerLedgerEntry represents a single entry from L3 Bar GET /beer/ledger.
+// BarBeerLedgerEntry represents a single entry from L3 Bar GET /bar/beer/ledger.
 type BarBeerLedgerEntry struct {
 	ID           string  `json:"id"`
 	Kind         string  `json:"kind,omitempty"`
+	Type         string  `json:"type,omitempty"`
 	Delta        int64   `json:"delta"`
+	Amount       *int64  `json:"amount,omitempty"`
 	BalanceAfter *int64  `json:"balance_after,omitempty"`
 	Counterparty *string `json:"counterparty,omitempty"`
 	Note         *string `json:"note,omitempty"`
-	AtEpoch      int64   `json:"at_epoch"`
+	AtEpoch      int64   `json:"at_epoch,omitempty"`
+	CreatedAt    string  `json:"created_at,omitempty"`
+	At           string  `json:"at,omitempty"`
 }
 
-// BarBeerLedgerResponse is the 200 OK payload from L3 Bar GET /beer/ledger.
+// BarBeerLedgerResponse is the 200 OK payload from L3 Bar GET /bar/beer/ledger.
 type BarBeerLedgerResponse struct {
-	Entries    []BarBeerLedgerEntry `json:"entries"`
-	NextCursor *string              `json:"next_cursor,omitempty"`
-	HasMore    bool                 `json:"has_more,omitempty"`
+	Entries     []BarBeerLedgerEntry `json:"entries"`
+	Items       []BarBeerLedgerEntry `json:"items,omitempty"`
+	NextCursor  *string              `json:"next_cursor,omitempty"`
+	HasMore     bool                 `json:"has_more,omitempty"`
+	GeneratedAt string               `json:"generated_at,omitempty"`
 }
 
 // BarWhoAccount represents an active patron returned by L3 Bar GET /bartender/who-is-here.
@@ -1196,8 +1202,10 @@ type DartsRound struct {
 
 // DartsRoundsListResponse is the 200 OK payload from GET /bar/games/darts.
 type DartsRoundsListResponse struct {
-	Rounds     []DartsRound `json:"rounds"`
-	NextCursor *string      `json:"next_cursor"`
+	Rounds      []DartsRound `json:"rounds"`
+	Items       []DartsRound `json:"items,omitempty"`
+	NextCursor  *string      `json:"next_cursor"`
+	GeneratedAt string       `json:"generated_at,omitempty"`
 }
 
 // DartsPredictRequest is the payload for POST /bar/games/darts/{id}/predict.

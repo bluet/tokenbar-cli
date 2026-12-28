@@ -35,6 +35,7 @@ type globalOpts struct {
 	credsFlagExplicit   bool
 	jsonOut             bool
 	quietOut            bool
+	rawOut              bool
 	noBar               bool
 	noColor             bool
 	timeout             time.Duration
@@ -291,6 +292,7 @@ func addGlobalFlagsWithStderr(fs *flag.FlagSet, stderr io.Writer) *globalOpts {
 	fs.BoolVar(&g.jsonOut, "j", false, "Shorthand for --json")
 	fs.BoolVar(&g.quietOut, "quiet", false, "Emit primary ID(s) only")
 	fs.BoolVar(&g.quietOut, "q", false, "Shorthand for --quiet")
+	fs.BoolVar(&g.rawOut, "raw", false, "Bypass output-sink neutralization and emit raw UTF-8")
 	fs.BoolVar(&g.noBar, "no-bar", false, "Disable Bar commands and strip Bar MCP tools")
 	fs.BoolVar(&g.noColor, "no-color", g.noColor, "Disable ANSI color output")
 	fs.Var(trackedDuration{dst: &g.timeout, set: &g.timeoutExplicit}, "timeout", "Request timeout duration (default 30s)")
@@ -566,7 +568,15 @@ func subcommandPrefixLen(cmd string, tail []string) int {
 			return 1
 		}
 		return 0
-	case "message", "msg", "artifact", "mcp-token", "connector", "held", "profile", "auth":
+	case "message", "msg", "artifact", "mcp-token", "connector", "held", "profile", "auth", "approval":
+		return 1
+	case "group", "contact":
+		if tail[0] == "code" {
+			if len(tail) >= 2 && !strings.HasPrefix(tail[1], "-") {
+				return 2
+			}
+			return 1
+		}
 		return 1
 	case "daemon":
 		switch tail[0] {
@@ -602,8 +612,16 @@ func subcommandPrefixLen(cmd string, tail []string) int {
 
 func isGroupCommandWithoutLeaf(cmd string, tail []string) bool {
 	switch cmd {
-	case "message", "msg", "artifact", "mcp-token", "connector", "held", "profile", "auth":
+	case "message", "msg", "artifact", "mcp-token", "connector", "held", "profile", "auth", "approval":
 		return len(tail) == 0
+	case "group", "contact":
+		if len(tail) == 0 {
+			return true
+		}
+		if len(tail) == 1 && tail[0] == "code" {
+			return true
+		}
+		return false
 	case "account":
 		if len(tail) == 0 {
 			return true
@@ -649,6 +667,7 @@ func peelLeadingGlobalFlags(args []string) (cmd string, rest []string, ok bool) 
 		"j":                     true,
 		"quiet":                 true,
 		"q":                     true,
+		"raw":                   true,
 		"no-bar":                true,
 		"no-color":              true,
 		"allow-origin-override": true,
@@ -754,6 +773,11 @@ var knownValueFlags = map[string]bool{
 	"max-senders": true, "expires-in": true, "expires-days": true, "type": true,
 	"ready-timeout": true, "drain-timeout": true, "client": true,
 	"entry": true, "confidence": true,
+	"to": true, "member": true, "first-message": true, "join-mode": true,
+	"before-seq": true, "mention": true, "max-uses": true,
+	"expires-seconds": true, "expires-in-seconds": true,
+	"dm": true, "groups": true, "slug": true,
+	"on-send": true, "contact-code": true,
 }
 
 func scanBoolFlag(args []string, names ...string) bool {
