@@ -95,26 +95,65 @@ describe.if(HAS_DATABASE_URL)("openclaw plugin against a real local server", () 
 
   beforeAll(async () => {
     work = await mkdtemp(join(tmpdir(), "tb-openclaw-int-"));
-    const port = freePort();
-    const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) {
-      if (v === undefined || /^TOKENBAR_(D45|CONNECTOR)_/.test(k) || k === "TOKENBAR_PUBLIC_ORIGIN") continue;
-      env[k] = v;
-    }
-    env.PORT = String(port);
-    base = `http://127.0.0.1:${port}`;
-    // The Bar host is this loopback host, so the plugin's Bar sign-in OTK (audience = its Bar origin's host, here the
-    // account's origin) names the server's own Bar host (core bar-origin.ts), as in packages/dealer e2e.test.ts.
-    env.TOKENBAR_BAR_ORIGIN = base;
-    child = Bun.spawn(["bun", "run", MAIN], { env, stdout: "ignore", stderr: "ignore" });
-    const deadline = Date.now() + 20_000;
-    for (;;) {
-      try {
-        await fetch(`${base}/.well-known/jwks.json`);
-        break;
-      } catch (error) {
-        if (Date.now() > deadline) throw new Error(`main.ts did not listen: ${String(error)}`);
+    const maxAttempts = 3;
+    let lastError = "";
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const port = freePort();
+      const env: Record<string, string> = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (
+          v === undefined ||
+          /^TOKENBAR_(D45|CONNECTOR)_/.test(k) ||
+          k === "TOKENBAR_PUBLIC_ORIGIN" ||
+          k === "TOKENBAR_DEPLOYMENT"
+        ) continue;
+        env[k] = v;
+      }
+      env.PORT = String(port);
+      env.TOKENBAR_ALLOW_DEV_KEYS = "1";
+      base = `http://127.0.0.1:${port}`;
+      // The Bar host is this loopback host, so the plugin's Bar sign-in OTK (audience = its Bar origin's host, here the
+      // account's origin) names the server's own Bar host (core bar-origin.ts), as in packages/dealer e2e.test.ts.
+      env.TOKENBAR_BAR_ORIGIN = base;
+      const proc = Bun.spawn(["bun", "run", MAIN], { env, stdout: "ignore", stderr: "pipe" });
+      child = proc;
+      let stderrText = "";
+      const stderrDone = new Response(proc.stderr).text().then((t) => {
+        stderrText = t;
+      }).catch(() => undefined);
+
+      const deadline = Date.now() + 20_000;
+      let ready = false;
+      for (;;) {
+        if (proc.exitCode !== null) {
+          await stderrDone;
+          lastError = `main.ts exited early (code=${proc.exitCode}) on port ${port}: ${stderrText.trim().slice(-600)}`;
+          break;
+        }
+        try {
+          const res = await fetch(`${base}/.well-known/jwks.json`);
+          await res.arrayBuffer();
+          if (res.ok) {
+            ready = true;
+            break;
+          }
+          lastError = `HTTP ${res.status} from /.well-known/jwks.json`;
+        } catch (error) {
+          lastError = String(error);
+        }
+        if (Date.now() > deadline) {
+          proc.kill();
+          await proc.exited;
+          await stderrDone;
+          lastError = `main.ts did not listen on port ${port}: ${lastError}${stderrText ? ` | stderr: ${stderrText.trim().slice(-600)}` : ""}`;
+          break;
+        }
         await Bun.sleep(100);
+      }
+      if (ready) return;
+      // Retry only on transient ephemeral-port contention (EADDRINUSE); fail fast on real boot errors.
+      if (!/EADDRINUSE|address already in use/i.test(lastError) || attempt === maxAttempts) {
+        throw new Error(lastError);
       }
     }
   }, 30_000);
@@ -123,7 +162,7 @@ describe.if(HAS_DATABASE_URL)("openclaw plugin against a real local server", () 
     child?.kill();
     await child?.exited;
     if (work) await rm(work, { recursive: true, force: true });
-  });
+  }, 30_000);
 
   it("a peer's message is handed to OpenClaw and ACKed; the agent's reply reaches the peer", async () => {
     const a = await register("openclaw-a");

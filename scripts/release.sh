@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # scripts/release.sh — Automated, drift-proof release helper for Tokenbar CLI (`bluet/tokenbar-cli`).
 #
-# Updates scripts/install.sh, scripts/build-release.sh, builds all 4 static CGO_ENABLED=0
+# Updates scripts/install.sh, scripts/build-release.sh, and internal/client/http.go
+# (single-SSOT Go fallback constant), builds all 4 static CGO_ENABLED=0
 # deterministic archives + SHA256SUMS, updates Formula/tokenbar.rb checksums, and runs
 # `go test -race -count=1 ./...` (including TestReleaseVersionParity) so install.sh / Formula /
-# build-release.sh can NEVER drift apart again.
+# build-release.sh / Go fallback can NEVER drift apart again.
 #
 # Usage:
 #   bash scripts/release.sh <version> [--out-dir DIR]
@@ -27,7 +28,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-if ! printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$'; then
+if ! grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$' <<< "$VERSION"; then
   echo "error: invalid semver '$VERSION'" >&2
   exit 2
 fi
@@ -36,21 +37,52 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 OUT_DIR="${OUT_DIR:-${ROOT_DIR}/dist/v${VERSION}}"
 
-echo "[release] 1/5 Syncing version=${VERSION} across scripts/install.sh and scripts/build-release.sh..."
+echo "[release] 1/5 Syncing version=${VERSION} across scripts/install.sh, scripts/build-release.sh, and internal/client/http.go..."
 python3 - "$ROOT_DIR" "$VERSION" <<'PY'
 import pathlib, re, sys
 root, ver = pathlib.Path(sys.argv[1]), sys.argv[2]
 
+def sub_exact(text: str, pattern: str, repl: str, label: str) -> str:
+    updated, count = re.subn(pattern, repl, text, count=1)
+    if count != 1:
+        raise SystemExit(f"release.sh: expected 1 match for {label}, got {count}")
+    return updated
+
 install = root / "scripts" / "install.sh"
 text = install.read_text()
-text = re.sub(r'(?m)^(#\s+TOKENBAR_VERSION\s+Release version \(e\.g\. )[^;]+(; default: )[^)]+(\))$', rf'\g<1>{ver}\g<2>{ver}\g<3>', text)
-text = re.sub(r'(?m)^(VERSION="\$\{TOKENBAR_VERSION:-)[^}]+(\}")$', rf'\g<1>{ver}\g<2>', text)
+text = sub_exact(
+    text,
+    r'(?m)^(#\s+TOKENBAR_VERSION\s+Release version \(e\.g\. )[^;]+(; default: )[^)]+(\))$',
+    rf'\g<1>{ver}\g<2>{ver}\g<3>',
+    "scripts/install.sh header doc",
+)
+text = sub_exact(
+    text,
+    r'(?m)^(VERSION="\$\{TOKENBAR_VERSION:-)[^}]+(\}")$',
+    rf'\g<1>{ver}\g<2>',
+    "scripts/install.sh default VERSION",
+)
 install.write_text(text)
 
 build = root / "scripts" / "build-release.sh"
 btext = build.read_text()
-btext = re.sub(r'(?m)^(\s*VERSION=")[^"]+(")$', rf'\g<1>{ver}\g<2>', btext, count=1)
+btext = sub_exact(
+    btext,
+    r'(?m)^([ \t]*VERSION=")[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?(")$',
+    rf'\g<1>{ver}\g<2>',
+    "scripts/build-release.sh fallback VERSION",
+)
 build.write_text(btext)
+
+go_http = root / "internal" / "client" / "http.go"
+gtext = go_http.read_text()
+gtext = sub_exact(
+    gtext,
+    r'(?m)^(\s*Version\s*=\s*")[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?(")$',
+    rf'\g<1>{ver}\g<2>',
+    "internal/client/http.go Version",
+)
+go_http.write_text(gtext)
 PY
 
 echo "[release] 2/5 Building deterministic 4-platform tarballs + SHA256SUMS into ${OUT_DIR}..."
@@ -100,4 +132,4 @@ TOKENBAR_VERSION="$VERSION" \
   sh scripts/install.sh
 "$TMP_INST/tokenbar" version
 
-echo "[release] READY: v${VERSION} artifacts + synced Formula/install.sh/build-release.sh verified in ${OUT_DIR}"
+echo "[release] READY: v${VERSION} artifacts + synced Formula/install.sh/build-release.sh/internal/client/http.go verified in ${OUT_DIR}"

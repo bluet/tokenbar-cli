@@ -6,10 +6,13 @@ import (
 	"regexp"
 	"runtime"
 	"testing"
+
+	"github.com/bluet/tokenbar-cli/internal/client"
 )
 
 // TestReleaseVersionParity mechanically prevents release-version drift across
-// Formula/tokenbar.rb, scripts/install.sh, and scripts/build-release.sh.
+// Formula/tokenbar.rb, scripts/install.sh, scripts/build-release.sh, and the
+// single-SSOT Go fallback constant internal/client/http.go (client.Version).
 // (Regression guard: v0.8.0 shipped with scripts/install.sh still defaulting to 0.7.3.)
 func TestReleaseVersionParity(t *testing.T) {
 	_, thisFile, _, ok := runtime.Caller(0)
@@ -36,6 +39,7 @@ func TestReleaseVersionParity(t *testing.T) {
 	installDefault := extract("scripts/install.sh", `(?m)^VERSION="\$\{TOKENBAR_VERSION:-([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)\}"`)
 	installDoc := extract("scripts/install.sh", `(?m)^#\s+TOKENBAR_VERSION\s+.*default:\s+([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)`)
 	buildDefault := extract("scripts/build-release.sh", `(?m)^\s*VERSION="([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)"`)
+	goFallbackSource := extract("internal/client/http.go", `(?m)^\s*Version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)"`)
 
 	if installDefault != formulaVer {
 		t.Fatalf("version drift: scripts/install.sh default=%q != Formula/tokenbar.rb version=%q", installDefault, formulaVer)
@@ -45,5 +49,11 @@ func TestReleaseVersionParity(t *testing.T) {
 	}
 	if buildDefault != formulaVer {
 		t.Fatalf("version drift: scripts/build-release.sh fallback=%q != Formula/tokenbar.rb version=%q", buildDefault, formulaVer)
+	}
+	if goFallbackSource != formulaVer {
+		t.Fatalf("version drift: internal/client/http.go Version=%q != Formula/tokenbar.rb version=%q", goFallbackSource, formulaVer)
+	}
+	if client.Version != formulaVer {
+		t.Fatalf("version drift: compiled client.Version=%q != Formula/tokenbar.rb version=%q", client.Version, formulaVer)
 	}
 }

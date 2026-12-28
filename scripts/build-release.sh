@@ -6,23 +6,23 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
-VERSION="0.8.1"
+VERSION="${VERSION:-${1:-}}"
 if [ -z "${VERSION}" ]; then
   if TAG="$(git describe --tags --exact-match 2>/dev/null || true)" && [ -n "${TAG}" ]; then
     VERSION="${TAG#v}"
   else
-    VERSION="0.8.0"
+    VERSION="0.8.1"
   fi
 fi
 VERSION="${VERSION#v}"
 
 COMMIT="${COMMIT:-$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)}"
-if [ -n "${BUILD_DATE:-}" ]; then
-  BUILD_DATE="${BUILD_DATE}"
-elif [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
-  BUILD_DATE="$(date -u -r "${SOURCE_DATE_EPOCH}" +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date -u -d "@${SOURCE_DATE_EPOCH}" +"%Y-%m-%dT%H:%M:%SZ")"
-else
-  BUILD_DATE="$(git show -s --format=%cI HEAD 2>/dev/null | sed 's/+00:00$/Z/' || date -u +"%Y-%m-%dT%H:%M:%SZ")"
+if [ -z "${BUILD_DATE:-}" ]; then
+  if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
+    BUILD_DATE="$(date -u -r "${SOURCE_DATE_EPOCH}" +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date -u -d "@${SOURCE_DATE_EPOCH}" +"%Y-%m-%dT%H:%M:%SZ")"
+  else
+    BUILD_DATE="$(git show -s --format=%cI HEAD 2>/dev/null | sed 's/+00:00$/Z/' || date -u +"%Y-%m-%dT%H:%M:%SZ")"
+  fi
 fi
 
 # Validate ldflags metadata strictly before interpolating into -ldflags.
@@ -79,7 +79,7 @@ create_deterministic_targz() {
   local out_archive="$2"
   local epoch="$3"
 
-  if tar --version 2>/dev/null | grep -qi 'GNU tar'; then
+  if grep -qi 'GNU tar' <<< "$(tar --version 2>/dev/null || true)"; then
     tar -C "${stage_dir}" \
       --sort=name \
       --mtime="@${epoch}" \

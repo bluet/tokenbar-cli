@@ -3,14 +3,17 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bluet/tokenbar-cli/internal/client"
 	"github.com/bluet/tokenbar-cli/internal/protocol"
 	"github.com/bluet/tokenbar-cli/internal/store"
 )
@@ -150,7 +153,8 @@ func TestCLIRawAPIAndSecurityHardening(t *testing.T) {
 		t.Fatalf("expected divergent --origin refusal, code=%d stderr=%s", code, stderr.String())
 	}
 
-	// 6. Version metadata aligned to 0.7.3 / tokenbar-v0.7.0.
+	// 6. Version metadata aligned to single-SSOT client.Version (valid semver) / tokenbar-v0.7.0.
+	semverRe := regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$`)
 	stdout.Reset()
 	stderr.Reset()
 	code = run([]string{"version", "--json"}, strings.NewReader(""), &stdout, &stderr)
@@ -161,8 +165,8 @@ func TestCLIRawAPIAndSecurityHardening(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &ver); err != nil {
 		t.Fatalf("decode version json: %v", err)
 	}
-	if ver["version"] != "0.7.3" || ver["wire"] != "tokenbar-v0.7.0" {
-		t.Fatalf("unexpected version metadata: %+v", ver)
+	if !semverRe.MatchString(ver["version"]) || ver["version"] != client.Version || ver["wire"] != "tokenbar-v0.7.0" {
+		t.Fatalf("unexpected version metadata (want client.Version=%q): %+v", client.Version, ver)
 	}
 	stdout.Reset()
 	stderr.Reset()
@@ -170,7 +174,8 @@ func TestCLIRawAPIAndSecurityHardening(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("version failed: %s", stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "tokenbar 0.7.3 (wire=tokenbar-v0.7.0)") {
-		t.Fatalf("unexpected version human output: %q", stdout.String())
+	wantHuman := fmt.Sprintf("tokenbar %s (wire=tokenbar-v0.7.0)", client.Version)
+	if !strings.Contains(stdout.String(), wantHuman) {
+		t.Fatalf("unexpected version human output: %q (want substring %q)", stdout.String(), wantHuman)
 	}
 }
