@@ -56,6 +56,7 @@ func cmdSend(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	threadID := fs.String("thread-id", "", "Optional thread ID (alias for --thread)")
 	replyTo := fs.String("reply-to", "", "Optional parent message ID")
 	invite := fs.String("invite", "", "Optional Tokenbar-Invite secret")
+	contactCode := fs.String("contact-code", "", "Optional v0.8 shareable tbc_* contact code issued by the recipient")
 	onSend := fs.String("on-send", "", "Optional per-message on_send tightening: reply_grant, add_contact, or none")
 	idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
 	var attachPaths repeatableString
@@ -89,6 +90,7 @@ Flags:
   --thread ID              Optional thread ID
   --reply-to ID            Optional parent message ID
   --on-send MODE           Optional on_send override: reply_grant, add_contact, none
+  --contact-code SECRET    Optional v0.8 tbc_* contact code issued by the recipient
   --invite SECRET          Optional Tokenbar-Invite secret
   --idempotency-key KEY    Deterministic Idempotency-Key for safe retries`
 
@@ -178,6 +180,7 @@ Flags:
 		return err
 	}
 
+	normContactCode := strings.TrimSpace(*contactCode)
 	if *batchFlag || len(recipients) > 1 {
 		res, err := c.SendMessageBatch(reqCtx, protocol.BatchSendRequest{
 			To:          recipients,
@@ -187,6 +190,7 @@ Flags:
 			Subject:     *subject,
 			InReplyTo:   *replyTo,
 			ArtifactIDs: artifactIDs,
+			ContactCode: normContactCode,
 			OnSend:      normOnSend,
 		}, key)
 		if err != nil {
@@ -249,6 +253,7 @@ Flags:
 		ThreadID:    resolvedThread,
 		ReplyTo:     *replyTo,
 		ArtifactIDs: artifactIDs,
+		ContactCode: normContactCode,
 	}, client.SendOptions{IdempotencyKey: key, Invite: *invite})
 	if err != nil {
 		return withIdempotencyKey(err, key)

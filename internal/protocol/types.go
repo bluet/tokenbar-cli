@@ -266,6 +266,7 @@ type SendMessageRequest struct {
 	ReplyTo     string         `json:"reply_to,omitempty"`
 	ThreadID    string         `json:"thread_id,omitempty"`
 	ArtifactIDs []string       `json:"artifact_ids,omitempty"`
+	ContactCode string         `json:"contact_code,omitempty"`
 	Metadata    map[string]any `json:"metadata,omitempty"`
 }
 

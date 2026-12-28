@@ -228,6 +228,7 @@ type BatchSendRequest struct {
 	Subject     string   `json:"subject,omitempty"`
 	InReplyTo   string   `json:"in_reply_to,omitempty"`
 	ArtifactIDs []string `json:"artifact_ids,omitempty"`
+	ContactCode string   `json:"contact_code,omitempty"`
 	OnSend      string   `json:"on_send,omitempty"`
 }
 

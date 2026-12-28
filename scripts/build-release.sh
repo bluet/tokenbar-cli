@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
-VERSION="${VERSION:-${1:-}}"
+VERSION="0.8.1"
 if [ -z "${VERSION}" ]; then
   if TAG="$(git describe --tags --exact-match 2>/dev/null || true)" && [ -n "${TAG}" ]; then
     VERSION="${TAG#v}"
