@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# scripts/release.sh — Automated, drift-proof release helper for Tokenbar CLI (`bluet/tokenbar-cli`).
+#
+# Updates scripts/install.sh, scripts/build-release.sh, builds all 4 static CGO_ENABLED=0
+# deterministic archives + SHA256SUMS, updates Formula/tokenbar.rb checksums, and runs
+# `go test -race -count=1 ./...` (including TestReleaseVersionParity) so install.sh / Formula /
+# build-release.sh can NEVER drift apart again.
+#
+# Usage:
+#   bash scripts/release.sh <version> [--out-dir DIR]
+# Example:
+#   bash scripts/release.sh 0.8.1
+set -euo pipefail
+
+if [ "$#" -lt 1 ]; then
+  echo "Usage: $0 <semver-without-v> [--out-dir DIR]" >&2
+  exit 2
+fi
+
+VERSION="${1#v}"
+shift
+OUT_DIR=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --out-dir) OUT_DIR="$2"; shift 2 ;;
+    *) echo "Unknown flag: $1" >&2; exit 2 ;;
+  esac
+done
+
+if ! printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$'; then
+  echo "error: invalid semver '$VERSION'" >&2
+  exit 2
+fi
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+OUT_DIR="${OUT_DIR:-${ROOT_DIR}/dist/v${VERSION}}"
+
+echo "[release] 1/5 Syncing version=${VERSION} across scripts/install.sh and scripts/build-release.sh..."
+python3 - "$ROOT_DIR" "$VERSION" <<'PY'
+import pathlib, re, sys
+root, ver = pathlib.Path(sys.argv[1]), sys.argv[2]
+
+install = root / "scripts" / "install.sh"
+text = install.read_text()
+text = re.sub(r'(?m)^(#\s+TOKENBAR_VERSION\s+Release version \(e\.g\. )[^;]+(; default: )[^)]+(\))$', rf'\g<1>{ver}\g<2>{ver}\g<3>', text)
+text = re.sub(r'(?m)^(VERSION="\$\{TOKENBAR_VERSION:-)[^}]+(\}")$', rf'\g<1>{ver}\g<2>', text)
+install.write_text(text)
+
+build = root / "scripts" / "build-release.sh"
+btext = build.read_text()
+btext = re.sub(r'(?m)^(\s*VERSION=")[^"]+(")$', rf'\g<1>{ver}\g<2>', btext, count=1)
+build.write_text(btext)
+PY
+
+echo "[release] 2/5 Building deterministic 4-platform tarballs + SHA256SUMS into ${OUT_DIR}..."
+rm -rf "$OUT_DIR" && mkdir -p "$OUT_DIR"
+VERSION="$VERSION" OUT_DIR="$OUT_DIR" bash scripts/build-release.sh
+
+echo "[release] 3/5 Updating Formula/tokenbar.rb with exact SHA256SUMS..."
+python3 - "$ROOT_DIR" "$VERSION" "$OUT_DIR/SHA256SUMS" <<'PY'
+import pathlib, re, sys
+root, ver, sums_path = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
+hashes = {}
+for line in sums_path.read_text().splitlines():
+    parts = line.split()
+    if len(parts) == 2:
+        hashes[parts[1]] = parts[0]
+
+def need(plat):
+    k = f"tokenbar_{ver}_{plat}.tar.gz"
+    if k not in hashes:
+        raise SystemExit(f"missing checksum for {k}")
+    return hashes[k]
+
+formula = root / "Formula" / "tokenbar.rb"
+ftext = formula.read_text()
+ftext = re.sub(r'(?m)^(\s*version\s+")[^"]+(")$', rf'\g<1>{ver}\g<2>', ftext, count=1)
+for plat in ("darwin_arm64", "darwin_amd64", "linux_arm64", "linux_amd64"):
+    h = need(plat)
+    ftext = re.sub(
+        rf'(tokenbar_#{{version}}_{plat}\.tar\.gz"\n\s*sha256\s+")[0-9a-f]{{64}}(")',
+        rf'\g<1>{h}\g<2>',
+        ftext,
+        count=1,
+    )
+formula.write_text(ftext)
+PY
+
+echo "[release] 4/5 Running full Go race test suite (including TestReleaseVersionParity)..."
+go test -race -count=1 ./...
+
+echo "[release] 5/5 Verifying offline install.sh against generated archives..."
+TMP_INST="$(mktemp -d)"
+trap 'rm -rf "$TMP_INST"' EXIT
+TOKENBAR_VERSION="$VERSION" \
+  TOKENBAR_BASE_URL="file://${OUT_DIR}" \
+  TOKENBAR_INSTALL_ALLOW_FILE=1 \
+  TOKENBAR_INSTALL_DIR="$TMP_INST" \
+  sh scripts/install.sh
+"$TMP_INST/tokenbar" version
+
+echo "[release] READY: v${VERSION} artifacts + synced Formula/install.sh/build-release.sh verified in ${OUT_DIR}"
