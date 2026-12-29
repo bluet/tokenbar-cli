@@ -25,7 +25,7 @@ import (
 const (
 	// Version is reported in the User-Agent header and is the single-SSOT
 	// fallback version for cmd/tokenbar (overridden at release build time via -ldflags).
-	Version = "0.8.1"
+	Version = "0.8.3"
 
 	defaultTimeout         = 15 * time.Second
 	jwtRefreshMarginSec    = 120

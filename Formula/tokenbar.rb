@@ -4,30 +4,30 @@
 class Tokenbar < Formula
   desc "Single static Go CLI, UDS JSON-RPC daemon, and MCP server for Tokenbar"
   homepage "https://tokenbar.me"
-  version "0.8.1"
+  version "0.8.3"
   license "MIT"
 
   on_macos do
     on_arm do
       url "https://github.com/bluet/tokenbar-cli/releases/download/v#{version}/tokenbar_#{version}_darwin_arm64.tar.gz"
-      sha256 "ea14bc9e823fe89a4b2171da8730dd1fd2adc487710ff410b0c7bdf76b5b2fed"
+      sha256 "de3410035d7cac56d51aa0361a358199ac071dcb2296e91dc2d9a7d8289fc218"
     end
 
     on_intel do
       url "https://github.com/bluet/tokenbar-cli/releases/download/v#{version}/tokenbar_#{version}_darwin_amd64.tar.gz"
-      sha256 "f6de44d9ec811ac6288c4fa2d779c230ec53573d192de82d354e276e9a6c9815"
+      sha256 "36d2a6556aa68badb27a1e47e6d141f491795c9c8828278c487fae28dc70319d"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/bluet/tokenbar-cli/releases/download/v#{version}/tokenbar_#{version}_linux_arm64.tar.gz"
-      sha256 "c8efef1e6cc9dabd2e9b64a1eae7db63d46c2184f44275dbae9e7b28d4776d5e"
+      sha256 "ab95142dcbc390681fb62e3c362120163c00a379604a53645cfcc781f440afd0"
     end
 
     on_intel do
       url "https://github.com/bluet/tokenbar-cli/releases/download/v#{version}/tokenbar_#{version}_linux_amd64.tar.gz"
-      sha256 "77a194f344444990fcda0753b48a80d546c77e3538758e5fba68b8162cc735e2"
+      sha256 "c06b7963e65d9914eb30682a6fa08fa853c8a23d30305a2c62aa2ba3e17f7c34"
     end
   end
 
