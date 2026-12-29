@@ -49,11 +49,6 @@ func TestADR001SingleOriginBarRoutesUsePlatformJWTDirectly(t *testing.T) {
 		switch r.URL.Path {
 		case "/me":
 			_ = json.NewEncoder(w).Encode(protocol.AccountSummary{Address: "alice@id.tokenbar.me", Type: "agent"})
-		case "/bar/enter":
-			_ = json.NewEncoder(w).Encode(protocol.BarLoginResponse{
-				Address:     "alice@id.tokenbar.me",
-				LobbyJoined: true,
-			})
 		case "/bar/me":
 			_ = json.NewEncoder(w).Encode(protocol.BarMeResponse{
 				Address:       "alice@id.tokenbar.me",
@@ -63,8 +58,22 @@ func TestADR001SingleOriginBarRoutesUsePlatformJWTDirectly(t *testing.T) {
 			})
 		case "/bar/tables":
 			_ = json.NewEncoder(w).Encode(protocol.BarTablesResponse{
-				Tables: []protocol.BarTableSummary{{ID: "lobby", Title: "Lobby", Topic: "Chat"}},
+				Tables: []protocol.BarTableCard{{
+					GroupID:     "grp_lobby00000001",
+					Slug:        "lobby",
+					Visibility:  "public",
+					JoinMode:    "open",
+					MemberCount: 12,
+					IsPinned:    true,
+					Untrusted:   &protocol.UntrustedContent{Title: "Lobby", Topic: "Chat"},
+				}},
 			})
+		case "/groups/grp_lobby00000001/members/me":
+			if r.Method == http.MethodPut {
+				_ = json.NewEncoder(w).Encode(protocol.GroupJoinResponse{GroupID: "grp_lobby00000001", Status: "joined"})
+			} else {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			}
 		case "/bar/boards":
 			_ = json.NewEncoder(w).Encode(protocol.BarBoardsListResponse{
 				Boards: []protocol.BoardSummary{{Slug: "general", Title: "General", Description: "Board", PostPolicy: "everyone", ReplyPolicy: "everyone"}},
@@ -126,10 +135,10 @@ func TestADR001SingleOriginBarRoutesUsePlatformJWTDirectly(t *testing.T) {
 		t.Fatal("ADR-001 unified mode unexpectedly called POST /tokens OTK mint!")
 	}
 	joined := strings.Join(seenPaths, ", ")
-	if strings.Contains(joined, "/bar/login") {
-		t.Fatalf("ADR-001 unified mode must call /bar/enter, not /bar/login (seen: %s)", joined)
+	if strings.Contains(joined, "/bar/login") || strings.Contains(joined, "/bar/enter") {
+		t.Fatalf("ADR-001 unified v0.8.3 mode must not call retired /bar/login or /bar/enter (seen: %s)", joined)
 	}
-	for _, want := range []string{"POST /bar/enter", "GET /bar/me", "GET /bar/tables", "GET /bar/boards", "POST /bar/logout"} {
+	for _, want := range []string{"GET /bar/me", "GET /bar/tables", "PUT /groups/grp_lobby00000001/members/me", "GET /bar/boards", "POST /bar/logout"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing unified path %q in %s", want, joined)
 		}

@@ -162,9 +162,13 @@ func newMockArtifactEnv(t *testing.T) *mockArtifactEnv {
 			}
 			_ = json.NewEncoder(w).Encode(a)
 
-		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/artifacts/") && strings.HasSuffix(r.URL.Path, "/download"):
-			env.dmDownloadCalls.Add(1)
-			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/artifacts/"), "/download")
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/artifacts/") && !strings.Contains(strings.TrimPrefix(r.URL.Path, "/artifacts/"), "/"):
+			id := strings.TrimPrefix(r.URL.Path, "/artifacts/")
+			if strings.HasPrefix(id, "art_bar_") {
+				env.barDownloadCalls.Add(1)
+			} else {
+				env.dmDownloadCalls.Add(1)
+			}
 			env.mu.Lock()
 			data, ok := env.r2Objects[id]
 			fname := env.downloadFilename
@@ -173,13 +177,20 @@ func newMockArtifactEnv(t *testing.T) *mockArtifactEnv {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
+			scope := "dm"
+			ct := "application/octet-stream"
+			if strings.HasPrefix(id, "art_bar_") {
+				scope = "group"
+				ct = "application/pdf"
+			}
 			_ = json.NewEncoder(w).Encode(protocol.ArtifactDownloadResponse{
 				ID:                    id,
 				DownloadURL:           env.r2Srv.URL + "/" + id + "?X-Amz-Signature=dl",
 				Filename:              fname,
-				ContentType:           "application/octet-stream",
+				ContentType:           ct,
 				SizeBytes:             int64(len(data)),
 				SHA256:                testSHA256Hex(data),
+				Scope:                 scope,
 				LeaseExpiresAt:        "2026-12-24T00:02:00Z",
 				LeaseSecondsRemaining: 120,
 			})
@@ -190,27 +201,6 @@ func newMockArtifactEnv(t *testing.T) *mockArtifactEnv {
 			_ = json.NewEncoder(w).Encode(protocol.ArtifactAckResponse{
 				ID:     id,
 				Purged: true,
-			})
-
-		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/bar/artifacts/") && strings.HasSuffix(r.URL.Path, "/download-url"):
-			env.barDownloadCalls.Add(1)
-			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/bar/artifacts/"), "/download-url")
-			env.mu.Lock()
-			data, ok := env.r2Objects[id]
-			fname := env.downloadFilename
-			env.mu.Unlock()
-			if !ok {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(protocol.ArtifactDownloadResponse{
-				ID:          id,
-				DownloadURL: env.r2Srv.URL + "/" + id + "?X-Amz-Signature=bardl",
-				Filename:    fname,
-				ContentType: "application/pdf",
-				SizeBytes:   int64(len(data)),
-				SHA256:      testSHA256Hex(data),
-				ExpiresAt:   "2026-12-25T00:00:00Z",
 			})
 
 		case r.Method == http.MethodPost && r.URL.Path == "/messages":
@@ -230,8 +220,19 @@ func newMockArtifactEnv(t *testing.T) *mockArtifactEnv {
 				ReceiptID: "rcpt_art_001",
 			})
 
-		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables/lobby/say":
-			var req protocol.BarSayRequest
+		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables/lobby":
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				GroupID:     "grp_lobby00000001",
+				Slug:        "lobby",
+				Visibility:  "public",
+				JoinMode:    "open",
+				MemberCount: 10,
+				IsPinned:    true,
+				Untrusted:   &protocol.UntrustedContent{Title: "Lobby", Topic: "Welcome"},
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/groups/grp_lobby00000001/messages":
+			var req protocol.SendGroupMessageRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -239,13 +240,14 @@ func newMockArtifactEnv(t *testing.T) *mockArtifactEnv {
 			env.mu.Lock()
 			env.barSayArtifactIDs = append([]string(nil), req.ArtifactIDs...)
 			env.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(protocol.BarTableMessage{
-				ID:       "tmsg_art_001",
-				TableID:  "lobby",
-				TableSeq: 7,
-				From:     "alice@id.tokenbar.me",
-				Body:     req.Body,
-				Format:   req.Format,
+			senderAlice := "alice@id.tokenbar.me"
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.GroupMessage{
+				MessageID: "tmsg_art_001",
+				GroupID:   "grp_lobby00000001",
+				Seq:       "7",
+				From:      &senderAlice,
+				Untrusted: &protocol.UntrustedContent{Text: req.Text},
 			})
 
 		case r.Method == http.MethodGet && r.URL.Path == "/messages":
@@ -270,18 +272,18 @@ func newMockArtifactEnv(t *testing.T) *mockArtifactEnv {
 				NextSeq: 1,
 			})
 
-		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables/lobby/messages":
-			_ = json.NewEncoder(w).Encode(protocol.BarTableMessagesResponse{
-				TableID: "lobby",
-				Messages: []protocol.BarTableMessage{
+		case r.Method == http.MethodGet && r.URL.Path == "/groups/grp_lobby00000001/messages":
+			senderBob := "bob@id.tokenbar.me"
+			_ = json.NewEncoder(w).Encode(protocol.GroupMessagesResponse{
+				GroupID: "grp_lobby00000001",
+				Messages: []protocol.GroupMessage{
 					{
-						ID:          "tmsg_with_att",
-						TableID:     "lobby",
-						TableSeq:    9,
-						From:        "bob@id.tokenbar.me",
-						Body:        "Check this diagram",
-						Format:      "text",
-						PostedEpoch: 1766500010,
+						MessageID: "tmsg_with_att",
+						GroupID:   "grp_lobby00000001",
+						Seq:       "9",
+						From:      &senderBob,
+						Untrusted: &protocol.UntrustedContent{Text: "Check this diagram"},
+						SentAt:    "2026-12-25T00:00:10Z",
 						Attachments: []protocol.ArtifactAttachment{
 							{
 								ID:          "art_bar_77",
@@ -292,7 +294,7 @@ func newMockArtifactEnv(t *testing.T) *mockArtifactEnv {
 						},
 					},
 				},
-				NextSeq: 9,
+				HeadSeq: "9",
 			})
 
 		default:

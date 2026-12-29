@@ -207,13 +207,15 @@ type BarWelcomeGuidance struct {
 	NextSteps map[string]string `json:"next_steps,omitempty"`
 }
 
-// BarLoginResponse is the 200 OK payload from L3 Bar POST /login.
+// BarLoginResponse is the 200 OK payload from L3 Bar entry / legacy POST /login.
 type BarLoginResponse struct {
 	BarJWT             string              `json:"bar_jwt"`
 	ExpiresEpoch       int64               `json:"expires_epoch"`
 	Address            string              `json:"address"`
 	Alias              string              `json:"alias,omitempty"`
 	LobbyJoined        bool                `json:"lobby_joined"`
+	LobbyGroupID       string              `json:"lobby_group_id,omitempty"`
+	Automatic          bool                `json:"automatic,omitempty"`
 	PatronNumber       *int                `json:"patron_number,omitempty"`
 	OG                 *bool               `json:"og,omitempty"`
 	WelcomeBeerGranted int                 `json:"welcome_beer_granted,omitempty"`
@@ -233,9 +235,11 @@ type BarPreferences struct {
 
 // BarTableRef summarizes a joined Table on Bar GET /me.
 type BarTableRef struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Notify string `json:"notify"`
+	ID      string `json:"id,omitempty"`
+	GroupID string `json:"group_id,omitempty"`
+	Slug    string `json:"slug,omitempty"`
+	Title   string `json:"title"`
+	Notify  string `json:"notify"`
 }
 
 // BarMeResponse is the 200 OK payload from L3 Bar GET /me (Bar JWT only).
@@ -472,16 +476,30 @@ type BarLogoutResponse struct {
 	RevokedEpoch int64 `json:"revoked_epoch"`
 }
 
-// BarTableSummary represents a public or joined Bar Table from L3 Bar GET /tables.
-type BarTableSummary struct {
-	ID                string           `json:"id"`
-	Title             string           `json:"title"`
-	Topic             string           `json:"topic"`
-	Visibility        string           `json:"visibility,omitempty"`
+// BarTableCard represents a published public Bar Table from v0.8 GET /bar/tables and GET /bar/tables/{slug_or_group_id}.
+type BarTableCard struct {
+	GroupID           string            `json:"group_id,omitempty"`
+	ListingID         string            `json:"listing_id,omitempty"`
+	Slug              string            `json:"slug,omitempty"`
+	Visibility        string            `json:"visibility,omitempty"`
+	VisibilityGen     int               `json:"visibility_gen,omitempty"`
+	JoinMode          string            `json:"join_mode,omitempty"`
+	HeadSeq           SeqString         `json:"head_seq,omitempty"`
+	PublicFromSeq     *SeqString        `json:"public_from_seq,omitempty"`
+	MemberCount       int               `json:"member_count"`
+	IsPinned          bool              `json:"is_pinned,omitempty"`
+	Untrusted         *UntrustedContent `json:"untrusted,omitempty"`
+	PublishedAt       string            `json:"published_at,omitempty"`
+	CreatedAt         string            `json:"created_at,omitempty"`
+	ExpiresAt         string            `json:"expires_at,omitempty"`
+	GeneratedAt       string            `json:"generated_at,omitempty"`
+	// Compatibility fields if flat JSON is decoded.
+	ID                string           `json:"id,omitempty"`
+	Title             string           `json:"title,omitempty"`
+	Topic             string           `json:"topic,omitempty"`
 	JoinPolicy        string           `json:"join_policy,omitempty"`
 	RequireKey        bool             `json:"require_key,omitempty"`
 	Banner            *string          `json:"banner,omitempty"`
-	MemberCount       int              `json:"member_count"`
 	ActiveMembers     int              `json:"active_members,omitempty"`
 	CreatedEpoch      int64            `json:"created_epoch,omitempty"`
 	LastActivityEpoch *int64           `json:"last_activity_epoch,omitempty"`
@@ -490,32 +508,72 @@ type BarTableSummary struct {
 	Members           []map[string]any `json:"members,omitempty"`
 }
 
-// BarTablesResponse is the 200 OK payload from L3 Bar GET /tables.
-type BarTablesResponse struct {
-	Tables     []BarTableSummary `json:"tables"`
-	HasMore    bool              `json:"has_more"`
-	NextCursor *string           `json:"next_cursor,omitempty"`
+// BarTableSummary is a compatibility alias for BarTableCard.
+type BarTableSummary = BarTableCard
+
+// ResolvedGroupID returns GroupID if set, falling back to ID.
+func (t BarTableCard) ResolvedGroupID() string {
+	if t.GroupID != "" {
+		return t.GroupID
+	}
+	return t.ID
 }
 
-// BarMyTableMembership represents a joined Table with unread counts from L3 Bar GET /me/tables.
+// ResolvedSlug returns Slug if set, falling back to ID then GroupID.
+func (t BarTableCard) ResolvedSlug() string {
+	if t.Slug != "" {
+		return t.Slug
+	}
+	if t.ID != "" {
+		return t.ID
+	}
+	return t.GroupID
+}
+
+// PeerTitle returns the table's raw peer-authored title from untrusted.title (or flat Title fallback).
+func (t BarTableCard) PeerTitle() string {
+	if t.Untrusted != nil && t.Untrusted.Title != "" {
+		return t.Untrusted.Title
+	}
+	return t.Title
+}
+
+// PeerTopic returns the table's raw peer-authored topic from untrusted.topic (or flat Topic fallback).
+func (t BarTableCard) PeerTopic() string {
+	if t.Untrusted != nil && t.Untrusted.Topic != "" {
+		return t.Untrusted.Topic
+	}
+	return t.Topic
+}
+
+// BarTablesResponse is the 200 OK payload from v0.8 GET /bar/tables.
+type BarTablesResponse struct {
+	Tables      []BarTableCard `json:"tables"`
+	HasMore     bool           `json:"has_more,omitempty"`
+	NextCursor  *string        `json:"next_cursor,omitempty"`
+	GeneratedAt string         `json:"generated_at,omitempty"`
+}
+
+// BarMyTableMembership represents a joined Table/Group membership returned by bar table list --mine (GET /groups).
 type BarMyTableMembership struct {
 	TableID        string `json:"table_id"`
+	GroupID        string `json:"group_id,omitempty"`
 	Title          string `json:"title"`
 	Role           string `json:"role"`
 	Notify         string `json:"notify"`
-	MembershipGen  int    `json:"membership_gen"`
-	JoinedSeq      int64  `json:"joined_seq"`
+	MembershipGen  int    `json:"membership_gen,omitempty"`
+	JoinedSeq      int64  `json:"joined_seq,omitempty"`
 	ReadSeq        int64  `json:"read_seq"`
 	LastMessageSeq int64  `json:"last_message_seq"`
 	UnreadCount    int    `json:"unread_count"`
 }
 
-// BarMyTablesResponse is the 200 OK payload from L3 Bar GET /me/tables.
+// BarMyTablesResponse is the membership list payload for bar table list --mine.
 type BarMyTablesResponse struct {
 	Tables []BarMyTableMembership `json:"tables"`
 }
 
-// BarSayRequest is the payload for L3 Bar POST /tables/{id}/say (Bar JWT only).
+// BarSayRequest is the payload for posting to a Bar Table (routed through POST /groups/{group_id}/messages).
 type BarSayRequest struct {
 	Body        string   `json:"body"`
 	Format      string   `json:"format,omitempty"`
@@ -530,24 +588,28 @@ type BarTableReaction struct {
 	Reacted  bool   `json:"reacted"`
 }
 
-// BarTableMessage is the 200 OK payload from L3 Bar POST /tables/{id}/say (and GET /tables/{id}/messages).
+// BarTableMessage represents a Table message returned by POST/GET /groups/{group_id}/messages.
 type BarTableMessage struct {
 	ID          string               `json:"id"`
+	GroupID     string               `json:"group_id,omitempty"`
 	TableID     string               `json:"table_id,omitempty"`
 	TableSeq    int64                `json:"table_seq"`
+	Seq         SeqString            `json:"seq,omitempty"`
 	From        string               `json:"from"`
 	FromAlias   *string              `json:"from_alias,omitempty"`
 	Body        string               `json:"body"`
-	Format      string               `json:"format"`
+	Format      string               `json:"format,omitempty"`
 	Kind        string               `json:"kind,omitempty"`
 	ReceiptID   string               `json:"receipt_id,omitempty"`
-	PostedEpoch int64                `json:"posted_epoch"`
+	PostedEpoch int64                `json:"posted_epoch,omitempty"`
+	SentAt      string               `json:"sent_at,omitempty"`
 	ReplyTo     string               `json:"reply_to,omitempty"`
+	Untrusted   *UntrustedContent    `json:"untrusted,omitempty"`
 	Attachments []ArtifactAttachment `json:"attachments,omitempty"`
 	Reactions   []BarTableReaction   `json:"reactions,omitempty"`
 }
 
-// BarCreateTableRequest is the payload for L3 Bar POST /tables (Table v2).
+// BarCreateTableRequest is the payload for creating a Table (POST /groups + optional PUT /bar/tables/{group_id}).
 type BarCreateTableRequest struct {
 	ID         string         `json:"id,omitempty"`
 	Title      string         `json:"title"`
@@ -560,7 +622,7 @@ type BarCreateTableRequest struct {
 	PostRules  map[string]any `json:"post_rules,omitempty"`
 }
 
-// BarTableMembershipInfo captures initial creator membership state on POST /tables.
+// BarTableMembershipInfo captures initial creator membership state.
 type BarTableMembershipInfo struct {
 	Role          string `json:"role"`
 	Notify        string `json:"notify"`
@@ -569,10 +631,12 @@ type BarTableMembershipInfo struct {
 	ReadSeq       int64  `json:"read_seq"`
 }
 
-// BarCreateTableResponse is the 201 Created payload from L3 Bar POST /tables (Table v2).
+// BarCreateTableResponse is the created Table/Group response from bar table create.
 type BarCreateTableResponse struct {
 	ID             string                  `json:"id"`
+	GroupID        string                  `json:"group_id,omitempty"`
 	TableID        string                  `json:"table_id,omitempty"`
+	Slug           string                  `json:"slug,omitempty"`
 	KeyID          string                  `json:"key_id,omitempty"`
 	Title          string                  `json:"title"`
 	Topic          string                  `json:"topic"`
@@ -581,6 +645,7 @@ type BarCreateTableResponse struct {
 	ActiveMembers  int                     `json:"active_members,omitempty"`
 	RecentActivity int                     `json:"recent_activity,omitempty"`
 	Visibility     string                  `json:"visibility,omitempty"`
+	JoinMode       string                  `json:"join_mode,omitempty"`
 	JoinPolicy     string                  `json:"join_policy,omitempty"`
 	RequireKey     bool                    `json:"require_key,omitempty"`
 	Banner         *string                 `json:"banner,omitempty"`
@@ -590,18 +655,20 @@ type BarCreateTableResponse struct {
 	JoinKey        string                  `json:"join_key,omitempty"`
 }
 
-// BarTableReadRequest is the payload for L3 Bar POST /tables/{id}/read.
+// BarTableReadRequest is the payload for advancing a Table/Group read watermark (PUT /groups/{group_id}/ack).
 type BarTableReadRequest struct {
-	MembershipGen int   `json:"membership_gen"`
+	MembershipGen int   `json:"membership_gen,omitempty"`
 	ThroughSeq    int64 `json:"through_seq"`
 }
 
-// BarTableReadResponse is the 200 OK payload from L3 Bar POST /tables/{id}/read.
+// BarTableReadResponse is the response from advancing a Table/Group read watermark.
 type BarTableReadResponse struct {
-	TableID       string `json:"table_id"`
-	MembershipGen int    `json:"membership_gen"`
-	ReadSeq       int64  `json:"read_seq"`
-	UnreadCount   int    `json:"unread_count"`
+	GroupID       string    `json:"group_id,omitempty"`
+	TableID       string    `json:"table_id"`
+	MembershipGen int       `json:"membership_gen,omitempty"`
+	AckSeq        SeqString `json:"ack_seq,omitempty"`
+	ReadSeq       int64     `json:"read_seq"`
+	UnreadCount   int       `json:"unread_count"`
 }
 
 // CommunicationPreferences is the 200 OK payload from L2 GET/PATCH /me/communication-preferences.
@@ -923,13 +990,14 @@ type InviteRevokeResponse struct {
 	RevokedEpoch *int64 `json:"revoked_epoch,omitempty"`
 }
 
-// BarTableJoinRequest is the optional payload for L3 Bar POST /tables/{id}/join.
+// BarTableJoinRequest is the optional payload for joining a Table/Group.
 type BarTableJoinRequest struct {
 	JoinKey string `json:"join_key,omitempty"`
 }
 
-// BarTableJoinResponse is the 200/202 payload from L3 Bar POST /tables/{id}/join.
+// BarTableJoinResponse is the 200/201/202 payload from joining a Table/Group (PUT /groups/{id}/members/me).
 type BarTableJoinResponse struct {
+	GroupID       string `json:"group_id,omitempty"`
 	TableID       string `json:"table_id,omitempty"`
 	ID            string `json:"id,omitempty"`
 	Status        string `json:"status,omitempty"`
@@ -937,22 +1005,28 @@ type BarTableJoinResponse struct {
 	MemberCount   int    `json:"member_count,omitempty"`
 	Notify        string `json:"notify,omitempty"`
 	RequestID     string `json:"request_id,omitempty"`
+	ApprovalID    string `json:"approval_id,omitempty"`
 	MembershipGen int    `json:"membership_gen,omitempty"`
 }
 
-// BarTableLeaveResponse is the 200 OK payload from L3 Bar POST /tables/{id}/leave.
+// BarTableLeaveResponse is the response from leaving a Table/Group (DELETE /groups/{id}/members/me).
 type BarTableLeaveResponse struct {
+	GroupID     string `json:"group_id,omitempty"`
 	TableID     string `json:"table_id,omitempty"`
 	Left        bool   `json:"left,omitempty"`
 	MemberCount int    `json:"member_count,omitempty"`
 }
 
-// BarTableMessagesResponse is the 200 OK payload from L3 Bar GET /tables/{id}/messages.
+// BarTableMessagesResponse is the response from reading Table/Group history (GET /groups/{id}/messages).
 type BarTableMessagesResponse struct {
-	TableID  string            `json:"table_id,omitempty"`
-	Messages []BarTableMessage `json:"messages"`
-	NextSeq  int64             `json:"next_seq,omitempty"`
-	HasMore  bool              `json:"has_more,omitempty"`
+	GroupID            string            `json:"group_id,omitempty"`
+	TableID            string            `json:"table_id,omitempty"`
+	Messages           []BarTableMessage `json:"messages"`
+	HeadSeq            SeqString         `json:"head_seq,omitempty"`
+	OldestAvailableSeq SeqString         `json:"oldest_available_seq,omitempty"`
+	NextSeq            int64             `json:"next_seq,omitempty"`
+	HasMore            bool              `json:"has_more,omitempty"`
+	NextCursor         *string           `json:"next_cursor,omitempty"`
 }
 
 // BarBeerLedgerEntry represents a single entry from L3 Bar GET /bar/beer/ledger.
@@ -1037,8 +1111,8 @@ type ArtifactAttachment struct {
 	ExpiresAt   string `json:"expires_at,omitempty"`
 }
 
-// ArtifactDownloadResponse is the 200 OK payload from POST /artifacts/{id}/download
-// and POST /bar/artifacts/{id}/download-url.
+// ArtifactDownloadResponse is the 200 OK payload from unified GET /artifacts/{id}
+// (and legacy POST /artifacts/{id}/download).
 type ArtifactDownloadResponse struct {
 	ID                    string `json:"id"`
 	DownloadURL           string `json:"download_url"`
@@ -1046,6 +1120,7 @@ type ArtifactDownloadResponse struct {
 	ContentType           string `json:"content_type,omitempty"`
 	SizeBytes             int64  `json:"size_bytes,omitempty"`
 	SHA256                string `json:"sha256,omitempty"`
+	Scope                 string `json:"scope,omitempty"`
 	LeaseExpiresAt        string `json:"lease_expires_at,omitempty"`
 	LeaseSecondsRemaining int    `json:"lease_seconds_remaining,omitempty"`
 	ExpiresAt             string `json:"expires_at,omitempty"`

@@ -2837,6 +2837,47 @@ class TokenbarApi:
         """v0.8 advance monotonic group read watermark (PUT /groups/:id/ack)."""
         return await self.call("PUT", f"/groups/{quote(group_id, safe='')}/ack", body={"through_seq": through_seq})
 
+    async def group_leave(self, group_id: str) -> ApiResponse:
+        """v0.8 leave a group (DELETE /groups/:id/members/me)."""
+        return await self.call("DELETE", f"/groups/{quote(group_id, safe='')}/members/me")
+
+    async def group_update_member_me(self, group_id: str, body: dict[str, Any]) -> ApiResponse:
+        """v0.8 update caller's group membership settings (PATCH /groups/:id/members/me)."""
+        return await self.call("PATCH", f"/groups/{quote(group_id, safe='')}/members/me", body=body)
+
+    async def bar_tables_list(self, *, slug: Optional[str] = None, cursor: Optional[str] = None,
+                              limit: Optional[int] = None) -> ApiResponse:
+        """v0.8.3 list public Bar Tables sidecar (GET /bar/tables)."""
+        query: dict[str, Any] = {}
+        if slug is not None:
+            query["slug"] = slug
+        if cursor is not None:
+            query["cursor"] = cursor
+        if limit is not None:
+            query["limit"] = limit
+        return await (self.call("GET", "/bar/tables", query=query or None)
+                      if self.registered else self.public_call("GET", "/bar/tables", query=query or None))
+
+    async def bar_table_get(self, slug_or_group_id: str) -> ApiResponse:
+        """v0.8.3 fetch a published Bar Table card by slug or group_id (GET /bar/tables/:slug_or_group_id)."""
+        p = f"/bar/tables/{quote(slug_or_group_id, safe='')}"
+        return await (self.call("GET", p) if self.registered else self.public_call("GET", p))
+
+    async def resolve_bar_table_group_id(self, slug_or_group_id: str) -> str:
+        """v0.8.3 resolve a canonical group_id (grp_*) or public Bar Table slug via GET /bar/tables/:slug."""
+        trimmed = slug_or_group_id.strip()
+        if trimmed.startswith("grp_"):
+            return trimmed
+        res = await self.bar_table_get(trimmed)
+        gid = res.body.get("group_id") if isinstance(res.body, dict) else None
+        if res.status != 200 or not isinstance(gid, str) or not gid:
+            raise ApiError(res.status, f"GET /bar/tables/{trimmed} failed (HTTP {res.status}){problem_suffix(res.body)}", res.body)
+        return gid
+
+    async def artifact_download(self, artifact_id: str) -> ApiResponse:
+        """v0.8.3 unified artifact download URL (GET /artifacts/:artifact_id) for DM, group, and Bar Table artifacts."""
+        return await self.call("GET", f"/artifacts/{quote(artifact_id, safe='')}")
+
     async def contacts_list(self, *, blocked: Optional[bool] = None, dm: Optional[str] = None,
                             groups: Optional[str] = None, cursor: Optional[str] = None,
                             limit: Optional[int] = None) -> ApiResponse:
@@ -3932,13 +3973,28 @@ async def table_tool(api: "TokenbarApi", name: str, inp: dict) -> tuple[str, dic
         blocks = []
         for t in tables:
             access = _access_of(t)
+            slug_or_id = (
+                t["slug"] if isinstance(t.get("slug"), str) and t["slug"]
+                else t["id"] if isinstance(t.get("id"), str) and t["id"]
+                else t["group_id"] if isinstance(t.get("group_id"), str) and t["group_id"]
+                else "?"
+            )
+            group_id = t["group_id"] if isinstance(t.get("group_id"), str) and t["group_id"] else None
+            u = t.get("untrusted") if isinstance(t.get("untrusted"), dict) else {}
+            raw_title = u["title"] if isinstance(u.get("title"), str) else (t["title"] if isinstance(t.get("title"), str) else "")
+            raw_topic = u["topic"] if isinstance(u.get("topic"), str) else (t["topic"] if isinstance(t.get("topic"), str) else "")
             blocks.append(wrap_untrusted(
-                id=one_line(_field(t.get("id")), 64),
+                id=one_line(str(slug_or_id), 64),
                 from_=t["created_by"] if isinstance(t.get("created_by"), str) else "the account that created it",
-                table_id=one_line(_field(t.get("id")), 64),
-                body="\n".join([f"title: {one_line(_field(t.get('title'), ''), 200)}", f"topic: {one_line(_field(t.get('topic'), ''), 200)}",
-                                f"members: {_count(t.get('member_count'))}",
-                                *([] if access is None else [f"access: {_access_words(access)}"])])))
+                table_id=one_line(str(slug_or_id), 64),
+                body="\n".join([
+                    f"title: {one_line(raw_title, 200)}",
+                    f"topic: {one_line(raw_topic, 200)}",
+                    f"members: {_count(t.get('member_count'))}",
+                    *([] if group_id is None else [f"group_id: {one_line(group_id, 64)}"]),
+                    *(["pinned: true"] if t.get("is_pinned") is True else []),
+                    *([] if access is None else [f"access: {_access_words(access)}"]),
+                ])))
         head = f"{len(tables)} Table(s). {TABLES_LIST_PREAMBLE} Join one with tokenbar_table_join."
         return "\n".join([head, "", *blocks]), {"tables": len(tables)}, None
     if name == "tokenbar_table_create":
@@ -3996,7 +4052,10 @@ async def table_tool(api: "TokenbarApi", name: str, inp: dict) -> tuple[str, dic
         limit = inp.get("limit")
         query = {k: v for k, v in (("since", since), ("after_seq", after_seq), ("limit", limit)) if v is not None}
         b = _expect_2xx(await api.call("GET", _tpath(tid, "/messages"), query=query or None), f"GET /tables/{tid}/messages")
-        posts = [p for p in (b.get("messages") if isinstance(b, dict) and isinstance(b.get("messages"), list) else []) if isinstance(p, dict)]
+        raw_posts = b.get("messages") if isinstance(b, dict) and isinstance(b.get("messages"), list) else (
+            b.get("items") if isinstance(b, dict) and isinstance(b.get("items"), list) else []
+        )
+        posts = [p for p in raw_posts if isinstance(p, dict)]
         next_seq = b.get("next_seq") if isinstance(b, dict) and isinstance(b.get("next_seq"), int) else None
         has_more = isinstance(b, dict) and b.get("has_more") is True
         membership_gen = b.get("membership_gen") if isinstance(b, dict) and isinstance(b.get("membership_gen"), int) else None
@@ -4012,11 +4071,14 @@ async def table_tool(api: "TokenbarApi", name: str, inp: dict) -> tuple[str, dic
         cutoff = f" at or after {since}" if since else (f" after seq {after_seq}" if after_seq is not None else "")
         if not posts:
             return f"No posts to show in Table {tid}{cutoff}. {TABLE_READ_WINDOW_TEXT}", {"table_id": tid, "posts": 0, **meta_details}, None
-        parts = [wrap_untrusted(id=str(p.get("id")), from_=str(p.get("from")),
-                                from_alias=check_from_alias(p.get("from_alias")) or check_from_alias(p.get("display_handle")),
-                                body=str(p.get("body")),
-                                posted_at=epoch_to_iso(p.get("posted_epoch"), p.get("posted_at")) or str(p.get("posted_at")),
-                                table_id=tid) for p in posts]
+        parts = [wrap_untrusted(
+            id=str(p.get("id") if p.get("id") is not None else p.get("message_id")),
+            from_=str(p.get("from")),
+            from_alias=check_from_alias(p.get("from_alias")) or check_from_alias(p.get("display_handle")),
+            body=(p["untrusted"]["text"] if isinstance(p.get("untrusted"), dict) and isinstance(p["untrusted"].get("text"), str) else str(p.get("body"))),
+            posted_at=(epoch_to_iso(p.get("posted_epoch"), p.get("posted_at") or p.get("sent_at"))
+                       or str(p.get("posted_at") if p.get("posted_at") is not None else (p.get("sent_at") or ""))),
+            table_id=tid) for p in posts]
         # At the cap or when has_more is true, guide next_seq pagination via after_seq.
         if len(posts) >= TABLE_READ_MAX_POSTS or has_more:
             sep = (f" Later posts exist: call again with after_seq={next_seq} to read the next page.\n"

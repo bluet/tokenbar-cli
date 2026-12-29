@@ -583,6 +583,48 @@ export class TokenbarApi {
     return this.call("PUT", `/groups/${encodeURIComponent(groupId)}/ack`, { body: { through_seq: throughSeq } });
   }
 
+  /** v0.8 leave a group (`DELETE /groups/{group_id}/members/me`). */
+  async groupLeave(groupId: string): Promise<ApiResponse> {
+    return this.call("DELETE", `/groups/${encodeURIComponent(groupId)}/members/me`);
+  }
+
+  /** v0.8 update caller's group membership settings (`PATCH /groups/{group_id}/members/me`). */
+  async groupUpdateMemberMe(groupId: string, body: { readonly notify?: string; readonly confirm_public?: boolean }): Promise<ApiResponse> {
+    return this.call("PATCH", `/groups/${encodeURIComponent(groupId)}/members/me`, { body });
+  }
+
+  /** v0.8.3 list public Bar Tables sidecar (`GET /bar/tables`). */
+  async barTablesList(opts: { readonly slug?: string; readonly cursor?: string; readonly limit?: number } = {}): Promise<ApiResponse> {
+    const query: Record<string, string | number | undefined> = {
+      ...(opts.slug !== undefined ? { slug: opts.slug } : {}),
+      ...(opts.cursor !== undefined ? { cursor: opts.cursor } : {}),
+      ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+    };
+    return this.registered ? this.call("GET", "/bar/tables", { query }) : this.publicCall("GET", "/bar/tables", { query });
+  }
+
+  /** v0.8.3 look up a single published Bar Table card by slug or group_id (`GET /bar/tables/{slug_or_group_id}`). */
+  async barTableGet(slugOrGroupId: string): Promise<ApiResponse> {
+    const p = `/bar/tables/${encodeURIComponent(slugOrGroupId)}`;
+    return this.registered ? this.call("GET", p) : this.publicCall("GET", p);
+  }
+
+  /** v0.8.3 resolve a canonical group_id (`grp_*`) or public Bar Table slug (via `GET /bar/tables/{slug}`) to `group_id`. */
+  async resolveBarTableGroupId(slugOrGroupId: string): Promise<string> {
+    const trimmed = slugOrGroupId.trim();
+    if (trimmed.startsWith("grp_")) return trimmed;
+    const res = await this.barTableGet(trimmed);
+    if (res.status !== 200 || typeof res.body?.group_id !== "string" || res.body.group_id.length === 0) {
+      throw new ApiError(res.status, problemOnly(res.body), `GET /bar/tables/${trimmed} failed (HTTP ${res.status})${problemSuffix(res.body)}`);
+    }
+    return res.body.group_id;
+  }
+
+  /** v0.8.3 unified artifact download URL (`GET /artifacts/{artifact_id}`) for DM, group, and Bar Table artifacts. */
+  async artifactDownload(artifactId: string): Promise<ApiResponse> {
+    return this.call("GET", `/artifacts/${encodeURIComponent(artifactId)}`);
+  }
+
   /** v0.8 list unified contact policies (`GET /me/contacts`). */
   async contactsList(
     opts: { readonly blocked?: boolean; readonly dm?: string; readonly groups?: string; readonly cursor?: string; readonly limit?: number } = {},

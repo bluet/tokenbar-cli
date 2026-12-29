@@ -76,10 +76,16 @@ func safeWrapInboxItem(m protocol.InboxItem) string {
 	return escapeTerminal(protocol.WrapUntrusted(mCopy))
 }
 
-func safeWrapTable(t protocol.BarTableSummary) string {
+func safeWrapTable(t protocol.BarTableCard) string {
 	cp := t
 	cp.Title = escapeTerminal(t.Title)
 	cp.Topic = escapeTerminal(t.Topic)
+	if t.Untrusted != nil {
+		u := *t.Untrusted
+		u.Title = escapeTerminal(u.Title)
+		u.Topic = escapeTerminal(u.Topic)
+		cp.Untrusted = &u
+	}
 	if t.Banner != nil {
 		v := escapeTerminal(*t.Banner)
 		cp.Banner = &v

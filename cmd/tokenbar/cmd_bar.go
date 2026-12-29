@@ -105,6 +105,13 @@ func cmdBarEnter(ctx context.Context, args []string, stdout, stderr io.Writer) e
 			"expires_epoch": res.ExpiresEpoch,
 			"lobby_joined":  res.LobbyJoined,
 		}
+		if res.Automatic {
+			out["automatic"] = true
+			out["note"] = "Bar entry is now automatic on your first authenticated /bar/* request."
+		}
+		if res.LobbyGroupID != "" {
+			out["lobby_group_id"] = res.LobbyGroupID
+		}
 		if res.PatronNumber != nil {
 			out["patron_number"] = *res.PatronNumber
 		}
@@ -115,6 +122,13 @@ func cmdBarEnter(ctx context.Context, args []string, stdout, stderr io.Writer) e
 			out["welcome"] = protocol.SanitizeBarWelcome(res.Welcome)
 		}
 		return writeJSON(stdout, out)
+	}
+	if res.Automatic {
+		fmt.Fprintf(stdout, "Bar entry is now automatic on your first /bar/* call (as %s, lobby_joined=%t)\n", safeLine(res.Address), res.LobbyJoined)
+		if res.LobbyGroupID != "" {
+			fmt.Fprintf(stdout, "Lobby group_id: %s (join with: tokenbar bar table join lobby)\n", safeLine(res.LobbyGroupID))
+		}
+		return nil
 	}
 	fmt.Fprintf(stdout, "Entered Bar as %s (lobby_joined=%t)\n", safeLine(res.Address), res.LobbyJoined)
 	if res.Welcome != nil && res.Welcome.Message != "" {
@@ -254,7 +268,7 @@ Subcommands:
 	case "list":
 		fs := flag.NewFlagSet("bar table list", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		mine := fs.Bool("mine", false, "List joined Tables (GET /me/tables)")
+		mine := fs.Bool("mine", false, "List joined Tables/Groups (GET /groups)")
 		unreadOnly := fs.Bool("unread-only", false, "With --mine, show only Tables with unread messages")
 		search := fs.String("search", "", "Search query for public Tables")
 		sortBy := fs.String("sort", "", "Sort order: activity, members, newest")
@@ -314,22 +328,23 @@ Subcommands:
 		if err != nil {
 			return err
 		}
-		san := make([]protocol.BarTableSummary, len(res.Tables))
+		san := make([]protocol.BarTableCard, len(res.Tables))
 		for i, tbl := range res.Tables {
-			san[i] = protocol.SanitizeBarTableSummary(tbl)
+			san[i] = protocol.SanitizeBarTableCard(tbl)
 		}
 		if g.quietOut {
 			for _, tbl := range san {
-				fmt.Fprintln(stdout, safeLine(tbl.ID))
+				fmt.Fprintln(stdout, safeLine(tbl.ResolvedSlug()))
 			}
 			return nil
 		}
 		if g.jsonOut {
 			return writeJSON(stdout, map[string]any{
-				"items":       san,
-				"tables":      san,
-				"has_more":    res.HasMore,
-				"next_cursor": res.NextCursor,
+				"items":        san,
+				"tables":       san,
+				"has_more":     res.HasMore,
+				"next_cursor":  res.NextCursor,
+				"generated_at": res.GeneratedAt,
 			})
 		}
 		if len(res.Tables) == 0 {
@@ -344,7 +359,7 @@ Subcommands:
 	case "view":
 		fs := flag.NewFlagSet("bar table view", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table view <id>"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table view <slug|group-id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -352,7 +367,7 @@ Subcommands:
 		if g.noBar {
 			return usageErr("Bar commands are disabled (--no-bar)")
 		}
-		if err := expectExactArgs(fs, "bar table view", 1, "<id>"); err != nil {
+		if err := expectExactArgs(fs, "bar table view", 1, "<slug|group-id>"); err != nil {
 			return err
 		}
 		c, err := g.openClient(true)
@@ -365,9 +380,9 @@ Subcommands:
 		if err != nil {
 			return err
 		}
-		san := protocol.SanitizeBarTableSummary(*res)
+		san := protocol.SanitizeBarTableCard(*res)
 		if g.quietOut {
-			fmt.Fprintln(stdout, safeLine(san.ID))
+			fmt.Fprintln(stdout, safeLine(san.ResolvedSlug()))
 			return nil
 		}
 		if g.jsonOut {
@@ -501,15 +516,19 @@ Subcommands:
 		if g.jsonOut {
 			return writeJSON(stdout, res)
 		}
-		isPending := !res.Joined && (strings.EqualFold(res.Status, "pending") || strings.EqualFold(res.Status, "requested") || res.RequestID != "")
+		isPending := !res.Joined && (strings.EqualFold(res.Status, "pending") || strings.EqualFold(res.Status, "requested") || strings.EqualFold(res.Status, "awaiting_person") || res.RequestID != "" || res.ApprovalID != "")
 		if isPending {
 			status := res.Status
 			if status == "" {
 				status = "pending"
 			}
-			if res.RequestID != "" {
+			reqID := res.RequestID
+			if reqID == "" {
+				reqID = res.ApprovalID
+			}
+			if reqID != "" {
 				fmt.Fprintf(stdout, "Join request submitted for table %s (request_id=%s, status=%s)\n",
-					safeLine(res.TableID), safeLine(res.RequestID), safeLine(status))
+					safeLine(res.TableID), safeLine(reqID), safeLine(status))
 			} else {
 				fmt.Fprintf(stdout, "Join request submitted for table %s (status=%s)\n",
 					safeLine(res.TableID), safeLine(status))
@@ -522,7 +541,7 @@ Subcommands:
 	case "leave":
 		fs := flag.NewFlagSet("bar table leave", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table leave <id>"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table leave <slug|group-id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -530,7 +549,7 @@ Subcommands:
 		if g.noBar {
 			return usageErr("Bar commands are disabled (--no-bar)")
 		}
-		if err := expectExactArgs(fs, "bar table leave", 1, "<id>"); err != nil {
+		if err := expectExactArgs(fs, "bar table leave", 1, "<slug|group-id>"); err != nil {
 			return err
 		}
 		c, err := g.openClient(true)
@@ -560,7 +579,7 @@ Subcommands:
 		limit := fs.Int("limit", 50, "Max messages")
 		fs.IntVar(limit, "n", 50, "Shorthand for --limit")
 		since := fs.String("since", "", "Optional ISO-8601 timestamp cursor")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table history <id> [--after-seq N] [--limit N] [--since TS]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table history <slug|group-id> [--after-seq N] [--limit N] [--since TS]"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -568,7 +587,7 @@ Subcommands:
 		if g.noBar {
 			return usageErr("Bar commands are disabled (--no-bar)")
 		}
-		if err := expectExactArgs(fs, "bar table history", 1, "<id>"); err != nil {
+		if err := expectExactArgs(fs, "bar table history", 1, "<slug|group-id>"); err != nil {
 			return err
 		}
 		c, err := g.openClient(true)
@@ -597,11 +616,15 @@ Subcommands:
 		}
 		if g.jsonOut {
 			return writeJSON(stdout, map[string]any{
-				"table_id": res.TableID,
-				"items":    san,
-				"messages": san,
-				"next_seq": res.NextSeq,
-				"has_more": res.HasMore,
+				"group_id":             res.GroupID,
+				"table_id":             res.TableID,
+				"items":                san,
+				"messages":             san,
+				"head_seq":             res.HeadSeq,
+				"oldest_available_seq": res.OldestAvailableSeq,
+				"next_seq":             res.NextSeq,
+				"has_more":             res.HasMore,
+				"next_cursor":          res.NextCursor,
 			})
 		}
 		if len(res.Messages) == 0 {
@@ -616,9 +639,9 @@ Subcommands:
 	case "ack":
 		fs := flag.NewFlagSet("bar table ack", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		membershipGen := fs.Int("membership-gen", 0, "Optional membership_gen (auto-resolved from GET /me/tables if omitted)")
-		throughSeq := fs.Int64("through-seq", -1, "Sequence number to advance read watermark through (defaults to latest joined table seq)")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table ack <id> [--through-seq N] [--membership-gen N]"); err != nil {
+		membershipGen := fs.Int("membership-gen", 0, "Deprecated compatibility flag (ignored on v0.8 PUT /groups/:id/ack)")
+		throughSeq := fs.Int64("through-seq", -1, "Sequence number to advance read watermark through (defaults to latest group head_seq)")
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table ack <slug|group-id> [--through-seq N]"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -629,7 +652,7 @@ Subcommands:
 		if err := g.rejectQuiet("bar table ack"); err != nil {
 			return err
 		}
-		if err := expectExactArgs(fs, "bar table ack", 1, "<id>"); err != nil {
+		if err := expectExactArgs(fs, "bar table ack", 1, "<slug|group-id>"); err != nil {
 			return err
 		}
 		var genExplicit, seqExplicit bool
@@ -658,34 +681,28 @@ Subcommands:
 		reqCtx, cancel := g.withTimeout(ctx)
 		defer cancel()
 
-		// Auto-resolve omitted membership_gen and/or through_seq from GET /me/tables!
-		if !genExplicit || !seqExplicit {
-			mine, err := c.BarMyTables(reqCtx, false)
+		gid, err := c.ResolveBarTableGroupID(reqCtx, tableID)
+		if err != nil {
+			return err
+		}
+
+		// Auto-resolve omitted through_seq from GET /groups/{group_id} head_seq!
+		if !seqExplicit {
+			grp, err := c.GetGroup(reqCtx, gid)
 			if err != nil {
 				return err
 			}
-			found := false
-			for _, tbl := range mine.Tables {
-				if tbl.TableID == tableID {
-					found = true
-					if !genExplicit {
-						gen = tbl.MembershipGen
-					}
-					if !seqExplicit {
-						seq = tbl.LastMessageSeq
-					}
-					break
-				}
-			}
-			if !found {
-				return notFoundErr(fmt.Sprintf("table %q not found in your joined tables", tableID))
-			}
-			if gen < 1 {
-				return usageErrorf("unable to resolve membership_gen for table %q; pass --membership-gen >= 1", tableID)
+			seqStr := strings.TrimSpace(grp.HeadSeq.String())
+			if seqStr == "" {
+				seq = 0
+			} else if parsed, pErr := strconv.ParseInt(seqStr, 10, 64); pErr == nil && parsed >= 0 {
+				seq = parsed
+			} else {
+				seq = 0
 			}
 		}
 
-		res, err := c.BarTableRead(reqCtx, tableID, protocol.BarTableReadRequest{
+		res, err := c.BarTableRead(reqCtx, gid, protocol.BarTableReadRequest{
 			MembershipGen: gen,
 			ThroughSeq:    seq,
 		})
@@ -695,8 +712,8 @@ Subcommands:
 		if g.jsonOut {
 			return writeJSON(stdout, res)
 		}
-		fmt.Fprintf(stdout, "Table %s read watermark advanced: read_seq=%d unread=%d (membership_gen=%d)\n",
-			safeLine(res.TableID), res.ReadSeq, res.UnreadCount, res.MembershipGen)
+		fmt.Fprintf(stdout, "Table %s read watermark advanced: read_seq=%d unread=%d\n",
+			safeLine(res.TableID), res.ReadSeq, res.UnreadCount)
 		return nil
 
 	default:

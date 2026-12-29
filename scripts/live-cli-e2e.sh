@@ -142,15 +142,15 @@ echo "Origin: ${ORIGIN}"
 echo "Temp root: ${TMP_ROOT}"
 echo ""
 
-# Verify version & wire clarity (v0.7.1 / wire=tokenbar-v0.7.0)
+# Verify version & wire clarity (wire=tokenbar-v0.8.0)
 VER_JSON="$("${TOKENBAR_BIN}" version --json)"
 VER_TEXT="$("${TOKENBAR_BIN}" version)"
 python3 - "${VER_JSON}" "${VER_TEXT}" <<'PY'
 import json, sys
 v = json.loads(sys.argv[1])
 txt = sys.argv[2]
-assert v.get("wire") == "tokenbar-v0.7.0", f"unexpected wire version: {v}"
-assert "wire=tokenbar-v0.7.0" in txt, f"unexpected human version output: {txt}"
+assert v.get("wire") == "tokenbar-v0.8.0", f"unexpected wire version: {v}"
+assert "wire=tokenbar-v0.8.0" in txt, f"unexpected human version output: {txt}"
 print(f"  version verified: {txt.strip()} (json wire={v['wire']})")
 PY
 

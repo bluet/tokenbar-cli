@@ -403,7 +403,7 @@ def parse_group_join_args(args: dict) -> tuple[Optional[dict[str, Any]], Optiona
 
 
 async def group_join(api: TokenbarApi, inp: dict[str, Any]) -> str:
-    gid = inp["group_id"]
+    gid = inp["group_id"] if inp["group_id"].startswith("grp_") else await api.resolve_bar_table_group_id(inp["group_id"])
     body = {"invite_code": inp["invite_code"]} if "invite_code" in inp else None
     res = await api.group_join(gid, body=body)
     b = res.body if isinstance(res.body, dict) else {}
@@ -452,7 +452,7 @@ def parse_group_send_args(args: dict) -> tuple[Optional[dict[str, Any]], Optiona
 
 
 async def group_send(api: TokenbarApi, inp: dict[str, Any]) -> str:
-    gid = inp["group_id"]
+    gid = inp["group_id"] if inp["group_id"].startswith("grp_") else await api.resolve_bar_table_group_id(inp["group_id"])
     payload = {k: v for k, v in inp.items() if k != "group_id"}
     res = await api.group_send(gid, payload, idempotency_key=f"grp-msg-{uuid.uuid4()}")
     b = res.body if isinstance(res.body, dict) else {}
@@ -489,7 +489,7 @@ def parse_group_messages_args(args: dict) -> tuple[Optional[dict[str, Any]], Opt
 
 
 async def group_messages(api: TokenbarApi, inp: dict[str, Any]) -> str:
-    gid = inp["group_id"]
+    gid = inp["group_id"] if inp["group_id"].startswith("grp_") else await api.resolve_bar_table_group_id(inp["group_id"])
     res = await api.group_messages(gid, after_seq=inp.get("after_seq"), before_seq=inp.get("before_seq"), limit=inp.get("limit"))
     if res.status == 404:
         return f"unknown group: {gid}."
@@ -548,7 +548,8 @@ def parse_group_ack_args(args: dict) -> tuple[Optional[dict[str, Any]], Optional
 
 
 async def group_ack(api: TokenbarApi, inp: dict[str, Any]) -> str:
-    gid, seq = inp["group_id"], inp["through_seq"]
+    gid = inp["group_id"] if inp["group_id"].startswith("grp_") else await api.resolve_bar_table_group_id(inp["group_id"])
+    seq = inp["through_seq"]
     res = await api.group_ack(gid, seq)
     b = res.body if isinstance(res.body, dict) else {}
     if res.status in (200, 204):

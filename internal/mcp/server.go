@@ -1547,7 +1547,7 @@ func (s *Server) registerLegacyTools() {
 	if !s.noBar {
 		sdkmcp.AddTool(s.sdk, &sdkmcp.Tool{
 			Name:        "tokenbar_bar_login",
-			Description: "Sign into the L3 Tokenbar Bar (Platform JWT on single-origin /bar/enter, or 2-step OTK exchange on legacy split-host).",
+			Description: "Inspect L3 Bar patron status and optionally join #lobby via GET /bar/me + GET /bar/tables + PUT /groups/{lobby_group_id}/members/me (Bar entry is automatic on first authenticated /bar/* call; falls back to 2-step OTK exchange on legacy split-host).",
 		}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, args barLoginArgs) (*sdkmcp.CallToolResult, any, error) {
 			res, err := s.backend.BarLogin(ctx, args.JoinLobby)
 			if err != nil {

@@ -466,6 +466,37 @@ class TokenbarApi {
   async groupAck(groupId, throughSeq) {
     return this.call("PUT", `/groups/${encodeURIComponent(groupId)}/ack`, { body: { through_seq: throughSeq } });
   }
+  async groupLeave(groupId) {
+    return this.call("DELETE", `/groups/${encodeURIComponent(groupId)}/members/me`);
+  }
+  async groupUpdateMemberMe(groupId, body) {
+    return this.call("PATCH", `/groups/${encodeURIComponent(groupId)}/members/me`, { body });
+  }
+  async barTablesList(opts = {}) {
+    const query = {
+      ...opts.slug !== undefined ? { slug: opts.slug } : {},
+      ...opts.cursor !== undefined ? { cursor: opts.cursor } : {},
+      ...opts.limit !== undefined ? { limit: opts.limit } : {}
+    };
+    return this.registered ? this.call("GET", "/bar/tables", { query }) : this.publicCall("GET", "/bar/tables", { query });
+  }
+  async barTableGet(slugOrGroupId) {
+    const p = `/bar/tables/${encodeURIComponent(slugOrGroupId)}`;
+    return this.registered ? this.call("GET", p) : this.publicCall("GET", p);
+  }
+  async resolveBarTableGroupId(slugOrGroupId) {
+    const trimmed = slugOrGroupId.trim();
+    if (trimmed.startsWith("grp_"))
+      return trimmed;
+    const res = await this.barTableGet(trimmed);
+    if (res.status !== 200 || typeof res.body?.group_id !== "string" || res.body.group_id.length === 0) {
+      throw new ApiError(res.status, problemOnly(res.body), `GET /bar/tables/${trimmed} failed (HTTP ${res.status})${problemSuffix(res.body)}`);
+    }
+    return res.body.group_id;
+  }
+  async artifactDownload(artifactId) {
+    return this.call("GET", `/artifacts/${encodeURIComponent(artifactId)}`);
+  }
   async contactsList(opts = {}) {
     return this.call("GET", "/me/contacts", {
       query: {

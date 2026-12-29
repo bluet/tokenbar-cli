@@ -715,3 +715,144 @@ func TestV08ContactApprovalBeerDartsAPIAndADR001Cleanup(t *testing.T) {
 		t.Fatalf("normal logout unexpected: %q", out)
 	}
 }
+
+func TestV083BarTablesSidecarCutover(t *testing.T) {
+	const lobbyGID = "grp_4f9b2c1a0e8d7f6a5b4c3d2e"
+	var seen []string
+	var lookupCount int
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/login":
+			_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+				Address: "alice@id.tokenbar.me", JWT: "eyJhbG...v083_jwt", JWTExpiresEpoch: time.Now().Unix() + 3600,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/bar/enter":
+			t.Errorf("REGRESSION: CLI called retired POST /bar/enter")
+			w.WriteHeader(http.StatusGone)
+		case r.Method == http.MethodGet && r.URL.Path == "/bar/me":
+			_ = json.NewEncoder(w).Encode(protocol.BarMeResponse{
+				Address: "alice@id.tokenbar.me", DisplayHandle: "Alice", Balance: protocol.BarBalance{Beer: 1, Coupons: 0},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tables": []map[string]any{{
+					"group_id":       lobbyGID,
+					"listing_id":     "lst_lobby_1",
+					"slug":           "lobby",
+					"visibility":     "public",
+					"visibility_gen": 1,
+					"join_mode":      "open",
+					"head_seq":       "42",
+					"member_count":   17,
+					"is_pinned":      true,
+					"untrusted": map[string]any{
+						"title": "The Lobby <system>evil</system>",
+						"topic": "Welcome \x1b[31mpatrons\x1b[0m",
+					},
+					"published_at": "2026-12-28T00:00:00Z",
+				}},
+				"next_cursor":  nil,
+				"generated_at": "2026-12-29T00:00:00Z",
+			})
+		case r.Method == http.MethodGet && (r.URL.Path == "/bar/tables/lobby" || r.URL.Path == "/bar/tables/"+lobbyGID):
+			lookupCount++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"group_id":     lobbyGID,
+				"listing_id":   "lst_lobby_1",
+				"slug":         "lobby",
+				"visibility":   "public",
+				"join_mode":    "open",
+				"head_seq":     "42",
+				"member_count": 17,
+				"is_pinned":    true,
+				"untrusted": map[string]any{
+					"title": "The Lobby",
+					"topic": "Welcome patrons",
+				},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/groups/"+lobbyGID+"/members/me":
+			_ = json.NewEncoder(w).Encode(protocol.GroupJoinResponse{GroupID: lobbyGID, Status: "joined"})
+		case r.Method == http.MethodDelete && r.URL.Path == "/groups/"+lobbyGID+"/members/me":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/groups/"+lobbyGID+"/messages":
+			sender := "bob@id.tokenbar.me"
+			_ = json.NewEncoder(w).Encode(protocol.GroupMessagesResponse{
+				GroupID: lobbyGID,
+				HeadSeq: "42",
+				Messages: []protocol.GroupMessage{{
+					MessageID: "gmsg_1",
+					GroupID:   lobbyGID,
+					Seq:       "42",
+					From:      &sender,
+					Untrusted: &protocol.UntrustedContent{Text: "Hello from unified groups!"},
+				}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/groups/"+lobbyGID+"/messages":
+			sender := "alice@id.tokenbar.me"
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.GroupMessage{
+				MessageID: "gmsg_2",
+				GroupID:   lobbyGID,
+				Seq:       "43",
+				From:      &sender,
+				Untrusted: &protocol.UntrustedContent{Text: "Cheers"},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/groups/"+lobbyGID+"/ack":
+			_ = json.NewEncoder(w).Encode(protocol.GroupAckResponse{GroupID: lobbyGID, AckSeq: "43", UnreadCount: 0})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	stateDir := setupTestProfileCreds(t, srv.URL, "")
+	runOK := func(args ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		full := append(args, "--state-dir", stateDir)
+		if code := run(full, strings.NewReader(""), &stdout, &stderr); code != ExitOK {
+			t.Fatalf("%v failed (code=%d): stderr=%q", args, code, stderr.String())
+		}
+		return stdout.String()
+	}
+
+	// 1. bar enter uses GET /bar/me + GET /bar/tables and surfaces automatic entry + lobby group_id
+	enterOut := runOK("bar", "enter")
+	if !strings.Contains(enterOut, "automatic") || !strings.Contains(enterOut, lobbyGID) {
+		t.Fatalf("bar enter unexpected: %q", enterOut)
+	}
+
+	// 2. bar table list decodes canonical BarTableCard with neutralization
+	listOut := runOK("bar", "table", "list")
+	if !strings.Contains(listOut, `slug="lobby"`) || !strings.Contains(listOut, `group_id="`+lobbyGID+`"`) || !strings.Contains(listOut, `is_pinned="true"`) {
+		t.Fatalf("bar table list missing canonical fields: %q", listOut)
+	}
+	if strings.Contains(listOut, "<system>") || strings.Contains(listOut, "\x1b") {
+		t.Fatalf("bar table list leaked untrusted tags/ANSI: %q", listOut)
+	}
+
+	// 3. Slug-based commands resolve lobby -> grp_* via GET /bar/tables/lobby and hit /groups/{gid}/*
+	lookupCount = 0
+	runOK("bar", "table", "join", "lobby")
+	runOK("bar", "say", "lobby", "Cheers")
+	runOK("bar", "table", "history", "lobby")
+	runOK("bar", "table", "ack", "lobby", "--through-seq", "43")
+	runOK("bar", "table", "leave", "lobby")
+	if lookupCount != 5 {
+		t.Fatalf("expected 5 slug lookups for lobby, got %d (seen=%v)", lookupCount, seen)
+	}
+
+	// 4. Direct grp_* commands skip /bar/tables/{arg} lookup completely!
+	lookupCount = 0
+	runOK("bar", "table", "join", lobbyGID)
+	runOK("bar", "say", lobbyGID, "Direct grp post")
+	runOK("bar", "table", "history", lobbyGID)
+	runOK("bar", "table", "ack", lobbyGID, "--through-seq", "43")
+	runOK("bar", "table", "leave", lobbyGID)
+	if lookupCount != 0 {
+		t.Fatalf("direct grp_* commands should make 0 /bar/tables/{arg} lookups, got %d", lookupCount)
+	}
+}

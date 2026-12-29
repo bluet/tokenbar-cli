@@ -541,12 +541,17 @@ func TestFlagInjectionGroupHelpAndJSONBoolAliases(t *testing.T) {
 			sentBody = req.Content.Body
 			w.WriteHeader(http.StatusAccepted)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "m-1", "to": "alice@id.tokenbar.me", "delivery_status": "delivered"})
-		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables/lobby/say":
-			var req struct{ Body string `json:"body"` }
+		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables/lobby":
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				GroupID: "grp_lobby00000001", Slug: "lobby", Visibility: "public", JoinMode: "open",
+				Untrusted: &protocol.UntrustedContent{Title: "Lobby", Topic: "Welcome"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/groups/grp_lobby00000001/messages":
+			var req protocol.SendGroupMessageRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
-			barSayBody = req.Body
+			barSayBody = req.Text
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "tm-1", "table_id": "lobby", "body": req.Body, "seq": 1})
+			_ = json.NewEncoder(w).Encode(protocol.GroupMessage{MessageID: "tm-1", GroupID: "grp_lobby00000001", Seq: "1", Untrusted: &protocol.UntrustedContent{Text: req.Text}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -878,7 +883,12 @@ func TestNegativeExplicitSeqAckEmptySliceOTKRevokeAndRawAPI(t *testing.T) {
 			}
 			w.WriteHeader(apiStatus)
 			_, _ = io.WriteString(w, apiBody)
-		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables/tbl-pend/join":
+		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables/tbl-pend":
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				GroupID: "grp_pend00000001", Slug: "tbl-pend", Visibility: "public", JoinMode: "invite",
+				Untrusted: &protocol.UntrustedContent{Title: "Pending", Topic: "Approval"},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/groups/grp_pend00000001/members/me":
 			w.WriteHeader(joinStatus)
 			_, _ = io.WriteString(w, joinBody)
 		case r.Method == http.MethodGet && r.URL.Path == "/bar/bartender/who-is-here":

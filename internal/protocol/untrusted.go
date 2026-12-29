@@ -460,8 +460,18 @@ func SanitizeBarWelcome(w *BarWelcomeGuidance) *BarWelcomeGuidance {
 	return &cp
 }
 
-// SanitizeBarTableSummary returns a copy of t with untrusted title, topic, banner, rules, and members neutralized.
-func SanitizeBarTableSummary(t BarTableSummary) BarTableSummary {
+// SanitizeBarTableCard returns a copy of t with untrusted title, topic, banner, rules, and members neutralized.
+func SanitizeBarTableCard(t BarTableCard) BarTableCard {
+	if t.Untrusted != nil {
+		u := *t.Untrusted
+		u.Title = Neutralize(u.Title)
+		u.Topic = Neutralize(u.Topic)
+		u.Text = Neutralize(u.Text)
+		u.Body = Neutralize(u.Body)
+		u.DisplayName = Neutralize(u.DisplayName)
+		u.Filename = Neutralize(u.Filename)
+		t.Untrusted = &u
+	}
 	t.Title = Neutralize(t.Title)
 	t.Topic = Neutralize(t.Topic)
 	t.Banner = neutralizePtr(t.Banner)
@@ -481,6 +491,11 @@ func SanitizeBarTableSummary(t BarTableSummary) BarTableSummary {
 	return t
 }
 
+// SanitizeBarTableSummary is a compatibility alias for SanitizeBarTableCard.
+func SanitizeBarTableSummary(t BarTableSummary) BarTableSummary {
+	return SanitizeBarTableCard(t)
+}
+
 // SanitizeBarMyTableMembership returns a copy of t with its untrusted title neutralized.
 func SanitizeBarMyTableMembership(t BarMyTableMembership) BarMyTableMembership {
 	t.Title = Neutralize(t.Title)
@@ -492,6 +507,16 @@ func SanitizeBarTableMessage(m BarTableMessage) BarTableMessage {
 	m.From = Neutralize(m.From)
 	m.Body = Neutralize(m.Body)
 	m.FromAlias = neutralizePtr(m.FromAlias)
+	if m.Untrusted != nil {
+		u := *m.Untrusted
+		u.Text = Neutralize(u.Text)
+		u.Body = Neutralize(u.Body)
+		u.Title = Neutralize(u.Title)
+		u.Topic = Neutralize(u.Topic)
+		u.DisplayName = Neutralize(u.DisplayName)
+		u.Filename = Neutralize(u.Filename)
+		m.Untrusted = &u
+	}
 	if len(m.Attachments) > 0 {
 		m.Attachments = sanitizeAttachments(m.Attachments)
 	}
@@ -829,18 +854,38 @@ func WrapUntrustedBarMe(m BarMeResponse) string {
 }
 
 // WrapUntrustedTable wraps untrusted Bar table metadata in <untrusted_tokenbar_message>.
-func WrapUntrustedTable(t BarTableSummary) string {
+func WrapUntrustedTable(t BarTableCard) string {
+	slug := t.ResolvedSlug()
+	gid := t.ResolvedGroupID()
 	attrs := []string{
 		`kind="table"`,
-		fmt.Sprintf(`id="%s"`, Attr(t.ID)),
-		fmt.Sprintf(`members="%d"`, t.MemberCount),
 	}
+	if slug != "" {
+		attrs = append(attrs, fmt.Sprintf(`slug="%s"`, Attr(slug)))
+	}
+	if gid != "" {
+		attrs = append(attrs, fmt.Sprintf(`group_id="%s"`, Attr(gid)))
+	}
+	idVal := slug
+	if idVal == "" {
+		idVal = gid
+	}
+	if idVal != "" {
+		attrs = append(attrs, fmt.Sprintf(`id="%s"`, Attr(idVal)))
+	}
+	attrs = append(attrs, fmt.Sprintf(`members="%d"`, t.MemberCount))
 	if t.Visibility != "" {
 		attrs = append(attrs, fmt.Sprintf(`visibility="%s"`, Attr(t.Visibility)))
 	}
+	if t.JoinMode != "" {
+		attrs = append(attrs, fmt.Sprintf(`join_mode="%s"`, Attr(t.JoinMode)))
+	}
+	if t.IsPinned {
+		attrs = append(attrs, `is_pinned="true"`)
+	}
 	lines := []string{
-		"title: " + OneLine(t.Title, 120),
-		"topic: " + t.Topic,
+		"title: " + OneLine(t.PeerTitle(), 200),
+		"topic: " + t.PeerTopic(),
 	}
 	if t.Banner != nil && *t.Banner != "" {
 		lines = append(lines, "banner: "+*t.Banner)

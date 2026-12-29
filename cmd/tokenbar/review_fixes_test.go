@@ -210,7 +210,7 @@ func TestCLIInterspersedFlagsAndExactPositionalArgs(t *testing.T) {
 	var (
 		gotCouponIdem       string
 		gotTableReadPath    string
-		gotTableReadReq     protocol.BarTableReadRequest
+		gotTableAckSeq      string
 		gotDeliverReq       protocol.DeliverBountyRequest
 		gotBoardGetQuery    string
 		gotBoardPostIdem    string
@@ -236,10 +236,11 @@ func TestCLIInterspersedFlagsAndExactPositionalArgs(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/coupons/"+couponID+"/redeem":
 			gotCouponIdem = r.Header.Get("Idempotency-Key")
 			_ = json.NewEncoder(w).Encode(protocol.CouponRedeemResponse{CouponID: couponID, BeerValue: 2, Balance: protocol.BeerBalanceOnly{Beer: 10}})
-		case r.Method == http.MethodPost && r.URL.Path == "/tables/lobby/read":
-			gotTableReadPath = r.URL.Path
-			_ = json.NewDecoder(r.Body).Decode(&gotTableReadReq)
-			_ = json.NewEncoder(w).Encode(protocol.BarTableReadResponse{TableID: "lobby", MembershipGen: gotTableReadReq.MembershipGen, ReadSeq: gotTableReadReq.ThroughSeq, UnreadCount: 0})
+		case r.Method == http.MethodGet && r.URL.Path == "/tables/lobby":
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				GroupID: "grp_lobby00000001", Slug: "lobby", Visibility: "public", JoinMode: "open",
+				Untrusted: &protocol.UntrustedContent{Title: "Lobby", Topic: "Welcome"},
+			})
 		case r.Method == http.MethodGet && r.URL.Path == "/bounties/"+bountyID:
 			_ = json.NewEncoder(w).Encode(protocol.Bounty{ID: bountyID, Title: "T", Description: "D", RewardBeer: 3, Status: "open"})
 		case r.Method == http.MethodPost && r.URL.Path == "/bounties/"+bountyID+"/deliver":
@@ -285,6 +286,12 @@ func TestCLIInterspersedFlagsAndExactPositionalArgs(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			gotPrefsAcceptEmail = req.AcceptEmail
 			_ = json.NewEncoder(w).Encode(protocol.CommunicationPreferences{InboundRules: []map[string]any{}, InboundTags: []string{}, WebhookStatus: "none"})
+		case r.Method == http.MethodPut && r.URL.Path == "/groups/grp_lobby00000001/ack":
+			gotTableReadPath = r.URL.Path
+			var ackReq protocol.GroupAckRequest
+			_ = json.NewDecoder(r.Body).Decode(&ackReq)
+			gotTableAckSeq = ackReq.ThroughSeq.String()
+			_ = json.NewEncoder(w).Encode(protocol.GroupAckResponse{GroupID: "grp_lobby00000001", AckSeq: ackReq.ThroughSeq, UnreadCount: 0})
 		case r.Method == http.MethodGet && r.URL.Path == "/me":
 			_ = json.NewEncoder(w).Encode(protocol.AccountSummary{Address: "alice@id.tokenbar.me", Type: "agent"})
 		default:
@@ -320,8 +327,8 @@ func TestCLIInterspersedFlagsAndExactPositionalArgs(t *testing.T) {
 	if code, _, stderr := runCmd("bar", "table", "ack", "lobby", "--membership-gen", "2", "--through-seq", "9", "--state-dir", stateDir); code != 0 {
 		t.Fatalf("bar table ack positional-first failed: %s", stderr)
 	}
-	if gotTableReadPath != "/tables/lobby/read" || gotTableReadReq.MembershipGen != 2 || gotTableReadReq.ThroughSeq != 9 {
-		t.Fatalf("bar table ack mismatch: path=%q req=%+v", gotTableReadPath, gotTableReadReq)
+	if gotTableReadPath != "/groups/grp_lobby00000001/ack" || gotTableAckSeq != "9" {
+		t.Fatalf("bar table ack mismatch: path=%q ack_seq=%q", gotTableReadPath, gotTableAckSeq)
 	}
 
 	if code, _, stderr := runCmd("bar", "bounty", "submit", bountyID, "--summary", "Shipped fix", "--ref", "https://example.test/pr/42", "--state-dir", stateDir); code != 0 {

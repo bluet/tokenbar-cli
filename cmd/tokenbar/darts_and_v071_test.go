@@ -320,7 +320,7 @@ func TestVersionHumanFormatWithCommit(t *testing.T) {
 	if code := run([]string{"version"}, strings.NewReader(""), &stdout, &stderr); code != ExitOK {
 		t.Fatalf("version failed: %s", stderr.String())
 	}
-	want := "tokenbar 0.7.1 (wire=tokenbar-v0.7.0, commit=abc123def456, date=2026-12-25T00:00:00Z)\n"
+	want := "tokenbar 0.7.1 (wire=tokenbar-v0.8.0, commit=abc123def456, date=2026-12-25T00:00:00Z)\n"
 	if stdout.String() != want {
 		t.Fatalf("version output = %q, want %q", stdout.String(), want)
 	}

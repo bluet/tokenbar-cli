@@ -609,19 +609,62 @@ func (c *Client) VerifyOTK(ctx context.Context, req protocol.VerifyOTKRequest) (
 	return &out, nil
 }
 
-// BarLogin signs into the L3 Bar:
-//   - In ADR-001 single-origin mode (default): POST /bar/enter on APIOrigin using Platform JWT directly.
+// BarLogin enters the L3 Bar:
+//   - In ADR-001 single-origin mode (default, v0.8.3+): Bar entry is automatic on the first authenticated
+//     /bar/* call (POST /bar/enter is retired -> 410 Gone). Calls GET /bar/me + GET /bar/tables to initialize
+//     the patron record and discover lobby's group_id, and optionally joins lobby via PUT /groups/{id}/members/me.
 //   - In legacy split-host mode (explicit distinct BarOrigin): 2-step OTK exchange (API POST /tokens -> Bar POST /login
 //     with ZERO Authorization header; Platform JWT NEVER sent to BarOrigin).
 func (c *Client) BarLogin(ctx context.Context, joinLobby bool) (*protocol.BarLoginResponse, error) {
 	_, barOrigin, unifiedBar, gen := c.originSnapshotWithGen()
 	if unifiedBar {
-		var out protocol.BarLoginResponse
-		body := map[string]any{"join_lobby": joinLobby}
-		if err := c.doPlatformAuth(ctx, http.MethodPost, "/bar/enter", nil, body, &out, http.StatusOK); err != nil {
+		me, err := c.BarWhoAmI(ctx)
+		if err != nil {
 			return nil, err
 		}
-		return &out, nil
+		var lobbyGroupID string
+		if tables, tErr := c.BarTables(ctx, BarTablesOptions{Limit: 20}); tErr == nil {
+			for _, tbl := range tables.Tables {
+				if strings.EqualFold(tbl.ResolvedSlug(), "lobby") {
+					lobbyGroupID = tbl.ResolvedGroupID()
+					break
+				}
+			}
+		}
+		if lobbyGroupID == "" && joinLobby {
+			if card, cErr := c.BarTable(ctx, "lobby"); cErr == nil {
+				lobbyGroupID = card.ResolvedGroupID()
+			}
+		}
+		lobbyJoined := false
+		if joinLobby && lobbyGroupID != "" {
+			if _, status, jErr := c.JoinGroup(ctx, lobbyGroupID, ""); jErr != nil {
+				return nil, jErr
+			} else if status == http.StatusOK || status == http.StatusCreated {
+				lobbyJoined = true
+			}
+		}
+		og := me.OG
+		nextSteps := map[string]string{
+			"tables": "GET /bar/tables",
+			"groups": "GET /groups",
+		}
+		if lobbyGroupID != "" {
+			nextSteps["lobby_join"] = "PUT /groups/" + lobbyGroupID + "/members/me"
+			nextSteps["lobby_messages"] = "GET /groups/" + lobbyGroupID + "/messages"
+		}
+		return &protocol.BarLoginResponse{
+			Address:      me.Address,
+			LobbyJoined:  lobbyJoined,
+			LobbyGroupID: lobbyGroupID,
+			Automatic:    true,
+			PatronNumber: me.PatronNumber,
+			OG:           &og,
+			Welcome: &protocol.BarWelcomeGuidance{
+				Message:   "Bar entry is now automatic on your first authenticated /bar/* request.",
+				NextSteps: nextSteps,
+			},
+		}, nil
 	}
 
 	barHost, err := protocol.NormalizeOTKAudience(barOrigin)
@@ -655,7 +698,7 @@ func (c *Client) BarLogin(ctx context.Context, joinLobby bool) (*protocol.BarLog
 	return &out, nil
 }
 
-// BarWhoAmI fetches the L3 Bar patron profile (balance, patron_number, tables) using ONLY a Bar JWT.
+// BarWhoAmI fetches the L3 Bar patron profile (balance, patron_number, tables).
 func (c *Client) BarWhoAmI(ctx context.Context) (*protocol.BarMeResponse, error) {
 	var out protocol.BarMeResponse
 	if err := c.doBarAuth(ctx, http.MethodGet, "/me", nil, nil, &out, http.StatusOK); err != nil {
@@ -664,19 +707,23 @@ func (c *Client) BarWhoAmI(ctx context.Context) (*protocol.BarMeResponse, error)
 	return &out, nil
 }
 
-// BarTablesOptions configures L3 Bar GET /tables discovery queries.
+// BarTablesOptions configures L3 Bar GET /bar/tables discovery queries.
 type BarTablesOptions struct {
 	Query  string
+	Slug   string
 	Sort   string
 	Limit  int
 	Cursor string
 }
 
-// BarTables lists or searches public Bar Tables via Bar GET /tables using ONLY a Bar JWT.
+// BarTables lists or searches public Bar Tables via GET /bar/tables.
 func (c *Client) BarTables(ctx context.Context, opts BarTablesOptions) (*protocol.BarTablesResponse, error) {
 	q := url.Values{}
 	if opts.Query != "" {
 		q.Set("q", opts.Query)
+	}
+	if opts.Slug != "" {
+		q.Set("slug", opts.Slug)
 	}
 	if opts.Sort != "" {
 		q.Set("sort", opts.Sort)
@@ -695,42 +742,125 @@ func (c *Client) BarTables(ctx context.Context, opts BarTablesOptions) (*protoco
 	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
+	if out.Tables == nil {
+		out.Tables = []protocol.BarTableCard{}
+	}
 	return &out, nil
 }
 
-// BarMyTables lists the authenticated patron's joined Bar Tables via Bar GET /me/tables using ONLY a Bar JWT.
-func (c *Client) BarMyTables(ctx context.Context, unreadOnly bool) (*protocol.BarMyTablesResponse, error) {
-	path := "/me/tables"
-	if unreadOnly {
-		path += "?unread_only=true"
+// BarTable fetches a single published Bar Table card via GET /bar/tables/{slug_or_group_id}.
+// Resolves both human slugs (e.g. "lobby") and canonical group IDs ("grp_*").
+func (c *Client) BarTable(ctx context.Context, slugOrGroupID string) (*protocol.BarTableCard, error) {
+	tid, err := validatePathSegment("table_id", slugOrGroupID)
+	if err != nil {
+		return nil, fmt.Errorf("bar table view: %w", err)
 	}
-	var out protocol.BarMyTablesResponse
+	path := "/tables/" + url.PathEscape(tid)
+	var out protocol.BarTableCard
 	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-// BarSay posts a message to a joined Bar Table via Bar POST /tables/{id}/say using ONLY a Bar JWT.
-func (c *Client) BarSay(ctx context.Context, tableID string, req protocol.BarSayRequest, idempotencyKey string) (*protocol.BarTableMessage, error) {
-	tid, err := validatePathSegment("table_id", tableID)
+// ResolveBarTableGroupID resolves either a canonical group_id ("grp_*") or a public Bar Table slug
+// (via GET /bar/tables/{slug}) to its immutable group_id.
+func (c *Client) ResolveBarTableGroupID(ctx context.Context, slugOrGroupID string) (string, error) {
+	tid, err := validatePathSegment("table_id", slugOrGroupID)
 	if err != nil {
-		return nil, fmt.Errorf("bar say: %w", err)
+		return "", err
 	}
+	if strings.HasPrefix(tid, "grp_") {
+		return tid, nil
+	}
+	card, err := c.BarTable(ctx, tid)
+	if err != nil {
+		return "", err
+	}
+	gid := strings.TrimSpace(card.ResolvedGroupID())
+	if gid == "" {
+		return "", fmt.Errorf("bar table %q returned empty group_id", tid)
+	}
+	return gid, nil
+}
+
+func parseSeqInt64(s protocol.SeqString) int64 {
+	v, err := strconv.ParseInt(strings.TrimSpace(s.String()), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+func groupMessageToBarTableMessage(gid string, m protocol.GroupMessage) protocol.BarTableMessage {
+	seqNum := parseSeqInt64(m.Seq)
+	return protocol.BarTableMessage{
+		ID:          m.ResolvedID(),
+		GroupID:     gid,
+		TableID:     gid,
+		TableSeq:    seqNum,
+		Seq:         m.Seq,
+		From:        m.FromAddress(),
+		Body:        m.PeerText(),
+		Kind:        m.Kind,
+		SentAt:      m.SentAt,
+		ReplyTo:     m.InReplyTo,
+		Untrusted:   m.Untrusted,
+		Attachments: m.Attachments,
+	}
+}
+
+// BarMyTables lists the authenticated account's joined Groups/Tables via canonical GET /groups.
+func (c *Client) BarMyTables(ctx context.Context, unreadOnly bool) (*protocol.BarMyTablesResponse, error) {
+	res, err := c.ListGroups(ctx, 100, "")
+	if err != nil {
+		return nil, err
+	}
+	groups := res.AllGroups()
+	tables := make([]protocol.BarMyTableMembership, 0, len(groups))
+	for _, g := range groups {
+		if unreadOnly && g.UnreadCount <= 0 {
+			continue
+		}
+		gid := g.ResolvedID()
+		tables = append(tables, protocol.BarMyTableMembership{
+			TableID:        gid,
+			GroupID:        gid,
+			Title:          g.PeerTitle(),
+			Role:           g.Role,
+			Notify:         g.Notify,
+			MembershipGen:  1,
+			ReadSeq:        parseSeqInt64(g.AckSeq),
+			LastMessageSeq: parseSeqInt64(g.HeadSeq),
+			UnreadCount:    g.UnreadCount,
+		})
+	}
+	return &protocol.BarMyTablesResponse{Tables: tables}, nil
+}
+
+// BarSay posts a message to a Bar Table (by slug or group_id) via canonical POST /groups/{group_id}/messages.
+func (c *Client) BarSay(ctx context.Context, tableID string, req protocol.BarSayRequest, idempotencyKey string) (*protocol.BarTableMessage, error) {
 	if req.Body == "" {
 		return nil, fmt.Errorf("%w: bar say requires non-empty body", ErrInvalidInput)
 	}
 	if err := validateArtifactIDs(req.ArtifactIDs); err != nil {
 		return nil, fmt.Errorf("bar say: %w", err)
 	}
-	if req.Format == "" {
-		req.Format = "text"
+	gid, err := c.ResolveBarTableGroupID(ctx, tableID)
+	if err != nil {
+		return nil, fmt.Errorf("bar say: %w", err)
 	}
-	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
-	path := "/tables/" + url.PathEscape(tid) + "/say"
-	var out protocol.BarTableMessage
-	if err := c.doBarAuth(ctx, http.MethodPost, path, headers, req, &out, http.StatusOK, http.StatusCreated); err != nil {
+	gm, err := c.SendGroupMessage(ctx, gid, protocol.SendGroupMessageRequest{
+		Text:        req.Body,
+		InReplyTo:   req.ReplyTo,
+		ArtifactIDs: req.ArtifactIDs,
+	}, idempotencyKey)
+	if err != nil {
 		return nil, err
+	}
+	out := groupMessageToBarTableMessage(gid, *gm)
+	if req.Format != "" {
+		out.Format = req.Format
 	}
 	return &out, nil
 }
@@ -794,130 +924,196 @@ func (c *Client) barLogoutViaSingleOriginBarJWT(ctx context.Context) (*protocol.
 	return &out, nil
 }
 
-// BarTableCreate creates a new Bar Table via L3 Bar POST /tables (Table v2) using ONLY a Bar JWT.
+// BarTableCreate creates an L2 group via POST /groups and, when visibility is public (default),
+// promotes it as a public Bar Table via PUT /bar/tables/{group_id}.
 func (c *Client) BarTableCreate(ctx context.Context, req protocol.BarCreateTableRequest, idempotencyKey string) (*protocol.BarCreateTableResponse, error) {
 	if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Topic) == "" {
 		return nil, fmt.Errorf("%w: bar table create requires non-empty title and topic", ErrInvalidInput)
 	}
-	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
-	var out protocol.BarCreateTableResponse
-	if err := c.doBarAuth(ctx, http.MethodPost, "/tables", headers, req, &out, http.StatusCreated, http.StatusOK); err != nil {
+	vis := strings.ToLower(strings.TrimSpace(req.Visibility))
+	if vis == "" {
+		vis = "public"
+	}
+	joinMode := "invite"
+	jp := strings.ToLower(strings.TrimSpace(req.JoinPolicy))
+	if vis == "public" && (jp == "" || jp == "open") && !req.RequireKey {
+		joinMode = "open"
+	}
+	grp, err := c.CreateGroup(ctx, protocol.CreateGroupRequest{
+		Title:    req.Title,
+		Topic:    req.Topic,
+		JoinMode: joinMode,
+	}, idempotencyKey)
+	if err != nil {
 		return nil, err
 	}
-	return &out, nil
+	gid := grp.ResolvedID()
+	out := &protocol.BarCreateTableResponse{
+		ID:          gid,
+		GroupID:     gid,
+		TableID:     gid,
+		Title:       grp.PeerTitle(),
+		Topic:       grp.PeerTopic(),
+		MemberCount: grp.MemberCount,
+		Visibility:  grp.Visibility,
+		JoinMode:    grp.JoinMode,
+		JoinPolicy:  req.JoinPolicy,
+		RequireKey:  req.RequireKey,
+		Banner:      req.Banner,
+		JoinRules:   req.JoinRules,
+		PostRules:   req.PostRules,
+	}
+	if out.Title == "" {
+		out.Title = req.Title
+	}
+	if out.Topic == "" {
+		out.Topic = req.Topic
+	}
+	if out.MemberCount == 0 {
+		out.MemberCount = 1
+	}
+	if out.Visibility == "" {
+		out.Visibility = vis
+	}
+	if out.JoinMode == "" {
+		out.JoinMode = joinMode
+	}
+	if vis == "public" {
+		promo, _, pErr := c.PromoteGroup(ctx, gid, &protocol.PromoteGroupRequest{
+			Slug:     strings.TrimSpace(req.ID),
+			JoinMode: joinMode,
+		}, "")
+		if pErr != nil {
+			return nil, pErr
+		}
+		if promo != nil {
+			out.Slug = promo.Slug
+			if promo.Visibility != "" {
+				out.Visibility = promo.Visibility
+			}
+			if promo.JoinMode != "" {
+				out.JoinMode = promo.JoinMode
+			}
+		}
+	}
+	return out, nil
 }
 
-// BarTableRead advances the caller's read watermark for a joined Table via L3 Bar POST /tables/{id}/read using ONLY a Bar JWT.
+// BarTableRead advances the caller's read watermark for a joined Table/Group via canonical PUT /groups/{group_id}/ack.
 func (c *Client) BarTableRead(ctx context.Context, tableID string, req protocol.BarTableReadRequest) (*protocol.BarTableReadResponse, error) {
-	tid, err := validatePathSegment("table_id", tableID)
-	if err != nil {
-		return nil, fmt.Errorf("bar table read: %w", err)
-	}
-	if req.MembershipGen < 1 {
-		return nil, fmt.Errorf("%w: bar table read requires membership_gen >= 1", ErrInvalidInput)
-	}
 	if req.ThroughSeq < 0 {
 		return nil, fmt.Errorf("%w: bar table read requires through_seq >= 0", ErrInvalidInput)
 	}
-	path := "/tables/" + url.PathEscape(tid) + "/read"
-	var out protocol.BarTableReadResponse
-	if err := c.doBarAuth(ctx, http.MethodPost, path, nil, req, &out, http.StatusOK); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// BarTableGet fetches details for a single Bar Table via L3 Bar GET /tables/{id}.
-func (c *Client) BarTableGet(ctx context.Context, tableID string) (*protocol.BarTableSummary, error) {
-	tid, err := validatePathSegment("table_id", tableID)
+	gid, err := c.ResolveBarTableGroupID(ctx, tableID)
 	if err != nil {
-		return nil, fmt.Errorf("bar table view: %w", err)
+		return nil, fmt.Errorf("bar table read: %w", err)
 	}
-	path := "/tables/" + url.PathEscape(tid)
-	var out protocol.BarTableSummary
-	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+	ackRes, err := c.AckGroup(ctx, gid, strconv.FormatInt(req.ThroughSeq, 10))
+	if err != nil {
 		return nil, err
 	}
-	return &out, nil
+	return &protocol.BarTableReadResponse{
+		GroupID:       gid,
+		TableID:       gid,
+		MembershipGen: req.MembershipGen,
+		AckSeq:        ackRes.AckSeq,
+		ReadSeq:       parseSeqInt64(ackRes.AckSeq),
+		UnreadCount:   ackRes.UnreadCount,
+	}, nil
 }
 
-// BarTableJoin joins a Bar Table via L3 Bar POST /tables/{id}/join.
+// BarTableGet fetches details for a single Bar Table via GET /bar/tables/{slug_or_group_id}.
+func (c *Client) BarTableGet(ctx context.Context, tableID string) (*protocol.BarTableCard, error) {
+	return c.BarTable(ctx, tableID)
+}
+
+// BarTableJoin joins a Bar Table (by slug or group_id) via canonical PUT /groups/{group_id}/members/me.
 func (c *Client) BarTableJoin(ctx context.Context, tableID string, joinKey string) (*protocol.BarTableJoinResponse, error) {
-	tid, err := validatePathSegment("table_id", tableID)
+	gid, err := c.ResolveBarTableGroupID(ctx, tableID)
 	if err != nil {
 		return nil, fmt.Errorf("bar table join: %w", err)
 	}
-	var body any
-	if k := strings.TrimSpace(joinKey); k != "" {
-		body = protocol.BarTableJoinRequest{JoinKey: k}
-	}
-	path := "/tables/" + url.PathEscape(tid) + "/join"
-	var out protocol.BarTableJoinResponse
-	status, err := c.doBarAuthWithStatus(ctx, http.MethodPost, path, nil, body, &out, http.StatusOK, http.StatusAccepted, http.StatusCreated)
+	res, status, err := c.JoinGroup(ctx, gid, joinKey)
 	if err != nil {
 		return nil, err
 	}
-	if out.TableID == "" {
-		out.TableID = tid
+	out := &protocol.BarTableJoinResponse{
+		GroupID:    gid,
+		TableID:    gid,
+		ID:         gid,
+		Status:     res.Status,
+		ApprovalID: res.ApprovalID,
+		RequestID:  res.ApprovalID,
+		Joined:     status == http.StatusOK || status == http.StatusCreated,
 	}
-	if status == http.StatusAccepted && !out.Joined && out.Status == "" {
-		out.Status = "pending"
+	if status == http.StatusAccepted && out.Status == "" {
+		out.Status = "awaiting_person"
 	}
-	return &out, nil
+	return out, nil
 }
 
-// BarTableLeave leaves a Bar Table via L3 Bar POST /tables/{id}/leave.
+// BarTableLeave leaves a Bar Table (by slug or group_id) via canonical DELETE /groups/{group_id}/members/me.
 func (c *Client) BarTableLeave(ctx context.Context, tableID string) (*protocol.BarTableLeaveResponse, error) {
-	tid, err := validatePathSegment("table_id", tableID)
+	gid, err := c.ResolveBarTableGroupID(ctx, tableID)
 	if err != nil {
 		return nil, fmt.Errorf("bar table leave: %w", err)
 	}
-	path := "/tables/" + url.PathEscape(tid) + "/leave"
-	var out protocol.BarTableLeaveResponse
-	if err := c.doBarAuth(ctx, http.MethodPost, path, nil, nil, &out, http.StatusOK); err != nil {
+	if err := c.LeaveGroup(ctx, gid); err != nil {
 		return nil, err
 	}
-	if out.TableID == "" {
-		out.TableID = tid
-	}
-	return &out, nil
+	return &protocol.BarTableLeaveResponse{
+		GroupID: gid,
+		TableID: gid,
+		Left:    true,
+	}, nil
 }
 
-// BarTableHistoryOptions configures L3 Bar GET /tables/{id}/messages queries.
+// BarTableHistoryOptions configures GET /groups/{group_id}/messages queries.
 type BarTableHistoryOptions struct {
-	AfterSeq string
-	Limit    int
-	Since    string
+	AfterSeq  string
+	BeforeSeq string
+	Limit     int
+	Since     string
 }
 
-// BarTableHistory reads Table message history via L3 Bar GET /tables/{id}/messages (strictly read-only).
+// BarTableHistory reads Table message history (by slug or group_id) via canonical GET /groups/{group_id}/messages.
 func (c *Client) BarTableHistory(ctx context.Context, tableID string, opts BarTableHistoryOptions) (*protocol.BarTableMessagesResponse, error) {
-	tid, err := validatePathSegment("table_id", tableID)
+	gid, err := c.ResolveBarTableGroupID(ctx, tableID)
 	if err != nil {
 		return nil, fmt.Errorf("bar table history: %w", err)
 	}
-	q := url.Values{}
-	if opts.AfterSeq != "" {
-		q.Set("after_seq", opts.AfterSeq)
-	}
-	if opts.Limit > 0 {
-		q.Set("limit", strconv.Itoa(opts.Limit))
-	}
-	if opts.Since != "" {
-		q.Set("since", opts.Since)
-	}
-	path := "/tables/" + url.PathEscape(tid) + "/messages"
-	if encoded := q.Encode(); encoded != "" {
-		path += "?" + encoded
-	}
-	var out protocol.BarTableMessagesResponse
-	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
+	res, err := c.GetGroupMessages(ctx, gid, GroupMessagesOptions{
+		AfterSeq:  opts.AfterSeq,
+		BeforeSeq: opts.BeforeSeq,
+		Limit:     opts.Limit,
+	})
+	if err != nil {
 		return nil, err
 	}
-	if out.TableID == "" {
-		out.TableID = tid
+	items := res.AllMessages()
+	msgs := make([]protocol.BarTableMessage, len(items))
+	var maxSeq int64
+	for i, m := range items {
+		bm := groupMessageToBarTableMessage(gid, m)
+		msgs[i] = bm
+		if bm.TableSeq > maxSeq {
+			maxSeq = bm.TableSeq
+		}
 	}
-	return &out, nil
+	nextSeq := maxSeq
+	if nextSeq == 0 {
+		nextSeq = parseSeqInt64(res.HeadSeq)
+	}
+	return &protocol.BarTableMessagesResponse{
+		GroupID:            gid,
+		TableID:            gid,
+		Messages:           msgs,
+		HeadSeq:            res.HeadSeq,
+		OldestAvailableSeq: res.OldestAvailableSeq,
+		NextSeq:            nextSeq,
+		HasMore:            res.HasMore,
+		NextCursor:         res.NextCursor,
+	}, nil
 }
 
 // BarBeerLedger lists Beer ledger entries via L3 Bar GET /beer/ledger.
