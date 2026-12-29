@@ -687,31 +687,10 @@ func TestBarEconomyTableV2AndPreferencesIsolation(t *testing.T) {
 		}
 		balAfter := int64(7)
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/tables":
-			tableCreateIdem = r.Header.Get("Idempotency-Key")
-			var req protocol.BarCreateTableRequest
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(protocol.BarCreateTableResponse{
-				ID:          "table-calm-owl-1a2b",
-				Title:       req.Title,
-				Topic:       req.Topic,
-				Visibility:  req.Visibility,
-				JoinPolicy:  req.JoinPolicy,
-				Banner:      req.Banner,
-				JoinRules:   req.JoinRules,
-				PostRules:   req.PostRules,
-				MemberCount: 1,
-				Membership:  &protocol.BarTableMembershipInfo{Role: "admin", Notify: "all", MembershipGen: 1},
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/tables/table-calm-owl-1a2b/read":
-			var req protocol.BarTableReadRequest
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			_ = json.NewEncoder(w).Encode(protocol.BarTableReadResponse{
-				TableID:       "table-calm-owl-1a2b",
-				MembershipGen: req.MembershipGen,
-				ReadSeq:       req.ThroughSeq,
-				UnreadCount:   0,
+		case r.Method == http.MethodGet && r.URL.Path == "/tables/table-calm-owl-1a2b":
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				GroupID: "grp_core00000001", Slug: "table-calm-owl-1a2b", Visibility: "private",
+				Untrusted: &protocol.UntrustedContent{Title: "Core Eng", Topic: "Go Universal Core"},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/bounties":
 			_ = json.NewEncoder(w).Encode(protocol.BountyListResponse{
@@ -776,6 +755,26 @@ func TestBarEconomyTableV2AndPreferencesIsolation(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/tokens":
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(protocol.MintOTKResponse{OTK: "tbo_ECON_OTK_00000000000000000001", ExpiresEpoch: time.Now().Unix() + 300, Scopes: []string{"identity"}, SingleUse: true})
+		case r.Method == http.MethodPost && r.URL.Path == "/groups":
+			tableCreateIdem = r.Header.Get("Idempotency-Key")
+			var req protocol.CreateGroupRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.Group{
+				GroupID:     "grp_core00000001",
+				Visibility:  "private",
+				JoinMode:    req.JoinMode,
+				MemberCount: 1,
+				Untrusted:   &protocol.UntrustedContent{Title: req.Title, Topic: req.Topic},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/groups/grp_core00000001/ack":
+			var req protocol.GroupAckRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(protocol.GroupAckResponse{
+				GroupID:     "grp_core00000001",
+				AckSeq:      req.ThroughSeq,
+				UnreadCount: 0,
+			})
 		case r.Method == http.MethodGet && r.URL.Path == "/me/communication-preferences":
 			rules, _ := protocol.ExpandPreset(protocol.PresetStandard, nil)
 			_ = json.NewEncoder(w).Encode(protocol.CommunicationPreferences{InboundRules: rules, InboundTags: []string{}, WebhookStatus: "none"})
@@ -826,7 +825,7 @@ func TestBarEconomyTableV2AndPreferencesIsolation(t *testing.T) {
 		JoinRules:  map[string]any{"min_account_age_seconds": 60},
 		PostRules:  map[string]any{"slow_mode_seconds": 5},
 	}, "tbl-key-01")
-	if err != nil || created.ID != "table-calm-owl-1a2b" || tableCreateIdem != "tbl-key-01" {
+	if err != nil || created.ID != "grp_core00000001" || tableCreateIdem != "tbl-key-01" {
 		t.Fatalf("BarTableCreate: res=%+v err=%v idem=%q", created, err, tableCreateIdem)
 	}
 	readRes, err := c.BarTableRead(ctx, created.ID, protocol.BarTableReadRequest{MembershipGen: 1, ThroughSeq: 12})

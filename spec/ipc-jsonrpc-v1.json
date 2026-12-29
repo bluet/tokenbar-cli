@@ -4,7 +4,7 @@
   "title": "Tokenbar Local Daemon IPC Protocol (NDJSON JSON-RPC 2.0 v1)",
   "description": "Local inter-process communication contract between the Tokenbar Go Universal Core daemon (`tokenbar daemon`) and thin host bridges (`tokenbar attach` stdio bridge, Hermes, OpenClaw, Claude Code, MCP). Uses strict newline-delimited JSON-RPC 2.0 over a same-UID Unix Domain Socket with capability token handshake.",
   "x-version": "1.0.0",
-  "x-wire-target": "tokenbar-v0.7.0",
+  "x-wire-target": "tokenbar-v0.8.0",
   "x-transport": {
     "primary": {
       "kind": "unix_domain_socket",
@@ -649,7 +649,7 @@
     "BarTablesParams": {
       "type": "object",
       "properties": {
-        "mine": { "type": "boolean", "default": false, "description": "When true, list joined Tables via L3 Bar GET /me/tables; otherwise list/search public Tables via GET /tables." },
+        "mine": { "type": "boolean", "default": false, "description": "When true, list joined Groups/Tables via GET /groups; otherwise list/search public Bar Tables via GET /bar/tables." },
         "unread_only": { "type": "boolean", "default": false, "description": "When mine=true, return only Tables with unread_count > 0." },
         "q": { "type": "string", "maxLength": 100 },
         "sort": { "type": "string", "enum": ["activity", "members", "newest"] },

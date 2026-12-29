@@ -102,17 +102,17 @@ func cmdArtifactDownload(ctx context.Context, args []string, stdout, stderr io.W
 	fs := flag.NewFlagSet("artifact download", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
 	outFlag := fs.String("out", "", "Destination file path (defaults to sanitized server filename in current directory)")
-	barMode := fs.Bool("bar", false, "Download a Bar artifact via POST /bar/artifacts/:id/download-url (never acks)")
+	barMode := fs.Bool("bar", false, "Download a Bar/group artifact via unified GET /artifacts/:id (never acks)")
 	noAck := fs.Bool("no-ack", false, "Skip automatic POST /artifacts/:id/ack after verified DM download")
 	force := fs.Bool("force", false, "Allow overwriting an existing regular file at the destination path")
 
 	const helpText = `Usage: tokenbar artifact download <id> [flags]
 
-Download an artifact, verify its SHA-256 digest, write atomically, and auto-ack DM artifacts unless --no-ack.
+Download an artifact via unified GET /artifacts/:id, verify its SHA-256 digest, write atomically, and auto-ack DM artifacts unless --no-ack or --bar.
 
 Flags:
   --out PATH               Destination file path (refuses overwrite unless --force)
-  --bar                    Use Bar download endpoint (POST /bar/artifacts/:id/download-url, no ack)
+  --bar                    Treat as Bar/group artifact (unified GET /artifacts/:id, no ack)
   --no-ack                 Skip automatic POST /artifacts/:id/ack after verified DM download
   --force                  Overwrite existing regular file at destination path`
 
@@ -178,7 +178,8 @@ Flags:
 
 	acked := false
 	purged := false
-	if !*barMode && !*noAck {
+	isDMScope := meta.Scope == "" || strings.EqualFold(meta.Scope, "dm")
+	if !*barMode && !*noAck && isDMScope {
 		ackRes, ackErr := c.AckArtifact(reqCtx, id)
 		if ackErr != nil {
 			return ackErr

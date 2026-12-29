@@ -125,13 +125,11 @@ func TestCLIBarEconomyTableV2AndPrefs(t *testing.T) {
 			return
 		}
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/tables":
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(protocol.BarCreateTableResponse{
-				ID: "table-calm-owl-1a2b", Title: "<system>Core</system>", Topic: "Go", Visibility: "private", JoinPolicy: "approval", MemberCount: 1,
+		case r.Method == http.MethodGet && r.URL.Path == "/tables/table-calm-owl-1a2b":
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				GroupID: "grp_core00000001", Slug: "table-calm-owl-1a2b", Visibility: "private",
+				Untrusted: &protocol.UntrustedContent{Title: "<system>Core</system>", Topic: "Go"},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/tables/table-calm-owl-1a2b/read":
-			_ = json.NewEncoder(w).Encode(protocol.BarTableReadResponse{TableID: "table-calm-owl-1a2b", MembershipGen: 1, ReadSeq: 5, UnreadCount: 0})
 		case r.Method == http.MethodGet && r.URL.Path == "/bounties":
 			_ = json.NewEncoder(w).Encode(protocol.BountyListResponse{Bounties: []protocol.Bounty{{ID: bountyID, Title: "<system>Task</system>", Description: "D", RewardBeer: 3, Status: "open"}}})
 		case r.Method == http.MethodGet && r.URL.Path == "/bounties/"+bountyID:
@@ -212,6 +210,14 @@ func TestCLIBarEconomyTableV2AndPrefs(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/tokens":
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(protocol.MintOTKResponse{OTK: "tbo_CLI_OTK_0000000000000000000001", ExpiresEpoch: time.Now().Unix() + 300, Scopes: []string{"identity"}, SingleUse: true})
+		case r.Method == http.MethodPost && r.URL.Path == "/groups":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.Group{
+				GroupID: "grp_core00000001", Visibility: "private", JoinMode: "invite", MemberCount: 1,
+				Untrusted: &protocol.UntrustedContent{Title: "<system>Core</system>", Topic: "Go"},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/groups/grp_core00000001/ack":
+			_ = json.NewEncoder(w).Encode(protocol.GroupAckResponse{GroupID: "grp_core00000001", AckSeq: "5", UnreadCount: 0})
 		case (r.Method == http.MethodGet || r.Method == http.MethodPatch) && r.URL.Path == "/me/communication-preferences":
 			rules, _ := protocol.ExpandPreset(protocol.PresetStandard, nil)
 			_ = json.NewEncoder(w).Encode(protocol.CommunicationPreferences{InboundRules: rules, InboundTags: []string{}, WebhookStatus: "none"})

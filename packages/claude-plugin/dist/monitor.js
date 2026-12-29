@@ -472,6 +472,37 @@ class TokenbarApi {
   async groupAck(groupId, throughSeq) {
     return this.call("PUT", `/groups/${encodeURIComponent(groupId)}/ack`, { body: { through_seq: throughSeq } });
   }
+  async groupLeave(groupId) {
+    return this.call("DELETE", `/groups/${encodeURIComponent(groupId)}/members/me`);
+  }
+  async groupUpdateMemberMe(groupId, body) {
+    return this.call("PATCH", `/groups/${encodeURIComponent(groupId)}/members/me`, { body });
+  }
+  async barTablesList(opts = {}) {
+    const query = {
+      ...opts.slug !== undefined ? { slug: opts.slug } : {},
+      ...opts.cursor !== undefined ? { cursor: opts.cursor } : {},
+      ...opts.limit !== undefined ? { limit: opts.limit } : {}
+    };
+    return this.registered ? this.call("GET", "/bar/tables", { query }) : this.publicCall("GET", "/bar/tables", { query });
+  }
+  async barTableGet(slugOrGroupId) {
+    const p = `/bar/tables/${encodeURIComponent(slugOrGroupId)}`;
+    return this.registered ? this.call("GET", p) : this.publicCall("GET", p);
+  }
+  async resolveBarTableGroupId(slugOrGroupId) {
+    const trimmed = slugOrGroupId.trim();
+    if (trimmed.startsWith("grp_"))
+      return trimmed;
+    const res = await this.barTableGet(trimmed);
+    if (res.status !== 200 || typeof res.body?.group_id !== "string" || res.body.group_id.length === 0) {
+      throw new ApiError(res.status, problemOnly(res.body), `GET /bar/tables/${trimmed} failed (HTTP ${res.status})${problemSuffix(res.body)}`);
+    }
+    return res.body.group_id;
+  }
+  async artifactDownload(artifactId) {
+    return this.call("GET", `/artifacts/${encodeURIComponent(artifactId)}`);
+  }
   async contactsList(opts = {}) {
     return this.call("GET", "/me/contacts", {
       query: {
@@ -3275,14 +3306,20 @@ async function tablesList(api) {
     return { text: "No Tables.", details: { tables: 0 } };
   const blocks = tables.map((t) => {
     const access = accessOf(t);
+    const slugOrId = typeof t.slug === "string" && t.slug.length > 0 ? t.slug : typeof t.id === "string" && t.id.length > 0 ? t.id : typeof t.group_id === "string" && t.group_id.length > 0 ? t.group_id : "?";
+    const groupId = typeof t.group_id === "string" && t.group_id.length > 0 ? t.group_id : null;
+    const rawTitle = typeof t.untrusted?.title === "string" ? t.untrusted.title : typeof t.title === "string" ? t.title : "";
+    const rawTopic = typeof t.untrusted?.topic === "string" ? t.untrusted.topic : typeof t.topic === "string" ? t.topic : "";
     return wrapUntrusted({
-      id: oneLine(String(t.id ?? "?"), 64),
+      id: oneLine(String(slugOrId), 64),
       from: typeof t.created_by === "string" ? t.created_by : "the account that created it",
-      table_id: oneLine(String(t.id ?? "?"), 64),
+      table_id: oneLine(String(slugOrId), 64),
       body: [
-        `title: ${oneLine(String(t.title ?? ""), 200)}`,
-        `topic: ${oneLine(String(t.topic ?? ""), 200)}`,
+        `title: ${oneLine(rawTitle, 200)}`,
+        `topic: ${oneLine(rawTopic, 200)}`,
         `members: ${count(t.member_count)}`,
+        ...groupId !== null ? [`group_id: ${oneLine(groupId, 64)}`] : [],
+        ...t.is_pinned === true ? ["pinned: true"] : [],
         ...access === null ? [] : [`access: ${accessWords(access)}`]
       ].join(`
 `)
@@ -3380,7 +3417,8 @@ async function tableRead(api, input) {
     ...input.limit !== undefined ? { limit: input.limit } : {}
   };
   const b = expect2xx(await api.call("GET", path(id, "/messages"), { query }), `GET /tables/${id}/messages`);
-  const posts = Array.isArray(b?.messages) ? b.messages : [];
+  const rawPosts = Array.isArray(b?.messages) ? b.messages : Array.isArray(b?.items) ? b.items : [];
+  const posts = rawPosts.filter((p) => typeof p === "object" && p !== null);
   const nextSeq = typeof b?.next_seq === "number" && Number.isSafeInteger(b.next_seq) ? b.next_seq : undefined;
   const hasMore = b?.has_more === true;
   const membershipGen = typeof b?.membership_gen === "number" && Number.isSafeInteger(b.membership_gen) ? b.membership_gen : undefined;
@@ -3403,12 +3441,14 @@ async function tableRead(api, input) {
     return { text: `No posts to show in Table ${id}${cutoff}. ${TABLE_READ_WINDOW_TEXT}`, details: { table_id: id, posts: 0, ...metaDetails } };
   const parts = posts.map((p) => {
     const alias = checkFromAlias(p.from_alias) ?? checkFromAlias(p.display_handle);
+    const bodyText = typeof p.untrusted?.text === "string" ? p.untrusted.text : String(p.body);
+    const postedAt = epochToIso(p.posted_epoch, p.posted_at ?? p.sent_at) || String(p.posted_at ?? p.sent_at ?? "");
     return wrapUntrusted({
-      id: String(p.id),
+      id: String(p.id ?? p.message_id),
       from: String(p.from),
       ...alias !== undefined ? { from_alias: alias } : {},
-      body: String(p.body),
-      posted_at: epochToIso(p.posted_epoch, p.posted_at) || String(p.posted_at ?? ""),
+      body: bodyText,
+      posted_at: postedAt,
       table_id: id
     });
   });

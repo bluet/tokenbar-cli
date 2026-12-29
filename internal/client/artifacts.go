@@ -355,18 +355,24 @@ func (c *Client) putPresignedBytes(ctx context.Context, uploadURL string, upload
 	}
 }
 
-// DownloadDMArtifact requests a presigned download URL and lease for a DM artifact via POST /artifacts/{id}/download.
-func (c *Client) DownloadDMArtifact(ctx context.Context, id string) (*protocol.ArtifactDownloadResponse, error) {
+// DownloadArtifact requests a presigned download URL for a DM, group, or Bar Table artifact
+// via unified v0.8 GET /artifacts/{artifact_id}.
+func (c *Client) DownloadArtifact(ctx context.Context, id string) (*protocol.ArtifactDownloadResponse, error) {
 	aid, err := validatePathSegment("artifact_id", id)
 	if err != nil {
-		return nil, fmt.Errorf("download dm artifact: %w", err)
+		return nil, fmt.Errorf("download artifact: %w", err)
 	}
-	path := "/artifacts/" + url.PathEscape(aid) + "/download"
+	path := "/artifacts/" + url.PathEscape(aid)
 	var out protocol.ArtifactDownloadResponse
-	if err := c.doPlatformAuth(ctx, http.MethodPost, path, nil, nil, &out, http.StatusOK); err != nil {
+	if err := c.doPlatformAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// DownloadDMArtifact requests a presigned download URL for a DM artifact via unified GET /artifacts/{id}.
+func (c *Client) DownloadDMArtifact(ctx context.Context, id string) (*protocol.ArtifactDownloadResponse, error) {
+	return c.DownloadArtifact(ctx, id)
 }
 
 // AckArtifact acknowledges a downloaded DM artifact via POST /artifacts/{id}/ack.
@@ -383,18 +389,9 @@ func (c *Client) AckArtifact(ctx context.Context, id string) (*protocol.Artifact
 	return &out, nil
 }
 
-// DownloadBarArtifact requests a multi-reader presigned download URL for a Bar artifact via POST /bar/artifacts/{id}/download-url.
+// DownloadBarArtifact requests a presigned download URL for a Bar/group artifact via unified GET /artifacts/{id}.
 func (c *Client) DownloadBarArtifact(ctx context.Context, id string) (*protocol.ArtifactDownloadResponse, error) {
-	aid, err := validatePathSegment("artifact_id", id)
-	if err != nil {
-		return nil, fmt.Errorf("download bar artifact: %w", err)
-	}
-	path := "/artifacts/" + url.PathEscape(aid) + "/download-url"
-	var out protocol.ArtifactDownloadResponse
-	if err := c.doBarAuth(ctx, http.MethodPost, path, nil, nil, &out, http.StatusOK); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return c.DownloadArtifact(ctx, id)
 }
 
 // FetchPresignedToFile downloads bytes from a presigned downloadURL without sending any Authorization header

@@ -183,9 +183,9 @@ VER_QUIET="$("${TOKENBAR_BIN}" --version -q)"
 python3 - "${VER_JSON}" "${VER_HUMAN}" "${VER_QUIET}" <<'PY'
 import json, sys
 v = json.loads(sys.argv[1])
-assert v["wire"] == "tokenbar-v0.7.0", v
+assert v["wire"] == "tokenbar-v0.8.0", v
 assert v["version"] == sys.argv[3].strip(), (v, sys.argv[3])
-assert "wire=tokenbar-v0.7.0" in sys.argv[2], sys.argv[2]
+assert "wire=tokenbar-v0.8.0" in sys.argv[2], sys.argv[2]
 print(f"  version ok: {sys.argv[2].strip()}")
 PY
 record_cmd "version"

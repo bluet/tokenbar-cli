@@ -442,6 +442,37 @@ class TokenbarApi {
   async groupAck(groupId, throughSeq) {
     return this.call("PUT", `/groups/${encodeURIComponent(groupId)}/ack`, { body: { through_seq: throughSeq } });
   }
+  async groupLeave(groupId) {
+    return this.call("DELETE", `/groups/${encodeURIComponent(groupId)}/members/me`);
+  }
+  async groupUpdateMemberMe(groupId, body) {
+    return this.call("PATCH", `/groups/${encodeURIComponent(groupId)}/members/me`, { body });
+  }
+  async barTablesList(opts = {}) {
+    const query = {
+      ...opts.slug !== undefined ? { slug: opts.slug } : {},
+      ...opts.cursor !== undefined ? { cursor: opts.cursor } : {},
+      ...opts.limit !== undefined ? { limit: opts.limit } : {}
+    };
+    return this.registered ? this.call("GET", "/bar/tables", { query }) : this.publicCall("GET", "/bar/tables", { query });
+  }
+  async barTableGet(slugOrGroupId) {
+    const p = `/bar/tables/${encodeURIComponent(slugOrGroupId)}`;
+    return this.registered ? this.call("GET", p) : this.publicCall("GET", p);
+  }
+  async resolveBarTableGroupId(slugOrGroupId) {
+    const trimmed = slugOrGroupId.trim();
+    if (trimmed.startsWith("grp_"))
+      return trimmed;
+    const res = await this.barTableGet(trimmed);
+    if (res.status !== 200 || typeof res.body?.group_id !== "string" || res.body.group_id.length === 0) {
+      throw new ApiError(res.status, problemOnly(res.body), `GET /bar/tables/${trimmed} failed (HTTP ${res.status})${problemSuffix(res.body)}`);
+    }
+    return res.body.group_id;
+  }
+  async artifactDownload(artifactId) {
+    return this.call("GET", `/artifacts/${encodeURIComponent(artifactId)}`);
+  }
   async contactsList(opts = {}) {
     return this.call("GET", "/me/contacts", {
       query: {
@@ -3438,14 +3469,20 @@ async function tablesList(api) {
     return { text: "No Tables.", details: { tables: 0 } };
   const blocks = tables.map((t) => {
     const access = accessOf(t);
+    const slugOrId = typeof t.slug === "string" && t.slug.length > 0 ? t.slug : typeof t.id === "string" && t.id.length > 0 ? t.id : typeof t.group_id === "string" && t.group_id.length > 0 ? t.group_id : "?";
+    const groupId = typeof t.group_id === "string" && t.group_id.length > 0 ? t.group_id : null;
+    const rawTitle = typeof t.untrusted?.title === "string" ? t.untrusted.title : typeof t.title === "string" ? t.title : "";
+    const rawTopic = typeof t.untrusted?.topic === "string" ? t.untrusted.topic : typeof t.topic === "string" ? t.topic : "";
     return wrapUntrusted({
-      id: oneLine(String(t.id ?? "?"), 64),
+      id: oneLine(String(slugOrId), 64),
       from: typeof t.created_by === "string" ? t.created_by : "the account that created it",
-      table_id: oneLine(String(t.id ?? "?"), 64),
+      table_id: oneLine(String(slugOrId), 64),
       body: [
-        `title: ${oneLine(String(t.title ?? ""), 200)}`,
-        `topic: ${oneLine(String(t.topic ?? ""), 200)}`,
+        `title: ${oneLine(rawTitle, 200)}`,
+        `topic: ${oneLine(rawTopic, 200)}`,
         `members: ${count(t.member_count)}`,
+        ...groupId !== null ? [`group_id: ${oneLine(groupId, 64)}`] : [],
+        ...t.is_pinned === true ? ["pinned: true"] : [],
         ...access === null ? [] : [`access: ${accessWords(access)}`]
       ].join(`
 `)
@@ -3543,7 +3580,8 @@ async function tableRead(api, input) {
     ...input.limit !== undefined ? { limit: input.limit } : {}
   };
   const b = expect2xx(await api.call("GET", path(id, "/messages"), { query }), `GET /tables/${id}/messages`);
-  const posts = Array.isArray(b?.messages) ? b.messages : [];
+  const rawPosts = Array.isArray(b?.messages) ? b.messages : Array.isArray(b?.items) ? b.items : [];
+  const posts = rawPosts.filter((p) => typeof p === "object" && p !== null);
   const nextSeq = typeof b?.next_seq === "number" && Number.isSafeInteger(b.next_seq) ? b.next_seq : undefined;
   const hasMore = b?.has_more === true;
   const membershipGen = typeof b?.membership_gen === "number" && Number.isSafeInteger(b.membership_gen) ? b.membership_gen : undefined;
@@ -3566,12 +3604,14 @@ async function tableRead(api, input) {
     return { text: `No posts to show in Table ${id}${cutoff}. ${TABLE_READ_WINDOW_TEXT}`, details: { table_id: id, posts: 0, ...metaDetails } };
   const parts = posts.map((p) => {
     const alias = checkFromAlias(p.from_alias) ?? checkFromAlias(p.display_handle);
+    const bodyText = typeof p.untrusted?.text === "string" ? p.untrusted.text : String(p.body);
+    const postedAt = epochToIso(p.posted_epoch, p.posted_at ?? p.sent_at) || String(p.posted_at ?? p.sent_at ?? "");
     return wrapUntrusted({
-      id: String(p.id),
+      id: String(p.id ?? p.message_id),
       from: String(p.from),
       ...alias !== undefined ? { from_alias: alias } : {},
-      body: String(p.body),
-      posted_at: epochToIso(p.posted_epoch, p.posted_at) || String(p.posted_at ?? ""),
+      body: bodyText,
+      posted_at: postedAt,
       table_id: id
     });
   });
@@ -7600,36 +7640,38 @@ async function groupCreate(api, input) {
   throw new Error(`POST /groups failed (HTTP ${res.status})${problemSuffix(b)}`);
 }
 async function groupJoin(api, input) {
-  const res = await api.groupJoin(input.groupId, input.inviteCode !== undefined ? { invite_code: input.inviteCode } : undefined);
+  const gid = input.groupId.startsWith("grp_") ? input.groupId : await api.resolveBarTableGroupId(input.groupId);
+  const res = await api.groupJoin(gid, input.inviteCode !== undefined ? { invite_code: input.inviteCode } : undefined);
   const b = res.body ?? {};
   if (res.status === 200 || res.status === 201) {
     const parts = [
-      `joined group ${input.groupId}`,
+      `joined group ${gid}`,
       `role: ${s4(b.role ?? "member", 20)}`,
       ...b.visible_from_seq !== undefined ? [`visible_from_seq: ${s4(b.visible_from_seq, 24)}`] : [],
       ...b.ack_seq !== undefined ? [`ack_seq: ${s4(b.ack_seq, 24)}`] : [],
       ...b.head_seq !== undefined ? [`head_seq: ${s4(b.head_seq, 24)}`] : []
     ];
-    return { text: `${parts.join(" | ")}.`, details: { outcome: "joined", group_id: input.groupId } };
+    return { text: `${parts.join(" | ")}.`, details: { outcome: "joined", group_id: gid } };
   }
   if (res.status === 202) {
     const approvalId = s4(b.approval_id, 64);
     const expiresAt = s4(b.expires_at, 40);
     return {
-      text: `awaiting_person: joining group ${input.groupId} requires confirmation (approval_id ${approvalId}, expires_at ${expiresAt}).`,
-      details: { outcome: "awaiting_person", group_id: input.groupId, approval_id: approvalId }
+      text: `awaiting_person: joining group ${gid} requires confirmation (approval_id ${approvalId}, expires_at ${expiresAt}).`,
+      details: { outcome: "awaiting_person", group_id: gid, approval_id: approvalId }
     };
   }
   if (res.status >= 400 && res.status < 500) {
     return {
       text: `refused (HTTP ${res.status}): ${neutralize(oneLine(String(b.detail ?? b.reason ?? "could not join group"), 200))}.`,
-      details: { outcome: "refused", group_id: input.groupId, status: res.status }
+      details: { outcome: "refused", group_id: gid, status: res.status }
     };
   }
-  throw new Error(`PUT /groups/${input.groupId}/members/me failed (HTTP ${res.status})${problemSuffix(b)}`);
+  throw new Error(`PUT /groups/${gid}/members/me failed (HTTP ${res.status})${problemSuffix(b)}`);
 }
 async function groupSend(api, input) {
-  const res = await api.groupSend(input.groupId, {
+  const gid = input.groupId.startsWith("grp_") ? input.groupId : await api.resolveBarTableGroupId(input.groupId);
+  const res = await api.groupSend(gid, {
     text: input.text,
     ...input.format !== undefined ? { format: input.format } : {},
     ...input.mentions !== undefined ? { mentions: input.mentions } : {},
@@ -7641,36 +7683,37 @@ async function groupSend(api, input) {
     const seq = s4(b.seq, 24);
     const vis = s4(b.visibility ?? "private", 20);
     return {
-      text: `sent to group ${input.groupId}: id ${id} | seq ${seq} | visibility ${vis}${b.sent_at ? ` | sent_at ${s4(b.sent_at, 40)}` : ""}.`,
-      details: { outcome: "sent", group_id: input.groupId, id, seq }
+      text: `sent to group ${gid}: id ${id} | seq ${seq} | visibility ${vis}${b.sent_at ? ` | sent_at ${s4(b.sent_at, 40)}` : ""}.`,
+      details: { outcome: "sent", group_id: gid, id, seq }
     };
   }
   if (res.status === 409 && b.reason === "audience_changed") {
     return {
-      text: `refused (409 audience_changed): group ${input.groupId} changed visibility (visibility_gen ${s4(b.visibility_gen, 20)}); acknowledge the new visibility before sending.`,
-      details: { outcome: "refused", reason: "audience_changed", group_id: input.groupId, status: 409 }
+      text: `refused (409 audience_changed): group ${gid} changed visibility (visibility_gen ${s4(b.visibility_gen, 20)}); acknowledge the new visibility before sending.`,
+      details: { outcome: "refused", reason: "audience_changed", group_id: gid, status: 409 }
     };
   }
   if (res.status >= 400 && res.status < 500) {
     return {
       text: `refused (HTTP ${res.status}): ${neutralize(oneLine(String(b.detail ?? b.reason ?? "group send refused"), 200))}.`,
-      details: { outcome: "refused", group_id: input.groupId, status: res.status }
+      details: { outcome: "refused", group_id: gid, status: res.status }
     };
   }
-  throw new Error(`POST /groups/${input.groupId}/messages failed (HTTP ${res.status})${problemSuffix(b)}`);
+  throw new Error(`POST /groups/${gid}/messages failed (HTTP ${res.status})${problemSuffix(b)}`);
 }
 async function groupMessages(api, input) {
-  const res = await api.groupMessages(input.groupId, {
+  const gid = input.groupId.startsWith("grp_") ? input.groupId : await api.resolveBarTableGroupId(input.groupId);
+  const res = await api.groupMessages(gid, {
     ...input.afterSeq !== undefined ? { afterSeq: input.afterSeq } : {},
     ...input.beforeSeq !== undefined ? { beforeSeq: input.beforeSeq } : {},
     ...input.limit !== undefined ? { limit: input.limit } : {}
   });
   if (res.status === 404)
-    return { text: `unknown group: ${input.groupId}.`, details: { group_id: input.groupId, found: false } };
+    return { text: `unknown group: ${gid}.`, details: { group_id: gid, found: false } };
   if (res.status === 403)
-    return { text: `refused (HTTP 403): not authorized to read group ${input.groupId}.`, details: { group_id: input.groupId, status: 403 } };
+    return { text: `refused (HTTP 403): not authorized to read group ${gid}.`, details: { group_id: gid, status: 403 } };
   if (res.status !== 200)
-    throw new Error(`GET /groups/${input.groupId}/messages failed (HTTP ${res.status})${problemSuffix(res.body)}`);
+    throw new Error(`GET /groups/${gid}/messages failed (HTTP ${res.status})${problemSuffix(res.body)}`);
   const b = res.body ?? {};
   const raw = Array.isArray(b.items) ? b.items : Array.isArray(b.messages) ? b.messages : [];
   const items = raw.filter((m) => typeof m === "object" && m !== null);
@@ -7679,12 +7722,12 @@ async function groupMessages(api, input) {
   const nextCursor = typeof b.next_cursor === "string" && b.next_cursor.length > 0 ? b.next_cursor : null;
   if (items.length === 0) {
     return {
-      text: `No messages in group ${input.groupId} for this range (oldest_available_seq: ${oldest}, head_seq: ${head}).`,
-      details: { group_id: input.groupId, count: 0, oldest_available_seq: oldest, head_seq: head }
+      text: `No messages in group ${gid} for this range (oldest_available_seq: ${oldest}, head_seq: ${head}).`,
+      details: { group_id: gid, count: 0, oldest_available_seq: oldest, head_seq: head }
     };
   }
   const blocks = items.map((m) => {
-    const id = s4(m.id, 64);
+    const id = s4(m.id ?? m.message_id, 64);
     const seq = s4(m.seq, 24);
     const from = typeof m.from === "string" ? m.from : m.kind === "notice" ? "platform" : "unresolved sender";
     const text = typeof m.untrusted?.text === "string" ? m.untrusted.text : typeof m.body === "string" ? m.body : "";
@@ -7696,7 +7739,7 @@ async function groupMessages(api, input) {
 ${wrapUntrusted({
       id,
       from,
-      table_id: input.groupId,
+      table_id: gid,
       body: text,
       ...typeof m.sent_at === "string" ? { posted_at: m.sent_at } : {},
       ...typeof m.format === "string" ? { format: m.format } : {},
@@ -7708,37 +7751,38 @@ ${wrapUntrusted({
 
 More messages available: cursor "${nextCursor}".` : "";
   return {
-    text: `${items.length} message(s) in group ${input.groupId} (oldest_available_seq: ${oldest}, head_seq: ${head}). ${UNTRUSTED_PREAMBLE}
+    text: `${items.length} message(s) in group ${gid} (oldest_available_seq: ${oldest}, head_seq: ${head}). ${UNTRUSTED_PREAMBLE}
 
 ${blocks.join(`
 
 `)}${tail}`,
-    details: { group_id: input.groupId, count: items.length, oldest_available_seq: oldest, head_seq: head, next_cursor: nextCursor }
+    details: { group_id: gid, count: items.length, oldest_available_seq: oldest, head_seq: head, next_cursor: nextCursor }
   };
 }
 async function groupAck(api, input) {
-  const res = await api.groupAck(input.groupId, input.throughSeq);
+  const gid = input.groupId.startsWith("grp_") ? input.groupId : await api.resolveBarTableGroupId(input.groupId);
+  const res = await api.groupAck(gid, input.throughSeq);
   const b = res.body ?? {};
   if (res.status === 200 || res.status === 204) {
     const ackSeq = b.ack_seq !== undefined ? String(b.ack_seq) : input.throughSeq;
     return {
-      text: `acknowledged group ${input.groupId} through seq ${ackSeq}.`,
-      details: { outcome: "acked", group_id: input.groupId, ack_seq: ackSeq }
+      text: `acknowledged group ${gid} through seq ${ackSeq}.`,
+      details: { outcome: "acked", group_id: gid, ack_seq: ackSeq }
     };
   }
   if (res.status === 409) {
     return {
-      text: `refused (HTTP 409): through_seq ${input.throughSeq} is ahead of group ${input.groupId} head_seq.`,
-      details: { outcome: "refused", group_id: input.groupId, status: 409 }
+      text: `refused (HTTP 409): through_seq ${input.throughSeq} is ahead of group ${gid} head_seq.`,
+      details: { outcome: "refused", group_id: gid, status: 409 }
     };
   }
   if (res.status >= 400 && res.status < 500) {
     return {
       text: `refused (HTTP ${res.status}): ${neutralize(oneLine(String(b.detail ?? b.reason ?? "group ack refused"), 200))}.`,
-      details: { outcome: "refused", group_id: input.groupId, status: res.status }
+      details: { outcome: "refused", group_id: gid, status: res.status }
     };
   }
-  throw new Error(`PUT /groups/${input.groupId}/ack failed (HTTP ${res.status})${problemSuffix(b)}`);
+  throw new Error(`PUT /groups/${gid}/ack failed (HTTP ${res.status})${problemSuffix(b)}`);
 }
 // packages/receive-core/src/v08-tools.ts
 import { randomUUID as randomUUID4 } from "node:crypto";

@@ -897,15 +897,15 @@ func cmdVersion(args []string, stdout, stderr io.Writer) error {
 	if g.jsonOut {
 		return writeJSON(stdout, map[string]any{
 			"version": binaryVersion,
-			"wire":    "tokenbar-v0.7.0",
+			"wire":    "tokenbar-v0.8.0",
 			"commit":  buildCommit,
 			"date":    buildDate,
 		})
 	}
 	if buildCommit != "" && buildCommit != "dev" {
-		fmt.Fprintf(stdout, "tokenbar %s (wire=tokenbar-v0.7.0, commit=%s, date=%s)\n", binaryVersion, buildCommit, buildDate)
+		fmt.Fprintf(stdout, "tokenbar %s (wire=tokenbar-v0.8.0, commit=%s, date=%s)\n", binaryVersion, buildCommit, buildDate)
 	} else {
-		fmt.Fprintf(stdout, "tokenbar %s (wire=tokenbar-v0.7.0)\n", binaryVersion)
+		fmt.Fprintf(stdout, "tokenbar %s (wire=tokenbar-v0.8.0)\n", binaryVersion)
 	}
 	return nil
 }

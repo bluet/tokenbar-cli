@@ -1067,6 +1067,12 @@ func (s *Server) dispatch(ctx context.Context, req RPCRequest, conn net.Conn, wr
 			"expires_epoch": res.ExpiresEpoch,
 			"lobby_joined":  res.LobbyJoined,
 		}
+		if res.Automatic {
+			out["automatic"] = true
+		}
+		if res.LobbyGroupID != "" {
+			out["lobby_group_id"] = res.LobbyGroupID
+		}
 		if res.Alias != "" {
 			out["alias"] = protocol.Neutralize(res.Alias)
 		}
@@ -1122,10 +1128,10 @@ func (s *Server) dispatch(ctx context.Context, req RPCRequest, conn net.Conn, wr
 		if err != nil {
 			return nil, mapError(err)
 		}
-		san := make([]protocol.BarTableSummary, len(res.Tables))
+		san := make([]protocol.BarTableCard, len(res.Tables))
 		wrapped := make([]string, len(res.Tables))
 		for i, tbl := range res.Tables {
-			san[i] = protocol.SanitizeBarTableSummary(tbl)
+			san[i] = protocol.SanitizeBarTableCard(tbl)
 			wrapped[i] = protocol.WrapUntrustedTable(tbl)
 		}
 		return map[string]any{
@@ -1133,6 +1139,7 @@ func (s *Server) dispatch(ctx context.Context, req RPCRequest, conn net.Conn, wr
 			"tables":         san,
 			"has_more":       res.HasMore,
 			"next_cursor":    res.NextCursor,
+			"generated_at":   res.GeneratedAt,
 			"wrapped_tables": wrapped,
 		}, nil
 
@@ -1158,8 +1165,10 @@ func (s *Server) dispatch(ctx context.Context, req RPCRequest, conn net.Conn, wr
 		san := protocol.SanitizeBarTableMessage(*res)
 		return map[string]any{
 			"id":           san.ID,
+			"group_id":     san.GroupID,
 			"table_id":     san.TableID,
 			"table_seq":    san.TableSeq,
+			"seq":          san.Seq,
 			"from":         san.From,
 			"from_alias":   san.FromAlias,
 			"body":         san.Body,
@@ -1168,6 +1177,7 @@ func (s *Server) dispatch(ctx context.Context, req RPCRequest, conn net.Conn, wr
 			"kind":         san.Kind,
 			"receipt_id":   san.ReceiptID,
 			"posted_epoch": san.PostedEpoch,
+			"sent_at":      san.SentAt,
 			"reply_to":     san.ReplyTo,
 			"reactions":    san.Reactions,
 		}, nil
@@ -1248,8 +1258,8 @@ func (s *Server) dispatch(ctx context.Context, req RPCRequest, conn net.Conn, wr
 			MembershipGen int    `json:"membership_gen"`
 			ThroughSeq    int64  `json:"through_seq"`
 		}
-		if len(req.Params) == 0 || json.Unmarshal(req.Params, &params) != nil || params.TableID == "" || params.MembershipGen < 1 || params.ThroughSeq < 0 {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "bar.table_read requires table_id, membership_gen >= 1, and through_seq >= 0"}
+		if len(req.Params) == 0 || json.Unmarshal(req.Params, &params) != nil || params.TableID == "" || params.ThroughSeq < 0 {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "bar.table_read requires table_id and through_seq >= 0"}
 		}
 		res, err := s.cfg.Client.BarTableRead(ctx, params.TableID, protocol.BarTableReadRequest{
 			MembershipGen: params.MembershipGen,

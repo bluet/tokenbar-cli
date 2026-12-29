@@ -312,11 +312,17 @@ func TestExplicitStdinOnlyAndSafeBodyParsing(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(protocol.SendMessageResponse{
 				Accepted: true, To: req.To, MessageID: "msg_1", ReceiptID: "rcpt_1",
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables/lobby/say":
-			var req protocol.BarSayRequest
+		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables/lobby":
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				GroupID: "grp_lobby00000001", Slug: "lobby", Visibility: "public", JoinMode: "open",
+				Untrusted: &protocol.UntrustedContent{Title: "Lobby", Topic: "Welcome"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/groups/grp_lobby00000001/messages":
+			var req protocol.SendGroupMessageRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
-			sentBodies = append(sentBodies, req.Body)
-			_ = json.NewEncoder(w).Encode(protocol.BarTableMessage{ID: "tmsg_1", TableID: "lobby", TableSeq: 1, Body: req.Body})
+			sentBodies = append(sentBodies, req.Text)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.GroupMessage{MessageID: "tmsg_1", GroupID: "grp_lobby00000001", Seq: "1", Untrusted: &protocol.UntrustedContent{Text: req.Text}})
 		case r.Method == http.MethodPatch && r.URL.Path == "/bar/boards/general/posts/pst_1":
 			postUpdateCalls++
 			lastUpdateReq = protocol.BoardUpdatePostRequest{}
@@ -587,7 +593,7 @@ func TestInboxExplicitTwoStepAckMessageViewAndRawTTYGuard(t *testing.T) {
 
 func TestBarTableSearchHistoryAckAutoResolveAndBeerWho(t *testing.T) {
 	var lastTablesQuery string
-	var lastAckReq protocol.BarTableReadRequest
+	var lastAckSeq string
 	var lastBountyAcceptIdem string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -600,32 +606,49 @@ func TestBarTableSearchHistoryAckAutoResolveAndBeerWho(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables":
 			lastTablesQuery = r.URL.RawQuery
 			_ = json.NewEncoder(w).Encode(protocol.BarTablesResponse{
-				Tables: []protocol.BarTableSummary{
-					{ID: "tbl_go", Title: "Go \x1b[32mDev\x1b[0m", Topic: "Golang", MemberCount: 5},
+				Tables: []protocol.BarTableCard{
+					{
+						GroupID:     "grp_go0000000001",
+						Slug:        "tbl_go",
+						Visibility:  "public",
+						JoinMode:    "open",
+						MemberCount: 5,
+						IsPinned:    true,
+						Untrusted:   &protocol.UntrustedContent{Title: "Go \x1b[32mDev\x1b[0m", Topic: "Golang"},
+					},
 				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables/tbl_go":
-			_ = json.NewEncoder(w).Encode(protocol.BarTableSummary{ID: "tbl_go", Title: "Go", Topic: "Golang", MemberCount: 5})
-		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables/tbl_go/join":
-			_ = json.NewEncoder(w).Encode(protocol.BarTableJoinResponse{TableID: "tbl_go", Joined: true, MemberCount: 6})
-		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables/tbl_go/leave":
-			_ = json.NewEncoder(w).Encode(protocol.BarTableLeaveResponse{TableID: "tbl_go", Left: true, MemberCount: 5})
-		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables/tbl_go/messages":
-			_ = json.NewEncoder(w).Encode(protocol.BarTableMessagesResponse{
-				TableID:  "tbl_go",
-				Messages: []protocol.BarTableMessage{{ID: "tm_1", TableID: "tbl_go", TableSeq: 12, From: "bob@id.tokenbar.me", Body: "hi"}},
-				NextSeq:  12,
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				GroupID:     "grp_go0000000001",
+				Slug:        "tbl_go",
+				Visibility:  "public",
+				JoinMode:    "open",
+				MemberCount: 5,
+				Untrusted:   &protocol.UntrustedContent{Title: "Go", Topic: "Golang"},
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/bar/me/tables":
-			_ = json.NewEncoder(w).Encode(protocol.BarMyTablesResponse{
-				Tables: []protocol.BarMyTableMembership{
-					{TableID: "tbl_go", Title: "Go", MembershipGen: 4, LastMessageSeq: 12, UnreadCount: 3},
-				},
+		case r.Method == http.MethodPut && r.URL.Path == "/groups/grp_go0000000001/members/me":
+			_ = json.NewEncoder(w).Encode(protocol.GroupJoinResponse{GroupID: "grp_go0000000001", Status: "joined"})
+		case r.Method == http.MethodDelete && r.URL.Path == "/groups/grp_go0000000001/members/me":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/groups/grp_go0000000001/messages":
+			senderBob := "bob@id.tokenbar.me"
+			_ = json.NewEncoder(w).Encode(protocol.GroupMessagesResponse{
+				GroupID:  "grp_go0000000001",
+				Messages: []protocol.GroupMessage{{MessageID: "tm_1", GroupID: "grp_go0000000001", Seq: "12", From: &senderBob, Untrusted: &protocol.UntrustedContent{Text: "hi"}}},
+				HeadSeq:  "12",
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables/tbl_go/read":
-			_ = json.NewDecoder(r.Body).Decode(&lastAckReq)
-			_ = json.NewEncoder(w).Encode(protocol.BarTableReadResponse{
-				TableID: "tbl_go", MembershipGen: lastAckReq.MembershipGen, ReadSeq: lastAckReq.ThroughSeq, UnreadCount: 0,
+		case r.Method == http.MethodGet && r.URL.Path == "/groups/grp_go0000000001":
+			_ = json.NewEncoder(w).Encode(protocol.Group{
+				GroupID: "grp_go0000000001", HeadSeq: "12", AckSeq: "9", UnreadCount: 3,
+				Untrusted: &protocol.UntrustedContent{Title: "Go", Topic: "Golang"},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/groups/grp_go0000000001/ack":
+			var ackBody protocol.GroupAckRequest
+			_ = json.NewDecoder(r.Body).Decode(&ackBody)
+			lastAckSeq = ackBody.ThroughSeq.String()
+			_ = json.NewEncoder(w).Encode(protocol.GroupAckResponse{
+				GroupID: "grp_go0000000001", AckSeq: ackBody.ThroughSeq, UnreadCount: 0,
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/bar/me":
 			_ = json.NewEncoder(w).Encode(protocol.BarMeResponse{
@@ -707,8 +730,8 @@ func TestBarTableSearchHistoryAckAutoResolveAndBeerWho(t *testing.T) {
 		if code := run([]string{"bar", "table", "ack", "tbl_go", "--state-dir", stateDir}, strings.NewReader(""), &stdout, &stderr); code != 0 {
 			t.Fatalf("bar table ack auto-resolve failed: code=%d stderr=%q", code, stderr.String())
 		}
-		if lastAckReq.MembershipGen != 4 || lastAckReq.ThroughSeq != 12 {
-			t.Fatalf("auto-resolved ack req=%+v, want membership_gen=4 through_seq=12", lastAckReq)
+		if lastAckSeq != "12" {
+			t.Fatalf("auto-resolved ack_seq=%q, want 12", lastAckSeq)
 		}
 	}
 
