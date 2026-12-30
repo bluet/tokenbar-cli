@@ -1197,8 +1197,8 @@ func (s *Server) dispatch(ctx context.Context, req RPCRequest, conn net.Conn, wr
 			PostRules      map[string]any `json:"post_rules"`
 			IdempotencyKey string         `json:"idempotency_key"`
 		}
-		if len(req.Params) == 0 || json.Unmarshal(req.Params, &params) != nil || strings.TrimSpace(params.Title) == "" || strings.TrimSpace(params.Topic) == "" {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "bar.table_create requires params.title and params.topic"}
+		if len(req.Params) == 0 || json.Unmarshal(req.Params, &params) != nil || strings.TrimSpace(params.Title) == "" {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "bar.table_create requires params.title"}
 		}
 		res, err := s.cfg.Client.BarTableCreate(ctx, protocol.BarCreateTableRequest{
 			ID:         params.ID,

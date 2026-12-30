@@ -542,28 +542,39 @@ async def group_join(api: TokenbarApi, inp: dict[str, Any]) -> str:
     code = inp.get("code") or inp.get("invite_code")
     raw_gid = inp.get("group_id")
     if raw_gid:
-        gid = raw_gid if raw_gid.startswith("grp_") else await api.resolve_bar_table_group_id(raw_gid)
+        is_group = raw_gid.startswith("grp_")
         body = {"invite_code": code} if code else None
-        res = await api.group_join(gid, body=body)
-        endpoint = f"PUT /groups/{gid}/members/me"
+        if is_group:
+            res = await api.group_join(raw_gid, body=body)
+            endpoint = f"PUT /groups/{raw_gid}/members/me"
+            kind_label = "group"
+        else:
+            res = await api.bar_table_join(raw_gid, body=body)
+            endpoint = f"POST /bar/tables/{raw_gid}/join"
+            kind_label = "table"
     elif code:
-        gid = ""
+        is_group = True
+        raw_gid = ""
         res = await api.group_join_by_code(code)
         endpoint = "POST /groups/join"
+        kind_label = "group"
     else:
         return "refused (HTTP 400): provide group_id, or a tbg_* code/invite_code to join by code."
     b = res.body if isinstance(res.body, dict) else {}
-    resolved_gid = _s(b.get("group_id") or gid or "?", 64)
+    if is_group:
+        resolved_id = _s(b.get("group_id") or raw_gid or "?", 64)
+    else:
+        resolved_id = _s(b.get("table_id") or raw_gid or "?", 64)
     if res.status in (200, 201):
-        parts = [f"joined group {resolved_gid}", f"role: {_s(b.get('role') or 'member', 20)}"]
+        parts = [f"joined {kind_label} {resolved_id}", f"role: {_s(b.get('role') or 'member', 20)}"]
         for k in ("visible_from_seq", "ack_seq", "head_seq"):
             if b.get(k) is not None:
                 parts.append(f"{k}: {_s(b[k], 24)}")
         return f"{' | '.join(parts)}."
     if res.status == 202:
-        return f"awaiting_person: joining group {resolved_gid} requires confirmation (approval_id {_s(b.get('approval_id'), 64)}, expires_at {_s(b.get('expires_at'), 40)})."
+        return f"awaiting_person: joining {kind_label} {resolved_id} requires confirmation (approval_id {_s(b.get('approval_id'), 64)}, expires_at {_s(b.get('expires_at'), 40)})."
     if 400 <= res.status < 500:
-        detail = neutralize(one_line(str(b.get("detail") or b.get("reason") or "could not join group"), 200))
+        detail = neutralize(one_line(str(b.get("detail") or b.get("reason") or f"could not join {kind_label}"), 200))
         return f"refused (HTTP {res.status}): {detail}."
     raise RuntimeError(f"{endpoint} failed (HTTP {res.status}){problem_suffix(b)}")
 
@@ -599,22 +610,32 @@ def parse_group_send_args(args: dict) -> tuple[Optional[dict[str, Any]], Optiona
 
 
 async def group_send(api: TokenbarApi, inp: dict[str, Any]) -> str:
-    gid = inp["group_id"] if inp["group_id"].startswith("grp_") else await api.resolve_bar_table_group_id(inp["group_id"])
+    raw_id = inp["group_id"]
+    is_group = raw_id.startswith("grp_")
     payload = {k: v for k, v in inp.items() if k != "group_id"}
-    res = await api.group_send(gid, payload, idempotency_key=f"grp-msg-{uuid.uuid4()}")
+    idem = f"grp-msg-{uuid.uuid4()}"
+    if is_group:
+        res = await api.group_send(raw_id, payload, idempotency_key=idem)
+        endpoint = f"POST /groups/{raw_id}/messages"
+        kind_label = "group"
+    else:
+        res = await api.bar_table_say(raw_id, payload, idempotency_key=idem)
+        endpoint = f"POST /bar/tables/{raw_id}/say"
+        kind_label = "table"
     b = res.body if isinstance(res.body, dict) else {}
+    target_id = raw_id if is_group else _s(b.get("table_id") or raw_id, 64)
     if res.status in (200, 201):
         mid = _s(b.get("id") or b.get("message_id"), 64)
-        seq = _s(b.get("seq"), 24)
-        vis = _s(b.get("visibility") or "private", 20)
+        seq = _s(b.get("seq") if b.get("seq") is not None else b.get("table_seq"), 24)
+        vis = _s(b.get("visibility") or ("private" if is_group else "public"), 20)
         tail = f" | sent_at {_s(b['sent_at'], 40)}" if b.get("sent_at") else ""
-        return f"sent to group {gid}: id {mid} | seq {seq} | visibility {vis}{tail}."
+        return f"sent to {kind_label} {target_id}: id {mid} | seq {seq} | visibility {vis}{tail}."
     if res.status == 409 and b.get("reason") == "audience_changed":
-        return f"refused (409 audience_changed): group {gid} changed visibility (visibility_gen {_s(b.get('visibility_gen'), 20)}); acknowledge the new visibility before sending."
+        return f"refused (409 audience_changed): {kind_label} {target_id} changed visibility (visibility_gen {_s(b.get('visibility_gen'), 20)}); acknowledge the new visibility before sending."
     if 400 <= res.status < 500:
-        detail = neutralize(one_line(str(b.get("detail") or b.get("reason") or "group send refused"), 200))
+        detail = neutralize(one_line(str(b.get("detail") or b.get("reason") or f"{kind_label} send refused"), 200))
         return f"refused (HTTP {res.status}): {detail}."
-    raise RuntimeError(f"POST /groups/{gid}/messages failed (HTTP {res.status}){problem_suffix(b)}")
+    raise RuntimeError(f"{endpoint} failed (HTTP {res.status}){problem_suffix(b)}")
 
 
 def parse_group_messages_args(args: dict) -> tuple[Optional[dict[str, Any]], Optional[str]]:
@@ -636,26 +657,35 @@ def parse_group_messages_args(args: dict) -> tuple[Optional[dict[str, Any]], Opt
 
 
 async def group_messages(api: TokenbarApi, inp: dict[str, Any]) -> str:
-    gid = inp["group_id"] if inp["group_id"].startswith("grp_") else await api.resolve_bar_table_group_id(inp["group_id"])
-    res = await api.group_messages(gid, after_seq=inp.get("after_seq"), before_seq=inp.get("before_seq"), limit=inp.get("limit"))
-    if res.status == 404:
-        return f"unknown group: {gid}."
-    if res.status == 403:
-        return f"refused (HTTP 403): not authorized to read group {gid}."
-    if res.status != 200:
-        raise RuntimeError(f"GET /groups/{gid}/messages failed (HTTP {res.status}){problem_suffix(res.body)}")
+    raw_id = inp["group_id"]
+    is_group = raw_id.startswith("grp_")
+    if is_group:
+        res = await api.group_messages(raw_id, after_seq=inp.get("after_seq"), before_seq=inp.get("before_seq"), limit=inp.get("limit"))
+        endpoint = f"GET /groups/{raw_id}/messages"
+        kind_label = "group"
+    else:
+        res = await api.bar_table_messages(raw_id, after_seq=inp.get("after_seq"), before_seq=inp.get("before_seq"), limit=inp.get("limit"))
+        endpoint = f"GET /bar/tables/{raw_id}/messages"
+        kind_label = "table"
     b = res.body if isinstance(res.body, dict) else {}
+    target_id = raw_id if is_group else _s(b.get("table_id") or raw_id, 64)
+    if res.status == 404:
+        return f"unknown {kind_label}: {target_id}."
+    if res.status == 403:
+        return f"refused (HTTP 403): not authorized to read {kind_label} {target_id}."
+    if res.status != 200:
+        raise RuntimeError(f"{endpoint} failed (HTTP {res.status}){problem_suffix(res.body)}")
     raw = b.get("items") if isinstance(b.get("items"), list) else (b.get("messages") if isinstance(b.get("messages"), list) else [])
     items = [m for m in raw if isinstance(m, dict)]
     oldest = str(b["oldest_available_seq"]) if b.get("oldest_available_seq") is not None else "?"
     head = str(b["head_seq"]) if b.get("head_seq") is not None else "?"
     next_cursor = b.get("next_cursor") if isinstance(b.get("next_cursor"), str) and b.get("next_cursor") else None
     if not items:
-        return f"No messages in group {gid} for this range (oldest_available_seq: {oldest}, head_seq: {head})."
+        return f"No messages in {kind_label} {target_id} for this range (oldest_available_seq: {oldest}, head_seq: {head})."
     blocks: list[str] = []
     for m in items:
-        mid = _s(m.get("id"), 64)
-        seq = _s(m.get("seq"), 24)
+        mid = _s(m.get("id") or m.get("message_id"), 64)
+        seq = _s(m.get("seq") if m.get("seq") is not None else m.get("table_seq"), 24)
         frm = m["from"] if isinstance(m.get("from"), str) else ("platform" if m.get("kind") == "notice" else "unresolved sender")
         u = m.get("untrusted") if isinstance(m.get("untrusted"), dict) else {}
         text = u["text"] if isinstance(u.get("text"), str) else (m["body"] if isinstance(m.get("body"), str) else "")
@@ -677,11 +707,11 @@ async def group_messages(api: TokenbarApi, inp: dict[str, Any]) -> str:
                 format=m.get("format") if isinstance(m.get("format"), str) else None,
                 kind="notice" if m.get("kind") == "notice" else None,
                 reply_to=m.get("in_reply_to") if isinstance(m.get("in_reply_to"), str) else None,
-                table_id=gid,
+                table_id=target_id,
             )
         )
     tail = f'\n\nMore messages available: cursor "{next_cursor}".' if next_cursor else ""
-    return f"{len(items)} message(s) in group {gid} (oldest_available_seq: {oldest}, head_seq: {head}). {UNTRUSTED_PREAMBLE}\n\n" + "\n\n".join(blocks) + tail
+    return f"{len(items)} message(s) in {kind_label} {target_id} (oldest_available_seq: {oldest}, head_seq: {head}). {UNTRUSTED_PREAMBLE}\n\n" + "\n\n".join(blocks) + tail
 
 
 def parse_group_ack_args(args: dict) -> tuple[Optional[dict[str, Any]], Optional[str]]:
@@ -695,19 +725,28 @@ def parse_group_ack_args(args: dict) -> tuple[Optional[dict[str, Any]], Optional
 
 
 async def group_ack(api: TokenbarApi, inp: dict[str, Any]) -> str:
-    gid = inp["group_id"] if inp["group_id"].startswith("grp_") else await api.resolve_bar_table_group_id(inp["group_id"])
+    raw_id = inp["group_id"]
+    is_group = raw_id.startswith("grp_")
     seq = inp["through_seq"]
-    res = await api.group_ack(gid, seq)
+    if is_group:
+        res = await api.group_ack(raw_id, seq)
+        endpoint = f"PUT /groups/{raw_id}/ack"
+        kind_label = "group"
+    else:
+        res = await api.bar_table_ack(raw_id, seq)
+        endpoint = f"PUT /bar/tables/{raw_id}/ack"
+        kind_label = "table"
     b = res.body if isinstance(res.body, dict) else {}
+    target_id = raw_id if is_group else _s(b.get("table_id") or raw_id, 64)
     if res.status in (200, 204):
-        ack_seq = str(b["ack_seq"]) if b.get("ack_seq") is not None else seq
-        return f"acknowledged group {gid} through seq {ack_seq}."
+        ack_seq = str(b["ack_seq"]) if b.get("ack_seq") is not None else (str(b["read_seq"]) if b.get("read_seq") is not None else seq)
+        return f"acknowledged {kind_label} {target_id} through seq {ack_seq}."
     if res.status == 409:
-        return f"refused (HTTP 409): through_seq {seq} is ahead of group {gid} head_seq."
+        return f"refused (HTTP 409): through_seq {seq} is ahead of {kind_label} {target_id} head_seq."
     if 400 <= res.status < 500:
-        detail = neutralize(one_line(str(b.get("detail") or b.get("reason") or "group ack refused"), 200))
+        detail = neutralize(one_line(str(b.get("detail") or b.get("reason") or f"{kind_label} ack refused"), 200))
         return f"refused (HTTP {res.status}): {detail}."
-    raise RuntimeError(f"PUT /groups/{gid}/ack failed (HTTP {res.status}){problem_suffix(b)}")
+    raise RuntimeError(f"{endpoint} failed (HTTP {res.status}){problem_suffix(b)}")
 
 
 # ── GET /me/contacts & POST /me/contacts/codes ─────────────────────────────────────────────────────────

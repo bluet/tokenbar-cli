@@ -706,8 +706,8 @@ func TestAttachBridgeRoundTripAndPubSubFanOut(t *testing.T) {
 		t.Fatalf("preferences.update failed: %+v", r)
 	}
 
-	// Table v2 create & read watermark.
-	tCreate := sendRPC(`{"jsonrpc":"2.0","id":21,"method":"bar.table_create","params":{"title":"Core","topic":"Go Core","visibility":"private","join_policy":"approval","banner":"Hi","join_rules":{"min_account_age_seconds":60},"post_rules":{"slow_mode_seconds":5}}}`)
+	// Table create & read watermark.
+	tCreate := sendRPC(`{"jsonrpc":"2.0","id":21,"method":"bar.table_create","params":{"title":"Core","topic":"Go Core","visibility":"public","join_mode":"invite"}}`)
 	if tCreate["error"] != nil {
 		t.Fatalf("bar.table_create failed: %+v", tCreate)
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bluet/tokenbar-cli/internal/protocol"
+	"github.com/bluet/tokenbar-cli/internal/store"
 )
 
 func TestCLIVersionRegisterWhoamiAndSend(t *testing.T) {
@@ -273,9 +274,19 @@ func TestCLIBarEconomyTableV2AndPrefs(t *testing.T) {
 	runOK(append([]string{"account", "prefs", "view"}, common...)...)
 	runOK(append([]string{"account", "prefs", "update", "--preset", "strict"}, common...)...)
 
-	tCreateOut := runOK(append([]string{"bar", "table", "create", "--title", "Core", "--topic", "Go", "--visibility", "private", "--join-policy", "approval", "--banner", "Hi", "--join-rules", `{"min_account_age_seconds":60}`, "--post-rules", `{"slow_mode_seconds":5}`}, common...)...)
+	tCreateOut := runOK(append([]string{"bar", "table", "create", "--title", "Core", "--topic", "Go", "--join-mode", "invite"}, common...)...)
 	if strings.Contains(tCreateOut, "<system>") {
 		t.Fatalf("bar table create leaked unneutralized <system>: %s", tCreateOut)
+	}
+	// Optional --topic succeeds too.
+	runOK(append([]string{"bar", "table", "create", "--title", "NoTopic"}, common...)...)
+	// --visibility private MUST fail closed with ExitUsage.
+	{
+		var out, errBuf bytes.Buffer
+		code := run(append([]string{"bar", "table", "create", "--title", "PrivateAttempt", "--visibility", "private"}, common...), strings.NewReader(""), &out, &errBuf)
+		if code != ExitUsage || !strings.Contains(errBuf.String(), "Bar Tables are always public") {
+			t.Fatalf("expected fail-closed ExitUsage on --visibility private, got code=%d stderr=%q", code, errBuf.String())
+		}
 	}
 	runOK(append([]string{"bar", "table", "ack", "--membership-gen", "1", "--through-seq", "5"}, append(common, "table-calm-owl-1a2b")...)...)
 
@@ -341,5 +352,55 @@ func TestCLIBarEconomyTableV2AndPrefs(t *testing.T) {
 		if strings.Contains(out, "<system>") {
 			t.Fatalf("bar board/post/reply %v leaked unneutralized <system>: %s", cmdArgs, out)
 		}
+	}
+}
+
+func TestBarTableAckRejectsMissingHeadSeq(t *testing.T) {
+	ackCalled := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/login":
+			_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+				Address:         "tb-amber-fox@id.tokenbar.me",
+				JWT:             "plat_jwt_ack_test",
+				JWTExpiresEpoch: time.Now().Unix() + 3600,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables/no-head":
+			// Deliberately omit head_seq.
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				TableID:  "tbl_nohead",
+				Slug:     "no-head",
+				JoinMode: "open",
+			})
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/ack"):
+			ackCalled = true
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(protocol.BarTableReadResponse{TableID: "tbl_nohead", ReadSeq: 0})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	stateDir := t.TempDir()
+	if err := store.SaveCredentials(filepath.Join(stateDir, "credentials.json"), store.Credentials{
+		Origin:      srv.URL,
+		Address:     "tb-amber-fox@id.tokenbar.me",
+		MasterToken: "tbk_live_ACKTEST000000000000000000000001",
+	}); err != nil {
+		t.Fatalf("SaveCredentials: %v", err)
+	}
+
+	var out, errBuf bytes.Buffer
+	code := run([]string{"bar", "table", "ack", "no-head", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
+	if code == 0 {
+		t.Fatalf("expected bar table ack to fail when head_seq is empty, got code=0 stdout=%q", out.String())
+	}
+	if !strings.Contains(errBuf.String(), "head_seq") {
+		t.Fatalf("expected error mentioning head_seq, got stderr=%q", errBuf.String())
+	}
+	if ackCalled {
+		t.Fatalf("bar table ack silently sent PUT /ack despite empty head_seq")
 	}
 }

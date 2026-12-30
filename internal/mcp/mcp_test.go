@@ -861,13 +861,10 @@ func runAll44ToolsRoundTrip(t *testing.T, mcpSrv *mcp.Server, ackedIDs *[]string
 	tCreateRes, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
 		Name: "tokenbar_bar_table_create",
 		Arguments: map[string]any{
-			"title":       "Core",
-			"topic":       "Go Core",
-			"visibility":  "private",
-			"join_policy": "approval",
-			"banner":      "Welcome",
-			"join_rules":  map[string]any{"min_account_age_seconds": 60},
-			"post_rules":  map[string]any{"slow_mode_seconds": 5},
+			"title":      "Core",
+			"topic":      "Go Core",
+			"visibility": "public",
+			"join_mode":  "invite",
 		},
 	})
 	if err != nil || tCreateRes.IsError {

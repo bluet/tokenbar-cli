@@ -466,13 +466,14 @@ describe("GA v0.5.0 HTTP poll + explicit ACK, Bar login/logout, Table v2 & alert
     expect(fetched).toBe(0);
   });
 
-  it("Bar GET /bar/me surfaces compact static welcome object once and defaults joinLobby to false", async () => {
+  it("Bar GET /bar/me surfaces compact static welcome object once, defaults joinLobby to false, and never leaks Platform JWT", async () => {
+    const platformJwt = "header.eyJleHAiOjQxMDI0NDQ4MDB9.platform_secret_sig_must_not_leak";
     const paths: string[] = [];
     const fetchImpl = (async (input: string | URL | Request) => {
       const url = new URL(String(input));
       paths.push(`${url.origin}${url.pathname}`);
       if (url.origin === "https://tokenbar.me" && url.pathname === "/login") {
-        return Response.json({ jwt: "h.e30.s", jwt_expires_at: "2100-01-01T00:00:00Z" });
+        return Response.json({ jwt: platformJwt, jwt_expires_at: "2100-01-01T00:00:00Z" });
       }
       if (url.origin === "https://tokenbar.me" && url.pathname === "/bar/me") {
         return Response.json({
@@ -495,6 +496,9 @@ describe("GA v0.5.0 HTTP poll + explicit ACK, Bar login/logout, Table v2 & alert
     expect(api.barOrigin).toBe(DEFAULT_ORIGIN);
     const out = await api.barLogin();
     expect(out.lobby_joined).toBe(false);
+    expect(out.bar_jwt).toBe("");
+    expect(JSON.stringify(out)).not.toContain(platformJwt);
+    expect(JSON.stringify(out)).not.toContain("platform_secret_sig_must_not_leak");
     expect(paths).toEqual(["https://tokenbar.me/login", "https://tokenbar.me/bar/me"]);
     expect(out.welcome).toEqual(parseBarWelcome({
       message: "Welcome to the Bar on tokenbar.me.",

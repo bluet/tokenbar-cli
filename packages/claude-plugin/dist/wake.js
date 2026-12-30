@@ -362,7 +362,7 @@ class TokenbarApi {
     const jwt = this.#jwt ?? "";
     const expMs = jwt ? jwtExpiryMs(jwt) ?? Date.now() + 3600000 : Date.now() + 3600000;
     return {
-      bar_jwt: jwt,
+      bar_jwt: "",
       expires_epoch: Math.floor(expMs / 1000),
       address: typeof b.address === "string" ? b.address : creds.address,
       ...typeof b.alias === "string" ? { alias: b.alias } : {},
@@ -482,6 +482,9 @@ class TokenbarApi {
     return this.call("PUT", `/groups/${encodeURIComponent(groupId)}/ack`, { body: { through_seq: throughSeq } });
   }
   async groupLeave(groupId) {
+    if (!groupId.startsWith("grp_")) {
+      return this.barTableLeave(groupId);
+    }
     return this.call("DELETE", `/groups/${encodeURIComponent(groupId)}/members/me`);
   }
   async groupUpdateMemberMe(groupId, body) {
@@ -495,21 +498,33 @@ class TokenbarApi {
     };
     return this.registered ? this.call("GET", "/bar/tables", { query }) : this.publicCall("GET", "/bar/tables", { query });
   }
-  async barTableGet(slugOrGroupId) {
-    const p = `/bar/tables/${encodeURIComponent(slugOrGroupId)}`;
+  async barTableGet(slugOrTableId) {
+    const p = `/bar/tables/${encodeURIComponent(slugOrTableId)}`;
     return this.registered ? this.call("GET", p) : this.publicCall("GET", p);
   }
-  async resolveBarTableGroupId(slugOrGroupId) {
-    const trimmed = slugOrGroupId.trim();
-    if (trimmed.startsWith("grp_"))
-      return trimmed;
-    const res = await this.barTableGet(trimmed);
-    if (res.status === 200 && typeof res.body?.group_id === "string" && res.body.group_id.length > 0) {
-      return res.body.group_id;
-    }
-    if (res.status === 404)
-      return trimmed;
-    throw new ApiError(res.status, problemOnly(res.body), `GET /bar/tables/${trimmed} failed (HTTP ${res.status})${problemSuffix(res.body)}`);
+  async barTableJoin(tableId, body) {
+    return this.call("POST", `/bar/tables/${encodeURIComponent(tableId)}/join`, body ? { body } : {});
+  }
+  async barTableSay(tableId, body, idempotencyKey) {
+    return this.call("POST", `/bar/tables/${encodeURIComponent(tableId)}/say`, {
+      body: { ...body, body: body.text },
+      ...idempotencyKey !== undefined ? { headers: { "Idempotency-Key": idempotencyKey } } : {}
+    });
+  }
+  async barTableMessages(tableId, opts = {}) {
+    return this.call("GET", `/bar/tables/${encodeURIComponent(tableId)}/messages`, {
+      query: {
+        ...opts.afterSeq !== undefined ? { after_seq: opts.afterSeq } : {},
+        ...opts.beforeSeq !== undefined ? { before_seq: opts.beforeSeq } : {},
+        ...opts.limit !== undefined ? { limit: opts.limit } : {}
+      }
+    });
+  }
+  async barTableAck(tableId, throughSeq) {
+    return this.call("PUT", `/bar/tables/${encodeURIComponent(tableId)}/ack`, { body: { through_seq: throughSeq } });
+  }
+  async barTableLeave(tableId) {
+    return this.call("POST", `/bar/tables/${encodeURIComponent(tableId)}/leave`);
   }
   async artifactDownload(artifactId) {
     return this.call("GET", `/artifacts/${encodeURIComponent(artifactId)}`);

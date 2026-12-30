@@ -415,7 +415,9 @@ export class TokenbarApi {
     const jwt = this.#jwt ?? "";
     const expMs = jwt ? (jwtExpiryMs(jwt) ?? Date.now() + 3_600_000) : Date.now() + 3_600_000;
     return {
-      bar_jwt: jwt,
+      // Module invariant: secrets never leave this module in a return value or error message.
+      // Single-origin v0.8.4 reuses the private Platform JWT internally; never expose it here.
+      bar_jwt: "",
       expires_epoch: Math.floor(expMs / 1000),
       address: typeof b.address === "string" ? b.address : creds.address,
       ...(typeof b.alias === "string" ? { alias: b.alias } : {}),
@@ -596,8 +598,11 @@ export class TokenbarApi {
     return this.call("PUT", `/groups/${encodeURIComponent(groupId)}/ack`, { body: { through_seq: throughSeq } });
   }
 
-  /** v0.8 leave a group (`DELETE /groups/{group_id}/members/me`). */
+  /** v0.8 leave a group (`DELETE /groups/{group_id}/members/me`) or Bar Table (`POST /bar/tables/{id}/leave` for non-`grp_*`). */
   async groupLeave(groupId: string): Promise<ApiResponse> {
+    if (!groupId.startsWith("grp_")) {
+      return this.barTableLeave(groupId);
+    }
     return this.call("DELETE", `/groups/${encodeURIComponent(groupId)}/members/me`);
   }
 
@@ -606,7 +611,7 @@ export class TokenbarApi {
     return this.call("PATCH", `/groups/${encodeURIComponent(groupId)}/members/me`, { body });
   }
 
-  /** v0.8.3 list public Bar Tables sidecar (`GET /bar/tables`). */
+  /** v0.8.4 list public Bar Tables (`GET /bar/tables`). */
   async barTablesList(opts: { readonly slug?: string; readonly cursor?: string; readonly limit?: number } = {}): Promise<ApiResponse> {
     const query: Record<string, string | number | undefined> = {
       ...(opts.slug !== undefined ? { slug: opts.slug } : {}),
@@ -616,22 +621,51 @@ export class TokenbarApi {
     return this.registered ? this.call("GET", "/bar/tables", { query }) : this.publicCall("GET", "/bar/tables", { query });
   }
 
-  /** v0.8.3 look up a single published Bar Table card by slug or group_id (`GET /bar/tables/{slug_or_group_id}`). */
-  async barTableGet(slugOrGroupId: string): Promise<ApiResponse> {
-    const p = `/bar/tables/${encodeURIComponent(slugOrGroupId)}`;
+  /** v0.8.4 look up a single published Bar Table card by slug or table_id (`GET /bar/tables/{slug_or_table_id}`). */
+  async barTableGet(slugOrTableId: string): Promise<ApiResponse> {
+    const p = `/bar/tables/${encodeURIComponent(slugOrTableId)}`;
     return this.registered ? this.call("GET", p) : this.publicCall("GET", p);
   }
 
-  /** Resolve a group_id (`grp_*`) or Bar Table slug (when server returns `group_id` on `/bar/tables/{slug}`). */
-  async resolveBarTableGroupId(slugOrGroupId: string): Promise<string> {
-    const trimmed = slugOrGroupId.trim();
-    if (trimmed.startsWith("grp_")) return trimmed;
-    const res = await this.barTableGet(trimmed);
-    if (res.status === 200 && typeof res.body?.group_id === "string" && res.body.group_id.length > 0) {
-      return res.body.group_id;
-    }
-    if (res.status === 404) return trimmed;
-    throw new ApiError(res.status, problemOnly(res.body), `GET /bar/tables/${trimmed} failed (HTTP ${res.status})${problemSuffix(res.body)}`);
+  /** v0.8.4 join a public Bar Table by slug or table_id (`POST /bar/tables/{id}/join`). */
+  async barTableJoin(tableId: string, body?: { readonly invite_code?: string; readonly join_key?: string }): Promise<ApiResponse> {
+    return this.call("POST", `/bar/tables/${encodeURIComponent(tableId)}/join`, body ? { body } : {});
+  }
+
+  /** v0.8.4 post a message to a Bar Table by slug or table_id (`POST /bar/tables/{id}/say`). */
+  async barTableSay(
+    tableId: string,
+    body: { readonly text: string; readonly format?: string; readonly mentions?: readonly string[]; readonly in_reply_to?: string },
+    idempotencyKey?: string,
+  ): Promise<ApiResponse> {
+    return this.call("POST", `/bar/tables/${encodeURIComponent(tableId)}/say`, {
+      body: { ...body, body: body.text },
+      ...(idempotencyKey !== undefined ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
+    });
+  }
+
+  /** v0.8.4 read Bar Table message history by slug or table_id (`GET /bar/tables/{id}/messages`). */
+  async barTableMessages(
+    tableId: string,
+    opts: { readonly afterSeq?: string; readonly beforeSeq?: string; readonly limit?: number } = {},
+  ): Promise<ApiResponse> {
+    return this.call("GET", `/bar/tables/${encodeURIComponent(tableId)}/messages`, {
+      query: {
+        ...(opts.afterSeq !== undefined ? { after_seq: opts.afterSeq } : {}),
+        ...(opts.beforeSeq !== undefined ? { before_seq: opts.beforeSeq } : {}),
+        ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+      },
+    });
+  }
+
+  /** v0.8.4 advance monotonic Bar Table read watermark by slug or table_id (`PUT /bar/tables/{id}/ack`). */
+  async barTableAck(tableId: string, throughSeq: string): Promise<ApiResponse> {
+    return this.call("PUT", `/bar/tables/${encodeURIComponent(tableId)}/ack`, { body: { through_seq: throughSeq } });
+  }
+
+  /** v0.8.4 leave a Bar Table by slug or table_id (`POST /bar/tables/{id}/leave`). */
+  async barTableLeave(tableId: string): Promise<ApiResponse> {
+    return this.call("POST", `/bar/tables/${encodeURIComponent(tableId)}/leave`);
   }
 
   /** v0.8.3 unified artifact download URL (`GET /artifacts/{artifact_id}`) for DM, group, and Bar Table artifacts. */

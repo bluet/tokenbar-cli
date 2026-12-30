@@ -611,7 +611,7 @@ func (c *Client) VerifyOTK(ctx context.Context, req protocol.VerifyOTKRequest) (
 
 // BarLogin enters the Bar:
 //   - In single-origin mode (default, v0.8.4+): Bar entry is automatic on the first authenticated
-//     /bar/* call. Calls GET /bar/me + GET /bar/tables to initialize the patron record, and optionally
+//     /bar/* call. Calls GET /bar/me to initialize the patron record, and optionally
 //     joins lobby via POST /bar/tables/lobby/join.
 //   - In legacy split-host mode (explicit distinct BarOrigin): 2-step OTK exchange.
 func (c *Client) BarLogin(ctx context.Context, joinLobby bool) (*protocol.BarLoginResponse, error) {
@@ -621,7 +621,6 @@ func (c *Client) BarLogin(ctx context.Context, joinLobby bool) (*protocol.BarLog
 		if err != nil {
 			return nil, err
 		}
-		_, _ = c.BarTables(ctx, BarTablesOptions{Limit: 20})
 		lobbyJoined := false
 		if joinLobby {
 			if jRes, jErr := c.BarTableJoin(ctx, "lobby", ""); jErr != nil {
@@ -938,26 +937,43 @@ func (c *Client) barLogoutViaSingleOriginBarJWT(ctx context.Context) (*protocol.
 // BarTableCreate creates a public Bar Table in 1 step via POST /bar/tables.
 // Returns pure Bar Table identity (table_id + slug; never exposes group_id).
 func (c *Client) BarTableCreate(ctx context.Context, req protocol.BarCreateTableRequest, idempotencyKey string) (*protocol.BarCreateTableResponse, error) {
-	if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Topic) == "" {
-		return nil, fmt.Errorf("%w: bar table create requires non-empty title and topic", ErrInvalidInput)
+	vis := strings.ToLower(strings.TrimSpace(req.Visibility))
+	if vis != "" && vis != "public" {
+		return nil, fmt.Errorf("%w: Bar Tables are always public; use 'tokenbar group create' for a private group", ErrInvalidInput)
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		return nil, fmt.Errorf("%w: bar table create requires non-empty title", ErrInvalidInput)
 	}
 	slug := strings.TrimSpace(req.Slug)
 	if slug == "" {
 		slug = strings.TrimSpace(req.ID)
 	}
 	joinMode := strings.ToLower(strings.TrimSpace(req.JoinMode))
+	if joinMode != "" && joinMode != "open" && joinMode != "invite" {
+		return nil, fmt.Errorf("%w: invalid join_mode %q (expected open or invite)", ErrInvalidInput, req.JoinMode)
+	}
+	jp := strings.ToLower(strings.TrimSpace(req.JoinPolicy))
+	if jp != "" && jp != "open" && jp != "approval" && jp != "closed" && jp != "invite" {
+		return nil, fmt.Errorf("%w: invalid join_policy %q", ErrInvalidInput, req.JoinPolicy)
+	}
+	if joinMode == "open" && (req.RequireKey || jp == "closed" || jp == "approval" || jp == "invite") {
+		return nil, fmt.Errorf("%w: contradictory admission options: join_mode='open' cannot be combined with require_key or join_policy=%q", ErrInvalidInput, req.JoinPolicy)
+	}
 	if joinMode == "" {
-		jp := strings.ToLower(strings.TrimSpace(req.JoinPolicy))
 		if req.RequireKey || jp == "approval" || jp == "closed" || jp == "invite" {
 			joinMode = "invite"
 		} else {
 			joinMode = "open"
 		}
 	}
+	topic := strings.TrimSpace(req.Topic)
 	payload := map[string]any{
-		"title":     strings.TrimSpace(req.Title),
-		"topic":     strings.TrimSpace(req.Topic),
+		"title":     title,
 		"join_mode": joinMode,
+	}
+	if topic != "" {
+		payload["topic"] = topic
 	}
 	if slug != "" {
 		payload["slug"] = slug
@@ -988,17 +1004,12 @@ func (c *Client) BarTableCreate(ctx context.Context, req protocol.BarCreateTable
 		MemberCount: card.MemberCount,
 		Visibility:  "public",
 		JoinMode:    card.JoinMode,
-		JoinPolicy:  req.JoinPolicy,
-		RequireKey:  req.RequireKey,
-		Banner:      req.Banner,
-		JoinRules:   req.JoinRules,
-		PostRules:   req.PostRules,
 	}
 	if out.Title == "" {
-		out.Title = req.Title
+		out.Title = title
 	}
 	if out.Topic == "" {
-		out.Topic = req.Topic
+		out.Topic = topic
 	}
 	if out.MemberCount == 0 {
 		out.MemberCount = 1

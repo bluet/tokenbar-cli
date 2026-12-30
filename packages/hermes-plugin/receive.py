@@ -2748,7 +2748,9 @@ class TokenbarApi:
         return await self.call("PUT", f"/groups/{quote(group_id, safe='')}/ack", body={"through_seq": through_seq})
 
     async def group_leave(self, group_id: str) -> ApiResponse:
-        """v0.8 leave a group (DELETE /groups/:id/members/me)."""
+        """v0.8 leave a group (DELETE /groups/:id/members/me) or Bar Table (POST /bar/tables/:id/leave for non-grp_*)."""
+        if not group_id.startswith("grp_"):
+            return await self.bar_table_leave(group_id)
         return await self.call("DELETE", f"/groups/{quote(group_id, safe='')}/members/me")
 
     async def group_update_member_me(self, group_id: str, body: dict[str, Any]) -> ApiResponse:
@@ -2757,7 +2759,7 @@ class TokenbarApi:
 
     async def bar_tables_list(self, *, slug: Optional[str] = None, cursor: Optional[str] = None,
                               limit: Optional[int] = None) -> ApiResponse:
-        """v0.8.3 list public Bar Tables sidecar (GET /bar/tables)."""
+        """v0.8.4 list public Bar Tables (GET /bar/tables)."""
         query: dict[str, Any] = {}
         if slug is not None:
             query["slug"] = slug
@@ -2768,23 +2770,42 @@ class TokenbarApi:
         return await (self.call("GET", "/bar/tables", query=query or None)
                       if self.registered else self.public_call("GET", "/bar/tables", query=query or None))
 
-    async def bar_table_get(self, slug_or_group_id: str) -> ApiResponse:
-        """v0.8.3 fetch a published Bar Table card by slug or group_id (GET /bar/tables/:slug_or_group_id)."""
-        p = f"/bar/tables/{quote(slug_or_group_id, safe='')}"
+    async def bar_table_get(self, slug_or_table_id: str) -> ApiResponse:
+        """v0.8.4 fetch a published Bar Table card by slug or table_id (GET /bar/tables/:slug_or_table_id)."""
+        p = f"/bar/tables/{quote(slug_or_table_id, safe='')}"
         return await (self.call("GET", p) if self.registered else self.public_call("GET", p))
 
-    async def resolve_bar_table_group_id(self, slug_or_group_id: str) -> str:
-        """v0.8.3 resolve a canonical group_id (grp_*) or public Bar Table slug via GET /bar/tables/:slug."""
-        trimmed = slug_or_group_id.strip()
-        if trimmed.startswith("grp_"):
-            return trimmed
-        res = await self.bar_table_get(trimmed)
-        if res.status == 404:
-            return trimmed
-        gid = res.body.get("group_id") if isinstance(res.body, dict) else None
-        if res.status != 200 or not isinstance(gid, str) or not gid:
-            raise ApiError(res.status, f"GET /bar/tables/{trimmed} failed (HTTP {res.status}){problem_suffix(res.body)}", res.body)
-        return gid
+    async def bar_table_join(self, table_id: str, *, body: Optional[dict[str, Any]] = None) -> ApiResponse:
+        """v0.8.4 join a public Bar Table by slug or table_id (POST /bar/tables/:id/join)."""
+        return await self.call("POST", f"/bar/tables/{quote(table_id, safe='')}/join", body=body)
+
+    async def bar_table_say(self, table_id: str, body: dict[str, Any], *, idempotency_key: Optional[str] = None) -> ApiResponse:
+        """v0.8.4 post a message to a Bar Table by slug or table_id (POST /bar/tables/:id/say)."""
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        payload = dict(body)
+        if "text" in payload and "body" not in payload:
+            payload["body"] = payload["text"]
+        return await self.call("POST", f"/bar/tables/{quote(table_id, safe='')}/say", body=payload, headers=headers)
+
+    async def bar_table_messages(self, table_id: str, *, after_seq: Optional[str] = None,
+                                 before_seq: Optional[str] = None, limit: Optional[int] = None) -> ApiResponse:
+        """v0.8.4 fetch Bar Table message history by slug or table_id (GET /bar/tables/:id/messages)."""
+        query: dict[str, Any] = {}
+        if after_seq is not None:
+            query["after_seq"] = after_seq
+        if before_seq is not None:
+            query["before_seq"] = before_seq
+        if limit is not None:
+            query["limit"] = limit
+        return await self.call("GET", f"/bar/tables/{quote(table_id, safe='')}/messages", query=query or None)
+
+    async def bar_table_ack(self, table_id: str, through_seq: str) -> ApiResponse:
+        """v0.8.4 advance monotonic Bar Table read watermark by slug or table_id (PUT /bar/tables/:id/ack)."""
+        return await self.call("PUT", f"/bar/tables/{quote(table_id, safe='')}/ack", body={"through_seq": through_seq})
+
+    async def bar_table_leave(self, table_id: str) -> ApiResponse:
+        """v0.8.4 leave a Bar Table by slug or table_id (POST /bar/tables/:id/leave)."""
+        return await self.call("POST", f"/bar/tables/{quote(table_id, safe='')}/leave")
 
     async def artifact_download(self, artifact_id: str) -> ApiResponse:
         """v0.8.3 unified artifact download URL (GET /artifacts/:artifact_id) for DM, group, and Bar Table artifacts."""

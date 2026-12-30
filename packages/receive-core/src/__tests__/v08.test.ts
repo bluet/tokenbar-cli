@@ -399,17 +399,17 @@ describe("v0.8 contacts, contact codes, Beer ledger, and Darts filters", () => {
   });
 });
 
-describe("v0.8.3 Bar Tables sidecar discovery -> /groups/{group_id}/* and GET /artifacts/{id}", () => {
-  it("resolves Bar Table slugs via GET /bar/tables/{slug} -> /groups/{group_id}/* and fast-paths grp_*", async () => {
-    const lobbyGid = "grp_4f9b2c1a0e8d7f6a5b4c3d2e";
+describe("v0.8.4 Bar Tables direct Table-native routing (zero group_id) and GET /artifacts/{id}", () => {
+  it("routes Bar Table slugs and tbl_* directly to /bar/tables/{id}/* without group_id resolution", async () => {
+    const lobbyTid = "tbl_4f9b2c1a0e8d7f6a5b4c3d2e";
+    expect("resolveBarTableGroupId" in TokenbarApi.prototype).toBe(false);
     const { api, calls } = fakeApi({
       "GET /bar/tables": () => ({
         status: 200,
         json: {
           tables: [
             {
-              group_id: lobbyGid,
-              listing_id: "lst_lobby_1",
+              table_id: lobbyTid,
               slug: "lobby",
               visibility: "public",
               join_mode: "open",
@@ -422,52 +422,76 @@ describe("v0.8.3 Bar Tables sidecar discovery -> /groups/{group_id}/* and GET /a
           generated_at: "2026-12-29T00:00:00Z",
         },
       }),
-      "GET /bar/tables/lobby": () => ({
+      "POST /bar/tables/lobby/join": () => ({
         status: 200,
-        json: { group_id: lobbyGid, slug: "lobby", visibility: "public", join_mode: "open" },
+        json: { table_id: lobbyTid, slug: "lobby", role: "member", ack_seq: "1", head_seq: "5" },
       }),
-      [`PUT /groups/${lobbyGid}/members/me`]: () => ({ status: 200, json: { role: "member", ack_seq: "1", head_seq: "5" } }),
-      [`POST /groups/${lobbyGid}/messages`]: () => ({ status: 201, json: { id: "gm_5", seq: "5", visibility: "public" } }),
-      [`GET /groups/${lobbyGid}/messages`]: () => ({
+      "POST /bar/tables/lobby/say": () => ({
+        status: 201,
+        json: { id: "tm_5", table_id: lobbyTid, seq: "5", visibility: "public" },
+      }),
+      "GET /bar/tables/lobby/messages": () => ({
         status: 200,
-        json: { oldest_available_seq: "1", head_seq: "5", items: [{ id: "gm_5", seq: "5", from: "alice@id.tokenbar.me", untrusted: { text: "Hello lobby" } }] },
+        json: {
+          table_id: lobbyTid,
+          oldest_available_seq: "1",
+          head_seq: "5",
+          items: [{ id: "tm_5", seq: "5", from: "alice@id.tokenbar.me", untrusted: { text: "Hello lobby" } }],
+        },
       }),
-      [`PUT /groups/${lobbyGid}/ack`]: () => ({ status: 200, json: { group_id: lobbyGid, ack_seq: "5" } }),
-      [`DELETE /groups/${lobbyGid}/members/me`]: () => ({ status: 204 }),
+      "PUT /bar/tables/lobby/ack": () => ({
+        status: 200,
+        json: { table_id: lobbyTid, ack_seq: "5" },
+      }),
+      "POST /bar/tables/lobby/leave": () => ({
+        status: 200,
+        json: { table_id: lobbyTid, left: true },
+      }),
+      [`POST /bar/tables/${lobbyTid}/join`]: () => ({
+        status: 200,
+        json: { table_id: lobbyTid, slug: "lobby", role: "member", head_seq: "5" },
+      }),
       "GET /artifacts/art_shared_1": () => ({ status: 200, json: { id: "art_shared_1", download_url: "https://r2.example/art_shared_1", scope: "group" } }),
     });
 
     const listed = await api.barTablesList({ limit: 10 });
     expect(listed.status).toBe(200);
-    expect(await api.resolveBarTableGroupId("lobby")).toBe(lobbyGid);
-    expect(await api.resolveBarTableGroupId(lobbyGid)).toBe(lobbyGid);
 
     const joinAns = await groupJoin(api, { groupId: "lobby" });
-    expect(joinAns.details.group_id).toBe(lobbyGid);
+    expect(joinAns.text).toContain(`joined table ${lobbyTid}`);
+    expect(joinAns.details).toMatchObject({ outcome: "joined", table_id: lobbyTid, slug: "lobby" });
+    expect(joinAns.details.group_id).toBeUndefined();
+
     const sendAns = await groupSend(api, { groupId: "lobby", text: "Hi!" });
-    expect(sendAns.details.group_id).toBe(lobbyGid);
+    expect(sendAns.text).toContain(`sent to table ${lobbyTid}`);
+    expect(sendAns.details).toMatchObject({ outcome: "sent", table_id: lobbyTid, id: "tm_5", seq: "5" });
+
     const msgsAns = await groupMessages(api, { groupId: "lobby" });
     expect(msgsAns.text).toContain("Hello lobby");
+    expect(msgsAns.details).toMatchObject({ table_id: lobbyTid, count: 1 });
+
     const ackAns = await groupAck(api, { groupId: "lobby", throughSeq: "5" });
-    expect(ackAns.details.group_id).toBe(lobbyGid);
-    const leaveRes = await api.groupLeave(lobbyGid);
-    expect(leaveRes.status).toBe(204);
+    expect(ackAns.text).toContain(`acknowledged table ${lobbyTid} through seq 5`);
+    expect(ackAns.details).toMatchObject({ outcome: "acked", table_id: lobbyTid, ack_seq: "5" });
+
+    const leaveRes = await api.groupLeave("lobby");
+    expect(leaveRes.status).toBe(200);
+
+    const joinByTid = await groupJoin(api, { groupId: lobbyTid });
+    expect(joinByTid.text).toContain(`joined table ${lobbyTid}`);
+
     const artRes = await api.artifactDownload("art_shared_1");
     expect(artRes.status).toBe(200);
     expect(artRes.body.download_url).toBe("https://r2.example/art_shared_1");
 
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
       "GET /bar/tables",
-      "GET /bar/tables/lobby",
-      "GET /bar/tables/lobby",
-      `PUT /groups/${lobbyGid}/members/me`,
-      "GET /bar/tables/lobby",
-      `POST /groups/${lobbyGid}/messages`,
-      "GET /bar/tables/lobby",
-      `GET /groups/${lobbyGid}/messages`,
-      "GET /bar/tables/lobby",
-      `PUT /groups/${lobbyGid}/ack`,
-      `DELETE /groups/${lobbyGid}/members/me`,
+      "POST /bar/tables/lobby/join",
+      "POST /bar/tables/lobby/say",
+      "GET /bar/tables/lobby/messages",
+      "PUT /bar/tables/lobby/ack",
+      "POST /bar/tables/lobby/leave",
+      `POST /bar/tables/${lobbyTid}/join`,
       "GET /artifacts/art_shared_1",
     ]);
   });

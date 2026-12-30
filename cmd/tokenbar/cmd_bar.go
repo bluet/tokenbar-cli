@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -247,7 +246,7 @@ func cmdBarTable(ctx context.Context, args []string, stdin io.Reader, stdout, st
 Subcommands:
   list                     List Tables (--mine, --unread-only, --search <q>, --sort, --limit, --cursor)
   view <id>                View Table details
-  create                   Create a Table (--title, --topic, ...)
+  create                   Create a public Table (--title, [--topic], [--slug], [--join-mode open|invite])
   join <id>                Join a Table (--join-key-stdin)
   leave <id>               Leave a Table
   history <id>             Read Table message history (--after-seq, --limit, --since)
@@ -394,16 +393,11 @@ Subcommands:
 		id := fs.String("id", "", "Optional Table slug/ID (auto-generated if omitted)")
 		slug := fs.String("slug", "", "Optional Bar Table slug (auto-generated if omitted)")
 		title := fs.String("title", "", "Table title (1..120 chars)")
-		topic := fs.String("topic", "", "Table topic (1..500 chars)")
+		topic := fs.String("topic", "", "Optional Table topic (0..500 chars)")
 		joinMode := fs.String("join-mode", "", "Join mode: open or invite (default open)")
-		visibility := fs.String("visibility", "public", "Visibility: public")
-		joinPolicy := fs.String("join-policy", "open", "Join policy: open, approval, or closed")
-		requireKey := fs.Bool("require-key", false, "Require a join key")
-		banner := fs.String("banner", "", "Optional Table banner (<= 2000 chars)")
-		joinRulesJSON := fs.String("join-rules", "", "Optional JSON object for join_rules")
-		postRulesJSON := fs.String("post-rules", "", "Optional JSON object for post_rules")
+		visibility := fs.String("visibility", "public", "Visibility: public only (non-public fails closed)")
 		idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table create --title TITLE --topic TOPIC [--slug SLUG] [--join-mode open|invite] [flags]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table create --title TITLE [--topic TOPIC] [--slug SLUG] [--join-mode open|invite]"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -414,8 +408,12 @@ Subcommands:
 		if err := expectNoExtraArgs(fs, "bar table create"); err != nil {
 			return err
 		}
-		if strings.TrimSpace(*title) == "" || strings.TrimSpace(*topic) == "" {
-			return usageErr("bar table create requires --title and --topic")
+		normVis := strings.ToLower(strings.TrimSpace(*visibility))
+		if normVis != "" && normVis != "public" {
+			return usageErr("Bar Tables are always public; use 'tokenbar group create' for a private group")
+		}
+		if strings.TrimSpace(*title) == "" {
+			return usageErr("bar table create requires --title")
 		}
 		normJoinMode := strings.ToLower(strings.TrimSpace(*joinMode))
 		if normJoinMode != "" && normJoinMode != "open" && normJoinMode != "invite" {
@@ -427,34 +425,7 @@ Subcommands:
 			Title:      *title,
 			Topic:      *topic,
 			JoinMode:   normJoinMode,
-			Visibility: *visibility,
-			JoinPolicy: *joinPolicy,
-			RequireKey: *requireKey,
-		}
-		var parseErr error
-		fs.Visit(func(f *flag.Flag) {
-			switch f.Name {
-			case "banner":
-				v := *banner
-				req.Banner = &v
-			case "join-rules":
-				var m map[string]any
-				if err := json.Unmarshal([]byte(*joinRulesJSON), &m); err != nil {
-					parseErr = usageErrorf("invalid --join-rules JSON: %v", err)
-					return
-				}
-				req.JoinRules = m
-			case "post-rules":
-				var m map[string]any
-				if err := json.Unmarshal([]byte(*postRulesJSON), &m); err != nil {
-					parseErr = usageErrorf("invalid --post-rules JSON: %v", err)
-					return
-				}
-				req.PostRules = m
-			}
-		})
-		if parseErr != nil {
-			return parseErr
+			Visibility: normVis,
 		}
 		c, err := g.openClient(true)
 		if err != nil {
@@ -708,12 +679,13 @@ Subcommands:
 			}
 			seqStr := strings.TrimSpace(card.HeadSeq.String())
 			if seqStr == "" {
-				seq = 0
-			} else if parsed, pErr := strconv.ParseInt(seqStr, 10, 64); pErr == nil && parsed >= 0 {
-				seq = parsed
-			} else {
-				seq = 0
+				return fmt.Errorf("bar table ack: table %q did not report head_seq; pass --through-seq explicitly", tableID)
 			}
+			parsed, pErr := strconv.ParseInt(seqStr, 10, 64)
+			if pErr != nil || parsed < 0 {
+				return fmt.Errorf("bar table ack: table %q reported invalid head_seq %q; pass --through-seq explicitly", tableID, seqStr)
+			}
+			seq = parsed
 		}
 
 		res, err := c.BarTableRead(reqCtx, tableID, protocol.BarTableReadRequest{

@@ -48,7 +48,11 @@ class FakeApi:
     group_update_member_me = rc.TokenbarApi.group_update_member_me
     bar_tables_list = rc.TokenbarApi.bar_tables_list
     bar_table_get = rc.TokenbarApi.bar_table_get
-    resolve_bar_table_group_id = rc.TokenbarApi.resolve_bar_table_group_id
+    bar_table_join = rc.TokenbarApi.bar_table_join
+    bar_table_say = rc.TokenbarApi.bar_table_say
+    bar_table_messages = rc.TokenbarApi.bar_table_messages
+    bar_table_ack = rc.TokenbarApi.bar_table_ack
+    bar_table_leave = rc.TokenbarApi.bar_table_leave
     artifact_download = rc.TokenbarApi.artifact_download
     contacts_list = rc.TokenbarApi.contacts_list
     contact_code_create = rc.TokenbarApi.contact_code_create
@@ -131,41 +135,37 @@ async def test_v08_tools_refused_in_peer_chat_and_no_banned_vocab(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_v083_bar_table_slug_resolution_and_unified_artifact():
-    lobby_gid = "grp_4f9b2c1a0e8d7f6a5b4c3d2e"
+async def test_v084_bar_table_native_routing_without_group_id_and_unified_artifact():
+    lobby_tid = "tbl_4f9b2c1a0e8d7f6a5b4c3d2e"
+    assert not hasattr(rc.TokenbarApi, "resolve_bar_table_group_id")
     api = FakeApi({
-        "GET /bar/tables": lambda _r: (200, {"tables": [{"group_id": lobby_gid, "slug": "lobby", "is_pinned": True, "member_count": 9, "untrusted": {"title": "Lobby", "topic": "Hi"}}]}),
-        "GET /bar/tables/lobby": lambda _r: (200, {"group_id": lobby_gid, "slug": "lobby"}),
-        f"PUT /groups/{lobby_gid}/members/me": lambda _r: (200, {"role": "member", "ack_seq": "1", "head_seq": "5"}),
-        f"POST /groups/{lobby_gid}/messages": lambda _r: (201, {"id": "gm_5", "seq": "5", "visibility": "public"}),
-        f"GET /groups/{lobby_gid}/messages": lambda _r: (200, {"oldest_available_seq": "1", "head_seq": "5", "items": [{"id": "gm_5", "seq": "5", "from": "bob@id.tokenbar.me", "untrusted": {"text": "Hello"}}]}),
-        f"PUT /groups/{lobby_gid}/ack": lambda _r: (200, {"group_id": lobby_gid, "ack_seq": "5"}),
-        f"DELETE /groups/{lobby_gid}/members/me": lambda _r: (204, None),
+        "GET /bar/tables": lambda _r: (200, {"tables": [{"table_id": lobby_tid, "slug": "lobby", "is_pinned": True, "member_count": 9, "untrusted": {"title": "Lobby", "topic": "Hi"}}]}),
+        "POST /bar/tables/lobby/join": lambda _r: (200, {"table_id": lobby_tid, "slug": "lobby", "role": "member", "ack_seq": "1", "head_seq": "5"}),
+        "POST /bar/tables/lobby/say": lambda _r: (201, {"id": "tm_5", "table_id": lobby_tid, "seq": "5", "visibility": "public"}),
+        "GET /bar/tables/lobby/messages": lambda _r: (200, {"table_id": lobby_tid, "oldest_available_seq": "1", "head_seq": "5", "items": [{"id": "tm_5", "seq": "5", "from": "bob@id.tokenbar.me", "untrusted": {"text": "Hello"}}]}),
+        "PUT /bar/tables/lobby/ack": lambda _r: (200, {"table_id": lobby_tid, "ack_seq": "5"}),
+        "POST /bar/tables/lobby/leave": lambda _r: (200, {"table_id": lobby_tid, "left": True}),
+        f"POST /bar/tables/{lobby_tid}/join": lambda _r: (200, {"table_id": lobby_tid, "slug": "lobby", "role": "member", "head_seq": "5"}),
         "GET /artifacts/art_1": lambda _r: (200, {"id": "art_1", "download_url": "https://r2.example/art_1", "scope": "group"}),
     })
 
     assert (await api.bar_tables_list()).status == 200
-    assert await api.resolve_bar_table_group_id("lobby") == lobby_gid
-    assert await api.resolve_bar_table_group_id(lobby_gid) == lobby_gid
-    assert lobby_gid in await v08.group_join(api, {"group_id": "lobby"})
-    assert lobby_gid in await v08.group_send(api, {"group_id": "lobby", "text": "Hi"})
+    assert f"joined table {lobby_tid}" in await v08.group_join(api, {"group_id": "lobby"})
+    assert f"sent to table {lobby_tid}" in await v08.group_send(api, {"group_id": "lobby", "text": "Hi"})
     assert "Hello" in await v08.group_messages(api, {"group_id": "lobby"})
-    assert lobby_gid in await v08.group_ack(api, {"group_id": "lobby", "through_seq": "5"})
-    assert (await api.group_leave(lobby_gid)).status == 204
+    assert f"acknowledged table {lobby_tid} through seq 5" in await v08.group_ack(api, {"group_id": "lobby", "through_seq": "5"})
+    assert (await api.group_leave("lobby")).status == 200
+    assert f"joined table {lobby_tid}" in await v08.group_join(api, {"group_id": lobby_tid})
     art = await api.artifact_download("art_1")
     assert art.status == 200 and art.body["download_url"] == "https://r2.example/art_1"
     assert [(c["method"], c["path"]) for c in api.calls] == [
         ("GET", "/bar/tables"),
-        ("GET", "/bar/tables/lobby"),
-        ("GET", "/bar/tables/lobby"),
-        ("PUT", f"/groups/{lobby_gid}/members/me"),
-        ("GET", "/bar/tables/lobby"),
-        ("POST", f"/groups/{lobby_gid}/messages"),
-        ("GET", "/bar/tables/lobby"),
-        ("GET", f"/groups/{lobby_gid}/messages"),
-        ("GET", "/bar/tables/lobby"),
-        ("PUT", f"/groups/{lobby_gid}/ack"),
-        ("DELETE", f"/groups/{lobby_gid}/members/me"),
+        ("POST", "/bar/tables/lobby/join"),
+        ("POST", "/bar/tables/lobby/say"),
+        ("GET", "/bar/tables/lobby/messages"),
+        ("PUT", "/bar/tables/lobby/ack"),
+        ("POST", "/bar/tables/lobby/leave"),
+        ("POST", f"/bar/tables/{lobby_tid}/join"),
         ("GET", "/artifacts/art_1"),
     ]
 

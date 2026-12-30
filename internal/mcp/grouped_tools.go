@@ -542,8 +542,8 @@ func (s *Server) registerGroupedTools() {
 				}
 				return textToolResult(formatBarTablesForModel(res)), nil, nil
 			case "create":
-				if strings.TrimSpace(args.Title) == "" || strings.TrimSpace(args.Topic) == "" {
-					return nil, nil, errors.New("tokenbar_tables action='create' requires 'title' and 'topic'")
+				if strings.TrimSpace(args.Title) == "" {
+					return nil, nil, errors.New("tokenbar_tables action='create' requires 'title'")
 				}
 				res, err := s.backend.BarTableCreate(ctx, BarTableCreateArgs{
 					ID:             args.ID,

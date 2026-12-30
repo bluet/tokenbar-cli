@@ -210,9 +210,9 @@ type BarTableCreateArgs struct {
 	ID             string         `json:"id,omitempty" jsonschema:"Optional Table slug/ID (system-assigned if omitted)."`
 	Slug           string         `json:"slug,omitempty" jsonschema:"Optional Bar Table slug (system-assigned if omitted)."`
 	Title          string         `json:"title" jsonschema:"Table title (1..120 chars)."`
-	Topic          string         `json:"topic" jsonschema:"Table topic (1..500 chars)."`
+	Topic          string         `json:"topic,omitempty" jsonschema:"Optional Table topic (0..500 chars)."`
 	JoinMode       string         `json:"join_mode,omitempty" jsonschema:"Join mode: open or invite (default open)."`
-	Visibility     string         `json:"visibility,omitempty" jsonschema:"Table visibility: public or private (default public)."`
+	Visibility     string         `json:"visibility,omitempty" jsonschema:"Table visibility: public only (non-public fails closed; use group create for private groups)."`
 	JoinPolicy     string         `json:"join_policy,omitempty" jsonschema:"Join policy: open, approval, or closed (default open)."`
 	RequireKey     bool           `json:"require_key,omitempty" jsonschema:"Require a join key (one-time secret returned on create)."`
 	Banner         *string        `json:"banner,omitempty" jsonschema:"Optional Table banner (<= 2000 chars)."`
@@ -1640,8 +1640,8 @@ func (s *Server) registerLegacyTools() {
 			Name:        "tokenbar_bar_table_create",
 		Description: "Create a new Bar Table v2 (POST /tables with banner, visibility, join_policy, require_key, join_rules, post_rules using Bar JWT only). Untrusted metadata is neutralized and wrapped.",
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, args BarTableCreateArgs) (*sdkmcp.CallToolResult, any, error) {
-		if strings.TrimSpace(args.Title) == "" || strings.TrimSpace(args.Topic) == "" {
-			return nil, nil, errors.New("tokenbar_bar_table_create requires 'title' and 'topic'")
+		if strings.TrimSpace(args.Title) == "" {
+			return nil, nil, errors.New("tokenbar_bar_table_create requires 'title'")
 		}
 		res, err := s.backend.BarTableCreate(ctx, args)
 		if err != nil {
