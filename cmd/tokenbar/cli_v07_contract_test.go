@@ -693,10 +693,9 @@ func TestBarTableSearchHistoryAckAutoResolveAndBeerWho(t *testing.T) {
 		}
 	}
 
-	// 2. Dropped/renamed commands rejected with exit 2: bar table say, bar table messages, bar table read, bar board post, bar bartender.
+	// 2. Dropped/renamed commands rejected with exit 2: bar table read, bar board post, bar bartender.
+	//    (Note: `bar table say` and `bar table messages` were restored in v0.8.4 for strict 2nd-layer Unix symmetry.)
 	for _, bad := range [][]string{
-		{"bar", "table", "say", "tbl_go", "hi", "--state-dir", stateDir},
-		{"bar", "table", "messages", "tbl_go", "--state-dir", stateDir},
 		{"bar", "table", "read", "tbl_go", "--state-dir", stateDir},
 		{"bar", "board", "post", "create", "general", "--state-dir", stateDir},
 		{"bar", "bartender", "who-is-here", "--state-dir", stateDir},

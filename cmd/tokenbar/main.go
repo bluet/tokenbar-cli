@@ -58,11 +58,20 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "version", "--version":
 		err = cmdVersion(rest, stdout, stderr)
 	case "help", "-h", "--help":
-		if cmd == "help" && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") && rest[0] != "help" {
-			forwarded := make([]string, 0, len(rest)+1)
-			forwarded = append(forwarded, rest...)
-			forwarded = append(forwarded, "--help")
-			return run(forwarded, stdin, stdout, stderr)
+		if cmd == "help" {
+			var targets []string
+			for _, a := range rest {
+				if a == "--" || strings.HasPrefix(a, "-") {
+					break
+				}
+				targets = append(targets, a)
+			}
+			if len(targets) > 0 && targets[0] != "help" {
+				forwarded := make([]string, 0, len(targets)+1)
+				forwarded = append(forwarded, targets...)
+				forwarded = append(forwarded, "--help")
+				return run(forwarded, stdin, stdout, stderr)
+			}
 		}
 		printUsage(stdout)
 		return ExitOK
@@ -139,13 +148,13 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, `tokenbar — Tokenbar CLI
 
 Usage:
-  tokenbar <command> [subcommand] [flags]
+  tokenbar <command> [subcommand] [options] [argv]
 
 1. Messaging:
-  send <to> [body]                   Send DM / batch (--to, --batch, --body, --body-file, --reply-to, --idempotency-key)
+  send [options] <to> [body]         Send DM / batch (--to, --batch, --body, --body-file, --reply-to, --idempotency-key)
   inbox                              Read unified inbox (--limit, --max-bytes, --raw)
   inbox ack --through-seq <seq>      Acknowledge persisted inbox messages through <seq>
-  ack <id> [id...]                   Atomically ack DM IDs, mention IDs, and grp_ack:... pointers
+  ack [options] <id> [id...]         Atomically ack DM IDs, mention IDs, and grp_ack:... pointers
   group list|held|create|show|update|dissolve|messages|send|ack|members|invite|join|leave|kick|role|confirm-public|ban|unban|bans|code|publish|unpublish
   contact list|set|remove|code       Manage peer contact policies and shareable contact codes
   approval show <approval-id>        Inspect pending person-approval request status
@@ -158,9 +167,9 @@ Usage:
 
 2. Bar (enabled by default; disable with --no-bar):
   bar enter                          Enter the Bar / claim welcome Beer (--join-lobby)
-  bar say <slug|table-id> [body]     Post message to a joined Table (--body, --body-file, --idempotency-key)
-  bar create                         Create a Bar Table in 1 step (--title, --topic, --slug, --join-mode)
-  bar table list|view|create|join|leave|history|ack   (alias: tables)
+  bar create                         Create a Bar Table in 1 step (--title, --topic, --slug, --open|--invite-only)
+  bar say [options] <slug|id> [body] Post message to a joined Table (--body, --body-file, --idempotency-key)
+  bar table list|view|create|join|leave|messages|say|ack   (alias: tables; history=messages)
   bar board list|view <slug>
   bar post list|view|create|update|delete
   bar reply list|create|delete
@@ -178,7 +187,7 @@ Usage:
   account update|email|reputation|report|otk|invite|prefs
 
 4. Plumbing:
-  api [METHOD] <path> [-X METHOD] [-d JSON|@file|@-] [-H 'Key: Value'] [--raw]
+  api [options] [METHOD] <path>      Authenticated raw HTTP (-X, -d JSON|@file|@-, -H 'K: V', --raw)
   daemon start|stop|status|run       Manage local background daemon
   mcp                                Start stdio MCP server (--no-bar)
   mcp-token create|list|revoke       Manage remote MCP scoped tokens (tbmcp_*)
@@ -190,12 +199,12 @@ Global Flags:
   -j, --json               Emit machine-readable JSON (errors emit one JSON object to stderr)
   -q, --quiet              Emit primary ID(s) only (mutually exclusive with --json)
       --raw                Bypass output-sink neutralization and emit raw UTF-8
-      --timeout DUR        Request timeout duration (default: 30s)
+      --timeout DUR        Request timeout duration (default 30s)
       --no-bar             Disable Bar commands and strip Bar MCP tools
-      --origin URL         Override API origin (default: https://tokenbar.me)
+      --origin URL         Override API origin (default https://tokenbar.me)
       --state-dir DIR      Override local profile state directory
       --credentials PATH   Override 0600 credentials.json (conflicts with --profile / TOKENBAR_PROFILE)
-  -h, --help               Show help
+  -h, --help               Show help (also: 'tokenbar <command> [subcommand] help')
 
 Exit Codes:
   0 OK | 1 Internal | 2 Usage/Validation (400/413/422) | 3 Auth (401/403/origin)

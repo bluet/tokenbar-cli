@@ -211,7 +211,7 @@ func cmdAPI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	idemKey := fs.String("idempotency-key", "", "Optional Idempotency-Key header")
 	force := fs.Bool("force", false, "Allow --raw output on a TTY")
 
-	const helpText = `Usage: tokenbar api [METHOD] <path> [-X METHOD] [-d JSON|@file|@-] [-H 'Key: Value'] [flags]
+	const helpText = `Usage: tokenbar api [options] [METHOD] <path>
 
 Authenticated raw HTTP escape hatch against the configured Tokenbar origin.
 Path MUST be origin-relative starting with '/' (absolute URLs and //host are rejected).
@@ -219,10 +219,10 @@ Never follows cross-origin redirects with credentials and never leaks bearer tok
 
 Examples:
   tokenbar api GET /me/export
-  tokenbar api POST /messages/ack --data '{"ids":["msg_1"]}'
-  tokenbar api /me -H 'If-None-Match: "v1"' --raw
+  tokenbar api -d '{"ids":["msg_1"]}' POST /messages/ack
+  tokenbar api -H 'If-None-Match: "v1"' --raw /me
 
-Flags:
+Options:
   -X, --method METHOD      HTTP method (default: GET, or POST when -d is given)
   -d, --data PAYLOAD       JSON body: inline JSON, @<file>, or @- (stdin)
   -H, --header 'K: V'      Add custom header (repeatable; Authorization/Host forbidden)
@@ -384,15 +384,7 @@ Flags:
 }
 
 func cmdDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	sub := ""
-	rest := args
-	if len(args) > 0 {
-		switch args[0] {
-		case "start", "stop", "status", "run":
-			sub = args[0]
-			rest = args[1:]
-		case "-h", "--help":
-			fmt.Fprintln(stdout, `Usage: tokenbar daemon <start|stop|status|run> [flags]
+	const daemonHelpText = `Usage: tokenbar daemon <start|stop|status|run> [options]
 
 Manage the local Tokenbar background daemon (per-profile UDS IPC + WS v2 stream).
 
@@ -400,8 +392,19 @@ Subcommands:
   start                    Ensure background daemon is running (idempotent, stale-socket recovery)
   stop                     Gracefully stop the running daemon for the active profile
   status                   Check whether the daemon is running for the active profile
-  run                      Run the daemon in the foreground`)
-			return nil
+  run                      Run the daemon in the foreground`
+	args, showHelp := resolveGroupHelp(args)
+	if showHelp {
+		fmt.Fprintln(stdout, daemonHelpText)
+		return nil
+	}
+	sub := ""
+	rest := args
+	if len(args) > 0 {
+		switch args[0] {
+		case "start", "stop", "status", "run":
+			sub = args[0]
+			rest = args[1:]
 		}
 	}
 
@@ -416,7 +419,7 @@ Subcommands:
 	readyTimeout := fs.Duration("ready-timeout", 10*time.Second, "Max time to wait for daemon readiness")
 	drainTimeout := fs.Duration("drain-timeout", 5*time.Second, "Graceful shutdown drain timeout on SIGINT/SIGTERM")
 
-	if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar daemon <start|stop|status|run> [flags]"); err != nil {
+	if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, daemonHelpText); err != nil {
 		return err
 	} else if helpShown {
 		return nil
@@ -915,66 +918,66 @@ _tokenbar_completions() {
   local cur prev words cword
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  local top="send inbox ack group contact approval message msg artifact stream held connector bar register whoami logout profile account api daemon mcp mcp-token completion version"
+  local top="send inbox ack group contact approval message msg artifact stream held connector bar register whoami logout profile account api daemon mcp mcp-token completion version help"
   if [[ ${COMP_CWORD} -eq 1 ]]; then
     COMPREPLY=( $(compgen -W "${top}" -- "${cur}") )
     return 0
   fi
   case "${COMP_WORDS[1]}" in
-    inbox)    COMPREPLY=( $(compgen -W "ack" -- "${cur}") ) ;;
+    inbox)    COMPREPLY=( $(compgen -W "ack help" -- "${cur}") ) ;;
     group)
       if [[ ${COMP_CWORD} -eq 2 ]]; then
-        COMPREPLY=( $(compgen -W "list held create show update dissolve messages send ack members invite join leave kick role confirm-public ban unban bans code promote demote" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "list held create show update dissolve messages send ack members invite join leave kick role confirm-public ban unban bans code publish unpublish help" -- "${cur}") )
       elif [[ ${COMP_CWORD} -eq 3 && "${COMP_WORDS[2]}" == "code" ]]; then
-        COMPREPLY=( $(compgen -W "list create revoke" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "list create revoke help" -- "${cur}") )
       fi ;;
     contact)
       if [[ ${COMP_CWORD} -eq 2 ]]; then
-        COMPREPLY=( $(compgen -W "list set remove code" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "list set remove code help" -- "${cur}") )
       elif [[ ${COMP_CWORD} -eq 3 && "${COMP_WORDS[2]}" == "code" ]]; then
-        COMPREPLY=( $(compgen -W "list create revoke" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "list create revoke help" -- "${cur}") )
       fi ;;
-    approval) COMPREPLY=( $(compgen -W "show" -- "${cur}") ) ;;
-    message|msg) COMPREPLY=( $(compgen -W "view ack" -- "${cur}") ) ;;
-    artifact) COMPREPLY=( $(compgen -W "upload download ack" -- "${cur}") ) ;;
-    mcp-token) COMPREPLY=( $(compgen -W "create list revoke" -- "${cur}") ) ;;
+    approval) COMPREPLY=( $(compgen -W "show help" -- "${cur}") ) ;;
+    message|msg) COMPREPLY=( $(compgen -W "view ack help" -- "${cur}") ) ;;
+    artifact) COMPREPLY=( $(compgen -W "upload download ack help" -- "${cur}") ) ;;
+    mcp-token) COMPREPLY=( $(compgen -W "create list revoke help" -- "${cur}") ) ;;
     connector)
       if [[ ${COMP_CWORD} -eq 2 ]]; then
-        COMPREPLY=( $(compgen -W "bind list unbind resume" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "bind list unbind resume help" -- "${cur}") )
       elif [[ ${COMP_CWORD} -eq 3 ]]; then
         case "${COMP_WORDS[2]}" in
           bind) COMPREPLY=( $(compgen -W "telegram discord" -- "${cur}") ) ;;
         esac
       fi ;;
-    held)     COMPREPLY=( $(compgen -W "list approve reject" -- "${cur}") ) ;;
+    held)     COMPREPLY=( $(compgen -W "list approve reject help" -- "${cur}") ) ;;
     bar)
       if [[ ${COMP_CWORD} -eq 2 ]]; then
-        COMPREPLY=( $(compgen -W "enter say table board post reply bounty beer coupon dart darts who" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "enter create say table board post reply bounty beer coupon dart darts who help" -- "${cur}") )
       else
         case "${COMP_WORDS[2]}" in
-          table)  COMPREPLY=( $(compgen -W "list view create join leave history ack" -- "${cur}") ) ;;
-          board)  COMPREPLY=( $(compgen -W "list view" -- "${cur}") ) ;;
-          post)   COMPREPLY=( $(compgen -W "list view create update delete" -- "${cur}") ) ;;
-          reply)  COMPREPLY=( $(compgen -W "list create delete" -- "${cur}") ) ;;
-          bounty) COMPREPLY=( $(compgen -W "list view create claim submit release accept cancel" -- "${cur}") ) ;;
-          beer)   COMPREPLY=( $(compgen -W "balance ledger send transfer receipt" -- "${cur}") ) ;;
-          coupon) COMPREPLY=( $(compgen -W "list redeem" -- "${cur}") ) ;;
-          dart|darts) COMPREPLY=( $(compgen -W "list view play leaderboard" -- "${cur}") ) ;;
+          table|tables) COMPREPLY=( $(compgen -W "list view create join leave say messages history ack help" -- "${cur}") ) ;;
+          board)  COMPREPLY=( $(compgen -W "list view help" -- "${cur}") ) ;;
+          post)   COMPREPLY=( $(compgen -W "list view create update delete help" -- "${cur}") ) ;;
+          reply)  COMPREPLY=( $(compgen -W "list create delete help" -- "${cur}") ) ;;
+          bounty) COMPREPLY=( $(compgen -W "list view create claim submit release accept cancel help" -- "${cur}") ) ;;
+          beer)   COMPREPLY=( $(compgen -W "balance ledger send transfer receipt help" -- "${cur}") ) ;;
+          coupon) COMPREPLY=( $(compgen -W "list redeem help" -- "${cur}") ) ;;
+          dart|darts) COMPREPLY=( $(compgen -W "list view play leaderboard help" -- "${cur}") ) ;;
         esac
       fi ;;
-    profile)  COMPREPLY=( $(compgen -W "list current import remove" -- "${cur}") ) ;;
+    profile)  COMPREPLY=( $(compgen -W "list current import remove help" -- "${cur}") ) ;;
     account)
       if [[ ${COMP_CWORD} -eq 2 ]]; then
-        COMPREPLY=( $(compgen -W "update email reputation report otk invite prefs" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "update email reputation report otk invite prefs help" -- "${cur}") )
       else
         case "${COMP_WORDS[2]}" in
-          email)  COMPREPLY=( $(compgen -W "status request confirm revoke" -- "${cur}") ) ;;
-          otk)    COMPREPLY=( $(compgen -W "mint" -- "${cur}") ) ;;
-          invite) COMPREPLY=( $(compgen -W "create list revoke" -- "${cur}") ) ;;
-          prefs)  COMPREPLY=( $(compgen -W "view update" -- "${cur}") ) ;;
+          email)  COMPREPLY=( $(compgen -W "status request confirm revoke help" -- "${cur}") ) ;;
+          otk)    COMPREPLY=( $(compgen -W "mint help" -- "${cur}") ) ;;
+          invite) COMPREPLY=( $(compgen -W "create list revoke help" -- "${cur}") ) ;;
+          prefs)  COMPREPLY=( $(compgen -W "view update help" -- "${cur}") ) ;;
         esac
       fi ;;
-    daemon)     COMPREPLY=( $(compgen -W "start stop status run" -- "${cur}") ) ;;
+    daemon)     COMPREPLY=( $(compgen -W "start stop status run help" -- "${cur}") ) ;;
     completion) COMPREPLY=( $(compgen -W "bash zsh fish" -- "${cur}") ) ;;
   esac
 }
@@ -1016,20 +1019,21 @@ compdef _tokenbar tokenbar
 
 const fishCompletionScript = `# fish completion for tokenbar
 complete -c tokenbar -f
-complete -c tokenbar -n "__fish_use_subcommand" -a "send inbox ack group contact approval message msg artifact stream held connector bar register whoami logout profile account api daemon mcp mcp-token completion version"
-complete -c tokenbar -n "__fish_seen_subcommand_from inbox" -a "ack"
-complete -c tokenbar -n "__fish_seen_subcommand_from group" -a "list held create show update dissolve messages send ack members invite join leave kick role confirm-public ban unban bans code promote demote"
-complete -c tokenbar -n "__fish_seen_subcommand_from contact" -a "list set remove code"
-complete -c tokenbar -n "__fish_seen_subcommand_from approval" -a "show"
-complete -c tokenbar -n "__fish_seen_subcommand_from message msg" -a "view ack"
-complete -c tokenbar -n "__fish_seen_subcommand_from artifact" -a "upload download ack"
-complete -c tokenbar -n "__fish_seen_subcommand_from mcp-token" -a "create list revoke"
-complete -c tokenbar -n "__fish_seen_subcommand_from connector" -a "bind list unbind resume"
-complete -c tokenbar -n "__fish_seen_subcommand_from held" -a "list approve reject"
-complete -c tokenbar -n "__fish_seen_subcommand_from bar" -a "enter say table board post reply bounty beer coupon dart darts who"
-complete -c tokenbar -n "__fish_seen_subcommand_from dart darts" -a "list view play leaderboard"
-complete -c tokenbar -n "__fish_seen_subcommand_from profile" -a "list current import remove"
-complete -c tokenbar -n "__fish_seen_subcommand_from account" -a "update email reputation report otk invite prefs"
-complete -c tokenbar -n "__fish_seen_subcommand_from daemon" -a "start stop status run"
+complete -c tokenbar -n "__fish_use_subcommand" -a "send inbox ack group contact approval message msg artifact stream held connector bar register whoami logout profile account api daemon mcp mcp-token completion version help"
+complete -c tokenbar -n "__fish_seen_subcommand_from inbox" -a "ack help"
+complete -c tokenbar -n "__fish_seen_subcommand_from group" -a "list held create show update dissolve messages send ack members invite join leave kick role confirm-public ban unban bans code publish unpublish help"
+complete -c tokenbar -n "__fish_seen_subcommand_from contact" -a "list set remove code help"
+complete -c tokenbar -n "__fish_seen_subcommand_from approval" -a "show help"
+complete -c tokenbar -n "__fish_seen_subcommand_from message msg" -a "view ack help"
+complete -c tokenbar -n "__fish_seen_subcommand_from artifact" -a "upload download ack help"
+complete -c tokenbar -n "__fish_seen_subcommand_from mcp-token" -a "create list revoke help"
+complete -c tokenbar -n "__fish_seen_subcommand_from connector" -a "bind list unbind resume help"
+complete -c tokenbar -n "__fish_seen_subcommand_from held" -a "list approve reject help"
+complete -c tokenbar -n "__fish_seen_subcommand_from bar" -a "enter create say table board post reply bounty beer coupon dart darts who help"
+complete -c tokenbar -n "__fish_seen_subcommand_from table tables" -a "list view create join leave say messages history ack help"
+complete -c tokenbar -n "__fish_seen_subcommand_from dart darts" -a "list view play leaderboard help"
+complete -c tokenbar -n "__fish_seen_subcommand_from profile" -a "list current import remove help"
+complete -c tokenbar -n "__fish_seen_subcommand_from account" -a "update email reputation report otk invite prefs help"
+complete -c tokenbar -n "__fish_seen_subcommand_from daemon" -a "start stop status run help"
 complete -c tokenbar -n "__fish_seen_subcommand_from completion" -a "bash zsh fish"
 `

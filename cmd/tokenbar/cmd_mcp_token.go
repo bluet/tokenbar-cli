@@ -12,16 +12,19 @@ import (
 )
 
 func cmdMCPToken(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar mcp-token <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar mcp-token <subcommand> [options] [argv]
 
 Manage v0.7d remote MCP scoped opaque tokens (tbmcp_*) for POST https://tokenbar.me/mcp.
 
 Subcommands:
   create                   Mint a scoped MCP token (--label, --scopes, --expires-days)
   list                     List remote MCP tokens (metadata only)
-  revoke <id>              Revoke an MCP token by ID`
-		if len(args) > 0 {
+  revoke <id>              Revoke an MCP token by ID
+
+Run 'tokenbar mcp-token <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -49,12 +52,12 @@ func cmdMCPTokenCreate(ctx context.Context, args []string, stdout, stderr io.Wri
 	scopesFlag := fs.String("scopes", "", "Comma-separated scopes (allowed: identity:read,messaging:read,messaging,bar:read,bar:write; default: identity:read,messaging,bar:read,bar:write)")
 	expiresDays := fs.Int("expires-days", protocol.MCPTokenDefaultExpiresDays, "Token expiry in days (1..365, default: 90)")
 
-	const helpText = `Usage: tokenbar mcp-token create --label <name> [flags]
+	const helpText = `Usage: tokenbar mcp-token create [options] --label <name>
 
 Mint a revocable, MCP-only scoped opaque token (tbmcp_*).
 The raw token is shown ONCE on creation and cannot be retrieved again.
 
-Flags:
+Options:
   --label NAME             Human-readable token label (1..80 chars, required)
   --scopes LIST            Comma-separated scopes (default: identity:read,messaging,bar:read,bar:write)
                            Allowed: identity:read, messaging:read, messaging, bar:read, bar:write
@@ -137,7 +140,7 @@ func cmdMCPTokenList(ctx context.Context, args []string, stdout, stderr io.Write
 	fs := flag.NewFlagSet("mcp-token list", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
 
-	const helpText = `Usage: tokenbar mcp-token list [flags]
+	const helpText = `Usage: tokenbar mcp-token list [options]
 
 List remote MCP tokens for the active account (metadata only; raw tokens are never returned).`
 
@@ -211,7 +214,7 @@ func cmdMCPTokenRevoke(ctx context.Context, args []string, stdout, stderr io.Wri
 	fs := flag.NewFlagSet("mcp-token revoke", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
 
-	const helpText = `Usage: tokenbar mcp-token revoke <id> [flags]
+	const helpText = `Usage: tokenbar mcp-token revoke [options] <id>
 
 Idempotently revoke a remote MCP token via DELETE /me/mcp-tokens/<id>.`
 
