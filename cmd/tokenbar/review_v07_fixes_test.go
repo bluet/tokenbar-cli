@@ -546,12 +546,12 @@ func TestFlagInjectionGroupHelpAndJSONBoolAliases(t *testing.T) {
 				GroupID: "grp_lobby00000001", Slug: "lobby", Visibility: "public", JoinMode: "open",
 				Untrusted: &protocol.UntrustedContent{Title: "Lobby", Topic: "Welcome"},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/groups/grp_lobby00000001/messages":
-			var req protocol.SendGroupMessageRequest
+		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables/lobby/say":
+			var req protocol.BarSayRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
-			barSayBody = req.Text
+			barSayBody = req.Body
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(protocol.GroupMessage{MessageID: "tm-1", GroupID: "grp_lobby00000001", Seq: "1", Untrusted: &protocol.UntrustedContent{Text: req.Text}})
+			_ = json.NewEncoder(w).Encode(protocol.BarTableMessage{ID: "tm-1", TableID: "tbl_lobby00000001", TableSeq: 1, Body: req.Body, Untrusted: &protocol.UntrustedContent{Text: req.Body}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -888,7 +888,7 @@ func TestNegativeExplicitSeqAckEmptySliceOTKRevokeAndRawAPI(t *testing.T) {
 				GroupID: "grp_pend00000001", Slug: "tbl-pend", Visibility: "public", JoinMode: "invite",
 				Untrusted: &protocol.UntrustedContent{Title: "Pending", Topic: "Approval"},
 			})
-		case r.Method == http.MethodPut && r.URL.Path == "/groups/grp_pend00000001/members/me":
+		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables/tbl-pend/join":
 			w.WriteHeader(joinStatus)
 			_, _ = io.WriteString(w, joinBody)
 		case r.Method == http.MethodGet && r.URL.Path == "/bar/bartender/who-is-here":

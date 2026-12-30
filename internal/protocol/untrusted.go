@@ -462,6 +462,11 @@ func SanitizeBarWelcome(w *BarWelcomeGuidance) *BarWelcomeGuidance {
 
 // SanitizeBarTableCard returns a copy of t with untrusted title, topic, banner, rules, and members neutralized.
 func SanitizeBarTableCard(t BarTableCard) BarTableCard {
+	// Strip internal engineering fields from Bar Table views.
+	t.GroupID = ""
+	t.ListingID = ""
+	t.VisibilityGen = 0
+	t.PublicFromSeq = nil
 	if t.Untrusted != nil {
 		u := *t.Untrusted
 		u.Title = Neutralize(u.Title)
@@ -491,19 +496,27 @@ func SanitizeBarTableCard(t BarTableCard) BarTableCard {
 	return t
 }
 
-// SanitizeBarTableSummary is a compatibility alias for SanitizeBarTableCard.
+// SanitizeBarTableSummary is a compatibility alias for BarTableCard.
 func SanitizeBarTableSummary(t BarTableSummary) BarTableSummary {
 	return SanitizeBarTableCard(t)
 }
 
-// SanitizeBarMyTableMembership returns a copy of t with its untrusted title neutralized.
+// SanitizeBarMyTableMembership returns a copy of t with its untrusted title neutralized and internal fields stripped.
 func SanitizeBarMyTableMembership(t BarMyTableMembership) BarMyTableMembership {
+	t.GroupID = ""
 	t.Title = Neutralize(t.Title)
+	if t.Untrusted != nil {
+		u := *t.Untrusted
+		u.Title = Neutralize(u.Title)
+		u.Topic = Neutralize(u.Topic)
+		t.Untrusted = &u
+	}
 	return t
 }
 
 // SanitizeBarTableMessage returns a copy of m with its untrusted body, sender, alias, and reactions neutralized.
 func SanitizeBarTableMessage(m BarTableMessage) BarTableMessage {
+	m.GroupID = ""
 	m.From = Neutralize(m.From)
 	m.Body = Neutralize(m.Body)
 	m.FromAlias = neutralizePtr(m.FromAlias)
@@ -563,8 +576,9 @@ func SanitizeContactInvite(inv ContactInvite) ContactInvite {
 	return inv
 }
 
-// SanitizeBarCreateTableResponse returns a copy of t with untrusted title, topic, banner, created_by, and rules neutralized.
+// SanitizeBarCreateTableResponse returns a copy of t with untrusted fields neutralized and internal group_id stripped.
 func SanitizeBarCreateTableResponse(t BarCreateTableResponse) BarCreateTableResponse {
+	t.GroupID = ""
 	t.Title = Neutralize(t.Title)
 	t.Topic = Neutralize(t.Topic)
 	t.CreatedBy = Neutralize(t.CreatedBy)
@@ -854,29 +868,39 @@ func WrapUntrustedBarMe(m BarMeResponse) string {
 }
 
 // WrapUntrustedTable wraps untrusted Bar table metadata in <untrusted_tokenbar_message>.
+// Always renders pure Bar Table identity (slug + table_id) and NEVER exposes group_id.
 func WrapUntrustedTable(t BarTableCard) string {
 	slug := t.ResolvedSlug()
-	gid := t.ResolvedGroupID()
+	if strings.HasPrefix(slug, "grp_") {
+		slug = ""
+	}
+	tableID := t.ResolvedTableID()
+	if strings.HasPrefix(tableID, "grp_") {
+		tableID = ""
+	}
+	rawTableID := t.TableID
+	if strings.HasPrefix(rawTableID, "grp_") {
+		rawTableID = ""
+	}
 	attrs := []string{
 		`kind="table"`,
 	}
 	if slug != "" {
 		attrs = append(attrs, fmt.Sprintf(`slug="%s"`, Attr(slug)))
 	}
-	if gid != "" {
-		attrs = append(attrs, fmt.Sprintf(`group_id="%s"`, Attr(gid)))
+	if tableID != "" && tableID != slug {
+		attrs = append(attrs, fmt.Sprintf(`table_id="%s"`, Attr(tableID)))
+	} else if rawTableID != "" {
+		attrs = append(attrs, fmt.Sprintf(`table_id="%s"`, Attr(rawTableID)))
 	}
 	idVal := slug
 	if idVal == "" {
-		idVal = gid
+		idVal = tableID
 	}
 	if idVal != "" {
 		attrs = append(attrs, fmt.Sprintf(`id="%s"`, Attr(idVal)))
 	}
 	attrs = append(attrs, fmt.Sprintf(`members="%d"`, t.MemberCount))
-	if t.Visibility != "" {
-		attrs = append(attrs, fmt.Sprintf(`visibility="%s"`, Attr(t.Visibility)))
-	}
 	if t.JoinMode != "" {
 		attrs = append(attrs, fmt.Sprintf(`join_mode="%s"`, Attr(t.JoinMode)))
 	}
@@ -894,14 +918,27 @@ func WrapUntrustedTable(t BarTableCard) string {
 }
 
 // WrapUntrustedMyTable wraps a joined Bar table membership in <untrusted_tokenbar_message>.
+// Always renders pure Bar Table identity (slug + table_id) and NEVER exposes group_id.
 func WrapUntrustedMyTable(t BarMyTableMembership) string {
 	attrs := []string{
 		`kind="table"`,
-		fmt.Sprintf(`id="%s"`, Attr(t.TableID)),
-		fmt.Sprintf(`role="%s"`, Attr(t.Role)),
-		fmt.Sprintf(`unread="%d"`, t.UnreadCount),
 	}
-	content := fmt.Sprintf("title: %s\nnotify: %s", OneLine(t.Title, 120), OneLine(t.Notify, 32))
+	if t.Slug != "" {
+		attrs = append(attrs, fmt.Sprintf(`slug="%s"`, Attr(t.Slug)))
+	}
+	if t.TableID != "" {
+		attrs = append(attrs, fmt.Sprintf(`table_id="%s"`, Attr(t.TableID)))
+	}
+	idVal := t.Slug
+	if idVal == "" {
+		idVal = t.TableID
+	}
+	attrs = append(attrs,
+		fmt.Sprintf(`id="%s"`, Attr(idVal)),
+		fmt.Sprintf(`role="%s"`, Attr(t.ResolvedRole())),
+		fmt.Sprintf(`unread="%d"`, t.UnreadCount),
+	)
+	content := fmt.Sprintf("title: %s\nnotify: %s", OneLine(t.PeerTitle(), 120), OneLine(t.Notify, 32))
 	return fmt.Sprintf("<%s %s>\n%s\n</%s>", untrustedTag, strings.Join(attrs, " "), Neutralize(content), untrustedTag)
 }
 
@@ -935,15 +972,32 @@ func WrapUntrustedTableMessage(m BarTableMessage) string {
 	return fmt.Sprintf("<%s %s>\n%s\n</%s>", untrustedTag, strings.Join(attrs, " "), Neutralize(content), untrustedTag)
 }
 
-// WrapUntrustedCreatedTable wraps untrusted metadata from POST /tables in <untrusted_tokenbar_message>.
+// WrapUntrustedCreatedTable wraps untrusted metadata from POST /bar/tables in <untrusted_tokenbar_message>.
+// Always renders pure Bar Table identity (slug + table_id) and NEVER exposes group_id.
 func WrapUntrustedCreatedTable(t BarCreateTableResponse) string {
 	attrs := []string{
 		`kind="table"`,
-		fmt.Sprintf(`id="%s"`, Attr(t.ID)),
-		fmt.Sprintf(`members="%d"`, t.MemberCount),
 	}
-	if t.Visibility != "" {
-		attrs = append(attrs, fmt.Sprintf(`visibility="%s"`, Attr(t.Visibility)))
+	if t.Slug != "" {
+		attrs = append(attrs, fmt.Sprintf(`slug="%s"`, Attr(t.Slug)))
+	}
+	tableID := t.TableID
+	if tableID == "" {
+		tableID = t.ID
+	}
+	if tableID != "" {
+		attrs = append(attrs, fmt.Sprintf(`table_id="%s"`, Attr(tableID)))
+	}
+	idVal := t.Slug
+	if idVal == "" {
+		idVal = tableID
+	}
+	attrs = append(attrs,
+		fmt.Sprintf(`id="%s"`, Attr(idVal)),
+		fmt.Sprintf(`members="%d"`, t.MemberCount),
+	)
+	if t.JoinMode != "" {
+		attrs = append(attrs, fmt.Sprintf(`join_mode="%s"`, Attr(t.JoinMode)))
 	}
 	if t.JoinPolicy != "" {
 		attrs = append(attrs, fmt.Sprintf(`join_policy="%s"`, Attr(t.JoinPolicy)))

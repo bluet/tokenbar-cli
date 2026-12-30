@@ -110,6 +110,11 @@ type boolFlag interface {
 // Everything after a literal "--" terminator remains positional in its original order.
 // Value flags (like --body) unconditionally consume the next argument even if it starts with '-'.
 func reorderFlagsFirst(fs *flag.FlagSet, args []string) ([]string, error) {
+	out, _, err := reorderFlagsFirstWithMeta(fs, args)
+	return out, err
+}
+
+func reorderFlagsFirstWithMeta(fs *flag.FlagSet, args []string) ([]string, bool, error) {
 	flags := make([]string, 0, len(args))
 	pos := make([]string, 0, len(args))
 	hasTerminator := false
@@ -154,7 +159,7 @@ func reorderFlagsFirst(fs *flag.FlagSet, args []string) ([]string, error) {
 			continue
 		}
 		if i+1 >= len(args) {
-			return nil, usageErrorf("flag needs an argument: %s", arg)
+			return nil, false, usageErrorf("flag needs an argument: %s", arg)
 		}
 		flags = append(flags, arg, args[i+1])
 		i++
@@ -165,13 +170,13 @@ func reorderFlagsFirst(fs *flag.FlagSet, args []string) ([]string, error) {
 		out = append(out, flags...)
 		out = append(out, "--")
 		out = append(out, pos...)
-		return out, nil
+		return out, true, nil
 	}
-	return append(flags, pos...), nil
+	return append(flags, pos...), false, nil
 }
 
 func parseArgsInterspersed(fs *flag.FlagSet, args []string) error {
-	reordered, err := reorderFlagsFirst(fs, args)
+	reordered, _, err := reorderFlagsFirstWithMeta(fs, args)
 	if err != nil {
 		return err
 	}
@@ -184,19 +189,147 @@ func parseArgsInterspersed(fs *flag.FlagSet, args []string) error {
 	return nil
 }
 
+func printLeafHelp(fs *flag.FlagSet, stdout io.Writer, helpText string) {
+	if helpText != "" {
+		fmt.Fprintln(stdout, helpText)
+	} else {
+		fs.SetOutput(stdout)
+		fs.Usage()
+	}
+}
+
+func isGlobalFlagName(name string) bool {
+	switch name {
+	case "origin", "bar-origin", "profile", "p", "state-dir", "credentials",
+		"json", "j", "quiet", "q", "raw", "no-bar", "no-color", "timeout", "allow-origin-override":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasNonGlobalFlagSet(fs *flag.FlagSet) bool {
+	found := false
+	fs.Visit(func(f *flag.Flag) {
+		if !isGlobalFlagName(f.Name) {
+			found = true
+		}
+	})
+	return found
+}
+
+// resolveGroupHelp handles `-h`, `--help`, and Unix `help [sub...]` at the entry of a
+// group command dispatcher.
+//   - If args starts with `-h` or `--help`, returns showOwnHelp=true.
+//   - If args starts with `help`:
+//       * Collects leading non-flag target tokens before any flag or `--`.
+//       * If at least one target exists and the first is not `help`, returns
+//         nextArgs = [target..., "--help"], showOwnHelp=false so the dispatcher
+//         forwards into that subcommand's help.
+//       * Otherwise returns showOwnHelp=true.
+//   - Otherwise returns args unchanged with showOwnHelp=false.
+func resolveGroupHelp(args []string) (nextArgs []string, showOwnHelp bool) {
+	if len(args) == 0 {
+		return args, false
+	}
+	switch args[0] {
+	case "-h", "--help":
+		return args, true
+	case "help":
+		var targets []string
+		for _, a := range args[1:] {
+			if a == "--" || strings.HasPrefix(a, "-") {
+				break
+			}
+			targets = append(targets, a)
+		}
+		if len(targets) == 0 || targets[0] == "help" {
+			return args, true
+		}
+		out := make([]string, 0, len(targets)+1)
+		out = append(out, targets...)
+		out = append(out, "--help")
+		return out, false
+	default:
+		return args, false
+	}
+}
+
+// resolveJoinModeFlags reconciles Unix boolean flags (--invite-only / --open) with the
+// explicit script flag (--join-mode open|invite), failing closed on any contradiction.
+func resolveJoinModeFlags(cmdName string, inviteOnly, openFlag bool, joinMode string, joinModeSet bool) (string, error) {
+	if inviteOnly && openFlag {
+		return "", usageErrorf("%s: --invite-only and --open are mutually exclusive", cmdName)
+	}
+	enumMode := strings.ToLower(strings.TrimSpace(joinMode))
+	if joinModeSet && enumMode != "open" && enumMode != "invite" {
+		return "", usageErrorf("%s: invalid --join-mode %q (expected open or invite)", cmdName, joinMode)
+	}
+	if !joinModeSet && enumMode != "" && enumMode != "open" && enumMode != "invite" {
+		return "", usageErrorf("%s: invalid --join-mode %q (expected open or invite)", cmdName, joinMode)
+	}
+	boolMode := ""
+	boolFlagName := ""
+	if inviteOnly {
+		boolMode = "invite"
+		boolFlagName = "invite-only"
+	} else if openFlag {
+		boolMode = "open"
+		boolFlagName = "open"
+	}
+	if boolMode != "" && enumMode != "" && boolMode != enumMode {
+		return "", usageErrorf("%s: conflicting join mode flags (--%s conflicts with --join-mode %s)", cmdName, boolFlagName, enumMode)
+	}
+	if boolMode != "" {
+		return boolMode, nil
+	}
+	return enumMode, nil
+}
+
+// resolveVisibilityFlags reconciles Unix boolean flags (--private / --public) with the
+// explicit script flag (--visibility private|public), failing closed on any contradiction.
+func resolveVisibilityFlags(cmdName string, privateFlag, publicFlag bool, visibility string, visibilitySet bool) (string, error) {
+	if privateFlag && publicFlag {
+		return "", usageErrorf("%s: --private and --public are mutually exclusive", cmdName)
+	}
+	enumVis := strings.ToLower(strings.TrimSpace(visibility))
+	if visibilitySet && enumVis != "private" && enumVis != "public" {
+		return "", usageErrorf("%s: invalid --visibility %q (expected private or public)", cmdName, visibility)
+	}
+	if !visibilitySet && enumVis != "" && enumVis != "private" && enumVis != "public" {
+		return "", usageErrorf("%s: invalid --visibility %q (expected private or public)", cmdName, visibility)
+	}
+	boolVis := ""
+	if privateFlag {
+		boolVis = "private"
+	} else if publicFlag {
+		boolVis = "public"
+	}
+	if boolVis != "" && enumVis != "" && boolVis != enumVis {
+		return "", usageErrorf("%s: conflicting visibility flags (--%s conflicts with --visibility %s)", cmdName, boolVis, enumVis)
+	}
+	if boolVis != "" {
+		return boolVis, nil
+	}
+	return enumVis, nil
+}
+
 func parseFlagsAndValidate(fs *flag.FlagSet, g *globalOpts, args []string, stdout io.Writer, helpText string) (helpShown bool, err error) {
 	fs.SetOutput(io.Discard)
-	if err := parseArgsInterspersed(fs, args); err != nil {
+	reordered, hasTerminator, err := reorderFlagsFirstWithMeta(fs, args)
+	if err != nil {
+		return false, err
+	}
+	if err := fs.Parse(reordered); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			if helpText != "" {
-				fmt.Fprintln(stdout, helpText)
-			} else {
-				fs.SetOutput(stdout)
-				fs.Usage()
-			}
+			printLeafHelp(fs, stdout, helpText)
 			return true, nil
 		}
-		return false, err
+		return false, usageErr(err.Error())
+	}
+	if !hasTerminator && fs.NArg() == 1 && fs.Arg(0) == "help" && !hasNonGlobalFlagSet(fs) {
+		printLeafHelp(fs, stdout, helpText)
+		return true, nil
 	}
 	if g != nil {
 		if err := g.validateOutputMode(); err != nil {
@@ -556,29 +689,55 @@ func (g *globalOpts) openClientWithTimeout(requireCreds bool, timeout time.Durat
 	})
 }
 
+func leadingNonFlagCount(tail []string) int {
+	n := 0
+	for n < len(tail) && !strings.HasPrefix(tail[n], "-") {
+		n++
+	}
+	return n
+}
+
 // subcommandPrefixLen returns how many leading subcommand tokens in tail must stay before
 // lifted global flags, stopping before any flag or "--" terminator.
 func subcommandPrefixLen(cmd string, tail []string) int {
 	if len(tail) == 0 || strings.HasPrefix(tail[0], "-") {
 		return 0
 	}
+	if cmd == "help" {
+		return leadingNonFlagCount(tail)
+	}
 	switch cmd {
 	case "inbox":
+		if tail[0] == "help" {
+			return leadingNonFlagCount(tail)
+		}
 		if tail[0] == "ack" {
 			return 1
 		}
 		return 0
 	case "message", "msg", "artifact", "mcp-token", "connector", "held", "profile", "auth", "approval":
+		if tail[0] == "help" {
+			return leadingNonFlagCount(tail)
+		}
 		return 1
-	case "group", "contact":
+	case "group", "groups", "contact":
+		if tail[0] == "help" {
+			return leadingNonFlagCount(tail)
+		}
 		if tail[0] == "code" {
 			if len(tail) >= 2 && !strings.HasPrefix(tail[1], "-") {
+				if tail[1] == "help" {
+					return leadingNonFlagCount(tail)
+				}
 				return 2
 			}
 			return 1
 		}
 		return 1
 	case "daemon":
+		if tail[0] == "help" {
+			return leadingNonFlagCount(tail)
+		}
 		switch tail[0] {
 		case "start", "stop", "status", "run":
 			return 1
@@ -586,9 +745,15 @@ func subcommandPrefixLen(cmd string, tail []string) int {
 			return 0
 		}
 	case "account":
+		if tail[0] == "help" {
+			return leadingNonFlagCount(tail)
+		}
 		switch tail[0] {
 		case "email", "otk", "invite", "prefs":
 			if len(tail) >= 2 && !strings.HasPrefix(tail[1], "-") {
+				if tail[1] == "help" {
+					return leadingNonFlagCount(tail)
+				}
 				return 2
 			}
 			return 1
@@ -596,9 +761,15 @@ func subcommandPrefixLen(cmd string, tail []string) int {
 			return 1
 		}
 	case "bar":
+		if tail[0] == "help" {
+			return leadingNonFlagCount(tail)
+		}
 		switch tail[0] {
-		case "table", "board", "post", "reply", "bounty", "beer", "coupon", "dart", "darts":
+		case "table", "tables", "board", "post", "reply", "bounty", "beer", "coupon", "dart", "darts":
 			if len(tail) >= 2 && !strings.HasPrefix(tail[1], "-") {
+				if tail[1] == "help" {
+					return leadingNonFlagCount(tail)
+				}
 				return 2
 			}
 			return 1
@@ -614,7 +785,7 @@ func isGroupCommandWithoutLeaf(cmd string, tail []string) bool {
 	switch cmd {
 	case "message", "msg", "artifact", "mcp-token", "connector", "held", "profile", "auth", "approval":
 		return len(tail) == 0
-	case "group", "contact":
+	case "group", "groups", "contact":
 		if len(tail) == 0 {
 			return true
 		}
@@ -639,7 +810,7 @@ func isGroupCommandWithoutLeaf(cmd string, tail []string) bool {
 		}
 		if len(tail) == 1 {
 			switch tail[0] {
-			case "table", "board", "post", "reply", "bounty", "beer", "coupon", "dart", "darts":
+			case "table", "tables", "board", "post", "reply", "bounty", "beer", "coupon", "dart", "darts":
 				return true
 			}
 		}
@@ -649,10 +820,9 @@ func isGroupCommandWithoutLeaf(cmd string, tail []string) bool {
 	}
 }
 
-// peelLeadingGlobalFlags lifts global flags passed before the subcommand so subcommand FlagSets parse them uniformly.
-// Lifted flags are inserted AFTER subcommand selector words (and after group/leaf -h/--help),
-// BEFORE trailing explicit flags (so trailing flags win), and BEFORE any literal "--" terminator.
-func peelLeadingGlobalFlags(args []string) (cmd string, rest []string, ok bool) {
+// splitLeadingGlobalFlags peels leading global options (like --json, --profile, --origin) from args,
+// returning the lifted flags and the remaining arguments starting at the first non-global token.
+func splitLeadingGlobalFlags(args []string) (lifted []string, rest []string) {
 	valueFlags := map[string]bool{
 		"profile":     true,
 		"p":           true,
@@ -673,7 +843,6 @@ func peelLeadingGlobalFlags(args []string) (cmd string, rest []string, ok bool) 
 		"allow-origin-override": true,
 	}
 
-	var lifted []string
 	i := 0
 	for i < len(args) {
 		arg := args[i]
@@ -703,11 +872,19 @@ func peelLeadingGlobalFlags(args []string) (cmd string, rest []string, ok bool) 
 		}
 		break
 	}
-	if i >= len(args) {
+	return lifted, args[i:]
+}
+
+// peelLeadingGlobalFlags lifts global flags passed before the subcommand so subcommand FlagSets parse them uniformly.
+// Lifted flags are inserted AFTER subcommand selector words (and after group/leaf -h/--help),
+// BEFORE trailing explicit flags (so trailing flags win), and BEFORE any literal "--" terminator.
+func peelLeadingGlobalFlags(args []string) (cmd string, rest []string, ok bool) {
+	lifted, rem := splitLeadingGlobalFlags(args)
+	if len(rem) == 0 {
 		return "", nil, false
 	}
-	cmd = args[i]
-	tail := args[i+1:]
+	cmd = rem[0]
+	tail := rem[1:]
 	if len(lifted) == 0 {
 		rest = make([]string, len(tail))
 		copy(rest, tail)
@@ -764,11 +941,11 @@ var knownValueFlags = map[string]bool{
 	"X": true, "method": true, "d": true, "data": true, "H": true, "header": true,
 	"host": true, "socket": true, "token-file": true, "lock-file": true,
 	"pid-file": true, "events": true, "after-seq": true, "wait": true,
-	"banner": true, "join-rules": true, "post-rules": true, "rules-json": true,
+	"rules-json": true,
 	"webhook-url": true, "inbound-tags": true, "at": true, "since": true,
 	"n": true, "limit": true, "max-body-bytes": true, "max-bytes": true,
 	"through-seq": true, "membership-gen": true, "up-to-epoch": true,
-	"id": true, "visibility": true, "join-policy": true, "replies-limit": true,
+	"id": true, "visibility": true, "replies-limit": true,
 	"reward-beer": true, "expires-in-hours": true, "claim-lease-hours": true,
 	"max-senders": true, "expires-in": true, "expires-days": true, "type": true,
 	"ready-timeout": true, "drain-timeout": true, "client": true,

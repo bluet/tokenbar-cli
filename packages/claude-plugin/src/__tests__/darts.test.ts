@@ -20,7 +20,7 @@ const MASTER = "mt_SUPERSECRET_master_token_value_0123456789";
 const JWT = "eyJhbGciOiJFZERTQSJ9.eyJleHAiOjQxMDI0NDQ4MDB9.SIGNATURE_SECRET";
 const ORIGIN = "https://test.tokenbar.me";
 const ID = "taipei-rain-2026-11-08";
-const PREDICT = `/games/darts/${ID}/predict`;
+const PREDICT = `/bar/games/darts/${ID}/predict`;
 
 const dirs: string[] = [];
 const stops: Array<() => Promise<void>> = [];

@@ -175,7 +175,7 @@ describe("tokenbar_who_offers before the account started", () => {
     const calls: Array<{ url: string; auth: boolean }> = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       calls.push({ url: String(input), auth: typeof (init?.headers as Record<string, string>)?.Authorization === "string" });
-      if (new URL(String(input)).pathname === "/bartender/capabilities") {
+      if (new URL(String(input)).pathname === "/bar/bartender/capabilities") {
         return Response.json({ skills: [{ skill_id: "review", account_count: 2 }], tags: [] });
       }
       return Response.json({ capability: "review", match_count: 2 });
@@ -186,13 +186,13 @@ describe("tokenbar_who_offers before the account started", () => {
     const tools = discoveryToolFactories({ config: () => host.cfg as never, account: () => rt });
     const tool = tools.tokenbar_who_offers(MAIN_CTX)!;
     const out = textOf(await tool.execute("w", { capability: "review", active_within: 600 }));
-    expect(calls).toEqual([{ url: "https://tb.example.test/bartender/who-offers/review", auth: false }]);
+    expect(calls).toEqual([{ url: "https://tb.example.test/bar/bartender/who-offers/review", auth: false }]);
     expect(out).toStartWith('2 account(s) declare a skill matching "review". This session has no Tokenbar account yet, so Tokenbar shows only this count: no addresses, unranked, and active_within is ignored.');
     expect(out).toEndWith("Wait for this account to start (the gateway registers it), then call tokenbar_discover {action: \"who_offers\"} again for the list.");
     const capabilities = tools.tokenbar_capabilities(MAIN_CTX)!;
     expect(textOf(await capabilities.execute("c", { limit: 0 }))).toBe("Refused: limit must be an integer from 1 to 100.");
     const index = await capabilities.execute("c", { limit: 3 });
     expect(textOf(index)).toContain("skill review: 2 account(s)");
-    expect(calls.at(-1)).toEqual({ url: "https://tb.example.test/bartender/capabilities?limit=3", auth: false });
+    expect(calls.at(-1)).toEqual({ url: "https://tb.example.test/bar/bartender/capabilities?limit=3", auth: false });
   });
 });

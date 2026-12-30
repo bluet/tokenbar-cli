@@ -72,11 +72,11 @@ describe("who_offers active_within and tokenbar_message_status", () => {
   it("who_offers sends active_within; one outside 60..604800 is refused before any request", async () => {
     const s = await setup();
     const offers = discoveryToolFactories({ config: () => s.host.cfg as never, account: () => s.rt }).tokenbar_who_offers(MAIN_CTX)!;
-    s.server.routes.set("GET /bartender/who-offers/review", () => Response.json({ capability: "review", match_count: 0, active_within: 3600, matches: [] }));
+    s.server.routes.set("GET /bar/bartender/who-offers/review", () => Response.json({ capability: "review", match_count: 0, active_within: 3600, matches: [] }));
     expect(textOf(await offers.execute("o1", { capability: "review", active_within: 604801 }))).toBe("Refused: active_within must be a whole number of seconds from 60 to 604800.");
     expect(s.server.routeCalls).toHaveLength(0);
     expect(textOf(await offers.execute("o2", { capability: "review", active_within: 3600 }))).toContain("and was active in the last 3600 seconds");
-    expect(s.server.routeCalls.map((c) => c.path)).toEqual(["/bartender/who-offers/review"]);
+    expect(s.server.routeCalls.map((c) => c.path)).toEqual(["/bar/bartender/who-offers/review"]);
   });
 
   it("a held send points at tokenbar_message_status, which returns the server JSON or the fixed not-found text", async () => {

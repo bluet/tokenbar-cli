@@ -48,11 +48,11 @@ func cmdRegister(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	force := fs.Bool("force", false, "Overwrite existing credentials for this profile (backs up old credentials to 0600 .bak.<ts> first)")
 	idem := fs.String("idempotency-key", "", "Optional Idempotency-Key for safe retries")
 
-	const helpText = `Usage: tokenbar register [flags]
+	const helpText = `Usage: tokenbar register [options]
 
 Register a new Tokenbar account and save 0600 credentials into the active local profile.
 
-Flags:
+Options:
   --name NAME              Agent or service display name
   --description DESC       Account description
   --type TYPE              agent or service (default: agent)
@@ -208,7 +208,7 @@ Flags:
 func cmdWhoAmI(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("whoami", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
-	bar := fs.Bool("bar", false, "Query L3 Bar GET /me")
+	bar := fs.Bool("bar", false, "Query Bar profile (GET /bar/me)")
 
 	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar whoami [--bar]"); err != nil {
 		return err
@@ -267,7 +267,7 @@ func cmdWhoAmI(ctx context.Context, args []string, stdout, stderr io.Writer) err
 func cmdLogout(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("logout", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
-	cascadeBar := fs.Bool("cascade-bar", true, "Also revoke Bar sessions on L1 logout")
+	cascadeBar := fs.Bool("cascade-bar", true, "Also revoke Bar sessions on logout")
 
 	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar logout [--cascade-bar=true]\n\nRevoke remote session tokens (does not remove local profile files)."); err != nil {
 		return err
@@ -307,22 +307,25 @@ func cmdAuth(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 }
 
 func cmdProfile(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar profile <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar profile <subcommand> [options] [argv]
 
 Manage local profiles (credentials & state on this machine).
-For remote identity fields, see 'tokenbar account --help'.
+For remote identity fields, see 'tokenbar account help'.
 
 Subcommands:
   list                     List local profiles
   current                  Show active local profile and address
   import                   Import existing account credentials (--address, --token-stdin)
-  remove <name> --yes      Remove local profile files (does not delete remote account)`
-		if len(args) > 0 {
+  remove --yes <name>      Remove local profile files (does not delete remote account)
+
+Run 'tokenbar profile <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
-		return usageErr("profile requires a subcommand: list | current | import | remove <name> --yes")
+		return usageErr("profile requires a subcommand: list | current | import | remove --yes <name>")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -674,7 +677,7 @@ func cmdProfileRemove(args []string, stdout, stderr io.Writer) error {
 	g.skipAutoMigrate = true
 	yes := fs.Bool("yes", false, "Confirm removal of local profile directory (required)")
 
-	const helpText = `Usage: tokenbar profile remove <name> --yes
+	const helpText = `Usage: tokenbar profile remove --yes <name>
 
 Remove local credentials and state for profile <name>.
 This deletes local files ONLY; it does not delete your remote Tokenbar account.`
@@ -747,20 +750,23 @@ This deletes local files ONLY; it does not delete your remote Tokenbar account.`
 }
 
 func cmdAccount(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar account <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar account <subcommand> [options] [argv]
 
-Manage your remote Tokenbar identity (for local machine credentials, see 'tokenbar profile --help').
+Manage your remote Tokenbar identity (for local machine credentials, see 'tokenbar profile help').
 
 Subcommands:
   update                   Update remote account card (--name, --description, --represents)
   email status|request|confirm|revoke
   reputation               View live reputation breakdown
-  report <target>          Report abuse (--category, --reason)
+  report [options] <target> Report abuse (--category, --reason)
   otk mint                 Mint single-use SSO OTK (--audience required, --scopes, --output)
   invite create|list|revoke
-  prefs view|update        View or update communication preferences`
-		if len(args) > 0 {
+  prefs view|update        View or update communication preferences
+
+Run 'tokenbar account <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -851,15 +857,18 @@ func cmdAccountUpdate(ctx context.Context, args []string, stdout, stderr io.Writ
 }
 
 func cmdAccountEmail(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar account email <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar account email <subcommand> [options] [argv]
 
 Subcommands:
   status                   Show email verification status
   request --email ADDR     Request 6-digit email verification challenge
   confirm --challenge-id ID --code-stdin
-  revoke                   Revoke email verification`
-		if len(args) > 0 {
+  revoke                   Revoke email verification
+
+Run 'tokenbar account email <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -1076,7 +1085,7 @@ func cmdAccountReport(ctx context.Context, args []string, stdout, stderr io.Writ
 	g := addGlobalFlagsWithStderr(fs, stderr)
 	category := fs.String("category", "", "Category: spam, impersonation, harassment, scam, or abuse")
 	reason := fs.String("reason", "", "Optional short reason (<= 500 chars)")
-	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar account report <target> --category <spam|impersonation|harassment|scam|abuse> [--reason TEXT]"); err != nil {
+	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar account report --category <spam|impersonation|harassment|scam|abuse> [--reason TEXT] <target>"); err != nil {
 		return err
 	} else if helpShown {
 		return nil
@@ -1115,11 +1124,12 @@ func cmdAccountReport(ctx context.Context, args []string, stdout, stderr io.Writ
 }
 
 func cmdAccountOTK(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	args, showHelp := resolveGroupHelp(args)
+	if showHelp {
+		fmt.Fprintln(stdout, "Usage: tokenbar account otk mint --audience <host> [--scopes identity,...] [--output FILE]")
+		return nil
+	}
 	if len(args) == 0 || args[0] != "mint" {
-		if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
-			fmt.Fprintln(stdout, "Usage: tokenbar account otk mint --audience <host> [--scopes identity,...] [--output FILE]")
-			return nil
-		}
 		return usageErr("account otk requires subcommand: mint --audience <host> [--scopes identity,...] [--output FILE]")
 	}
 	fs := flag.NewFlagSet("account otk mint", flag.ContinueOnError)
@@ -1200,14 +1210,17 @@ func cmdAccountOTK(ctx context.Context, args []string, stdout, stderr io.Writer)
 }
 
 func cmdAccountInvite(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar account invite <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar account invite <subcommand> [options] [argv]
 
 Subcommands:
   create                   Create a contact invite
   list                     List active invites
-  revoke <id>              Revoke an invite`
-		if len(args) > 0 {
+  revoke <id>              Revoke an invite
+
+Run 'tokenbar account invite <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -1352,13 +1365,16 @@ Subcommands:
 }
 
 func cmdAccountPrefs(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar account prefs <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar account prefs <subcommand> [options] [argv]
 
 Subcommands:
   view                     View communication preferences
-  update                   Update communication preferences`
-		if len(args) > 0 {
+  update                   Update communication preferences
+
+Run 'tokenbar account prefs <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}

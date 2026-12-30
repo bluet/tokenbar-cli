@@ -33,8 +33,9 @@ func isReaderTTY(r io.Reader) bool {
 var reArgvTelegramBotToken = regexp.MustCompile(`[0-9]{6,15}:[A-Za-z0-9_-]{20,}`)
 
 func cmdConnector(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar connector <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar connector <subcommand> [options] [argv]
 
 Manage v0.7c external BYO-bot connectors (Telegram and Discord).
 Bot tokens are NEVER accepted as CLI arguments or flags.
@@ -43,8 +44,10 @@ Subcommands:
   bind <telegram|discord>   Bind a bot connector (--token-stdin, --takeover)
   list                      List external connector bindings
   unbind <binding_id>       Unbind and tear down a connector binding
-  resume <binding_id>       Resume a paused connector binding`
-		if len(args) > 0 {
+  resume <binding_id>       Resume a paused connector binding
+
+Run 'tokenbar connector <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -145,13 +148,13 @@ func cmdConnectorBind(ctx context.Context, args []string, stdin io.Reader, stdou
 	tokenStdin := fs.Bool("token-stdin", false, "Read bot token from stdin (argv secrets are forbidden)")
 	takeover := fs.Bool("takeover", false, "Replace an existing webhook on this bot (Telegram: getUpdates bots cannot be auto-detected)")
 
-	const helpText = `Usage: tokenbar connector bind <telegram|discord> [flags]
+	const helpText = `Usage: tokenbar connector bind [options] <telegram|discord>
 
 Bind a BYO Telegram or Discord bot to the active Tokenbar account.
 The bot token is NEVER accepted via CLI arguments or --token flags; pass it via
 --token-stdin, piped stdin, or enter it at the hidden interactive prompt.
 
-Flags:
+Options:
   --token-stdin            Read bot token from stdin
   --takeover               Replace an existing webhook configured on the bot
                            (Telegram warning: getUpdates long-polling bots cannot be auto-detected)`
@@ -248,7 +251,7 @@ func cmdConnectorList(ctx context.Context, args []string, stdout, stderr io.Writ
 	fs := flag.NewFlagSet("connector list", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
 
-	const helpText = `Usage: tokenbar connector list [flags]
+	const helpText = `Usage: tokenbar connector list [options]
 
 List external connector bindings for the active account.`
 
@@ -319,7 +322,7 @@ func cmdConnectorUnbind(ctx context.Context, args []string, stdout, stderr io.Wr
 	fs := flag.NewFlagSet("connector unbind", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
 
-	const helpText = `Usage: tokenbar connector unbind <binding_id> [flags]
+	const helpText = `Usage: tokenbar connector unbind [options] <binding_id>
 
 Unbind and tear down an external connector binding via DELETE /me/connectors/<binding_id>.`
 
@@ -377,7 +380,7 @@ func cmdConnectorResume(ctx context.Context, args []string, stdout, stderr io.Wr
 	fs := flag.NewFlagSet("connector resume", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
 
-	const helpText = `Usage: tokenbar connector resume <binding_id> [flags]
+	const helpText = `Usage: tokenbar connector resume [options] <binding_id>
 
 Resume a paused external connector binding via POST /me/connectors/<binding_id>/resume.`
 

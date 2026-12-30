@@ -59,18 +59,17 @@ func TestADR001SingleOriginBarRoutesUsePlatformJWTDirectly(t *testing.T) {
 		case "/bar/tables":
 			_ = json.NewEncoder(w).Encode(protocol.BarTablesResponse{
 				Tables: []protocol.BarTableCard{{
-					GroupID:     "grp_lobby00000001",
+					TableID:     "tbl_lobby00000001",
 					Slug:        "lobby",
-					Visibility:  "public",
 					JoinMode:    "open",
 					MemberCount: 12,
 					IsPinned:    true,
 					Untrusted:   &protocol.UntrustedContent{Title: "Lobby", Topic: "Chat"},
 				}},
 			})
-		case "/groups/grp_lobby00000001/members/me":
-			if r.Method == http.MethodPut {
-				_ = json.NewEncoder(w).Encode(protocol.GroupJoinResponse{GroupID: "grp_lobby00000001", Status: "joined"})
+		case "/bar/tables/lobby/join":
+			if r.Method == http.MethodPost {
+				_ = json.NewEncoder(w).Encode(protocol.BarTableJoinResponse{TableID: "tbl_lobby00000001", Joined: true, Status: "joined"})
 			} else {
 				w.WriteHeader(http.StatusMethodNotAllowed)
 			}
@@ -138,7 +137,7 @@ func TestADR001SingleOriginBarRoutesUsePlatformJWTDirectly(t *testing.T) {
 	if strings.Contains(joined, "/bar/login") || strings.Contains(joined, "/bar/enter") {
 		t.Fatalf("ADR-001 unified v0.8.3 mode must not call retired /bar/login or /bar/enter (seen: %s)", joined)
 	}
-	for _, want := range []string{"GET /bar/me", "GET /bar/tables", "PUT /groups/grp_lobby00000001/members/me", "GET /bar/boards", "POST /bar/logout"} {
+	for _, want := range []string{"GET /bar/me", "GET /bar/tables", "POST /bar/tables/lobby/join", "GET /bar/boards", "POST /bar/logout"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing unified path %q in %s", want, joined)
 		}

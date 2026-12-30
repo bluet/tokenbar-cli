@@ -317,12 +317,12 @@ func TestExplicitStdinOnlyAndSafeBodyParsing(t *testing.T) {
 				GroupID: "grp_lobby00000001", Slug: "lobby", Visibility: "public", JoinMode: "open",
 				Untrusted: &protocol.UntrustedContent{Title: "Lobby", Topic: "Welcome"},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/groups/grp_lobby00000001/messages":
-			var req protocol.SendGroupMessageRequest
+		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables/lobby/say":
+			var req protocol.BarSayRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
-			sentBodies = append(sentBodies, req.Text)
+			sentBodies = append(sentBodies, req.Body)
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(protocol.GroupMessage{MessageID: "tmsg_1", GroupID: "grp_lobby00000001", Seq: "1", Untrusted: &protocol.UntrustedContent{Text: req.Text}})
+			_ = json.NewEncoder(w).Encode(protocol.BarTableMessage{ID: "tmsg_1", TableID: "tbl_lobby00000001", TableSeq: 1, Body: req.Body, Untrusted: &protocol.UntrustedContent{Text: req.Body}})
 		case r.Method == http.MethodPatch && r.URL.Path == "/bar/boards/general/posts/pst_1":
 			postUpdateCalls++
 			lastUpdateReq = protocol.BoardUpdatePostRequest{}
@@ -620,35 +620,29 @@ func TestBarTableSearchHistoryAckAutoResolveAndBeerWho(t *testing.T) {
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables/tbl_go":
 			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
-				GroupID:     "grp_go0000000001",
+				TableID:     "tbl_go0000000001",
 				Slug:        "tbl_go",
-				Visibility:  "public",
 				JoinMode:    "open",
+				HeadSeq:     "12",
 				MemberCount: 5,
 				Untrusted:   &protocol.UntrustedContent{Title: "Go", Topic: "Golang"},
 			})
-		case r.Method == http.MethodPut && r.URL.Path == "/groups/grp_go0000000001/members/me":
-			_ = json.NewEncoder(w).Encode(protocol.GroupJoinResponse{GroupID: "grp_go0000000001", Status: "joined"})
-		case r.Method == http.MethodDelete && r.URL.Path == "/groups/grp_go0000000001/members/me":
+		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables/tbl_go/join":
+			_ = json.NewEncoder(w).Encode(protocol.BarTableJoinResponse{TableID: "tbl_go0000000001", Joined: true, Status: "joined"})
+		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables/tbl_go/leave":
 			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodGet && r.URL.Path == "/groups/grp_go0000000001/messages":
-			senderBob := "bob@id.tokenbar.me"
-			_ = json.NewEncoder(w).Encode(protocol.GroupMessagesResponse{
-				GroupID:  "grp_go0000000001",
-				Messages: []protocol.GroupMessage{{MessageID: "tm_1", GroupID: "grp_go0000000001", Seq: "12", From: &senderBob, Untrusted: &protocol.UntrustedContent{Text: "hi"}}},
+		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables/tbl_go/messages":
+			_ = json.NewEncoder(w).Encode(protocol.BarTableMessagesResponse{
+				TableID:  "tbl_go0000000001",
+				Messages: []protocol.BarTableMessage{{ID: "tm_1", TableID: "tbl_go0000000001", TableSeq: 12, From: "bob@id.tokenbar.me", Body: "hi", Untrusted: &protocol.UntrustedContent{Text: "hi"}}},
 				HeadSeq:  "12",
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/groups/grp_go0000000001":
-			_ = json.NewEncoder(w).Encode(protocol.Group{
-				GroupID: "grp_go0000000001", HeadSeq: "12", AckSeq: "9", UnreadCount: 3,
-				Untrusted: &protocol.UntrustedContent{Title: "Go", Topic: "Golang"},
-			})
-		case r.Method == http.MethodPut && r.URL.Path == "/groups/grp_go0000000001/ack":
+		case r.Method == http.MethodPut && r.URL.Path == "/bar/tables/tbl_go/ack":
 			var ackBody protocol.GroupAckRequest
 			_ = json.NewDecoder(r.Body).Decode(&ackBody)
 			lastAckSeq = ackBody.ThroughSeq.String()
-			_ = json.NewEncoder(w).Encode(protocol.GroupAckResponse{
-				GroupID: "grp_go0000000001", AckSeq: ackBody.ThroughSeq, UnreadCount: 0,
+			_ = json.NewEncoder(w).Encode(protocol.BarTableReadResponse{
+				TableID: "tbl_go0000000001", AckSeq: ackBody.ThroughSeq, ReadSeq: 12, UnreadCount: 0,
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/bar/me":
 			_ = json.NewEncoder(w).Encode(protocol.BarMeResponse{
@@ -699,10 +693,9 @@ func TestBarTableSearchHistoryAckAutoResolveAndBeerWho(t *testing.T) {
 		}
 	}
 
-	// 2. Dropped/renamed commands rejected with exit 2: bar table say, bar table messages, bar table read, bar board post, bar bartender.
+	// 2. Dropped/renamed commands rejected with exit 2: bar table read, bar board post, bar bartender.
+	//    (Note: `bar table say` and `bar table messages` were restored in v0.8.4 for strict 2nd-layer Unix symmetry.)
 	for _, bad := range [][]string{
-		{"bar", "table", "say", "tbl_go", "hi", "--state-dir", stateDir},
-		{"bar", "table", "messages", "tbl_go", "--state-dir", stateDir},
 		{"bar", "table", "read", "tbl_go", "--state-dir", stateDir},
 		{"bar", "board", "post", "create", "general", "--state-dir", stateDir},
 		{"bar", "bartender", "who-is-here", "--state-dir", stateDir},

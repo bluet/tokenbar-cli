@@ -43,6 +43,8 @@ export interface SendOptions {
   readonly sleep?: (ms: number) => Promise<void>;
   /** per D49: an invite the recipient handed out, sent as the Tokenbar-Invite header. A secret: never logged. */
   readonly invite?: string;
+  /** Optional shareable contact code (tbc_...) sent in POST /messages JSON body. A secret: never logged. */
+  readonly contactCode?: string;
   /** "notice": the receiver never answers it automatically. Default: an ordinary message. */
   readonly kind?: "message" | "notice";
   /** Optional sender alias override (`null` forces canonical; omitted defaults to primary alias). */
@@ -176,6 +178,7 @@ export async function sendOne(api: TokenbarApi, to: string, text: string, part: 
         to,
         ...(hasFrom ? { from: opts.from } : {}),
         content: { body: text, format: opts.format ?? "markdown" },
+        ...(opts.contactCode !== undefined ? { contact_code: opts.contactCode } : {}),
         ...(opts.kind === "notice" ? { kind: "notice" } : {}),
         ...(opts.thread ?? {}),
       },

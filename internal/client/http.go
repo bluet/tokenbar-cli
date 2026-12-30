@@ -609,12 +609,11 @@ func (c *Client) VerifyOTK(ctx context.Context, req protocol.VerifyOTKRequest) (
 	return &out, nil
 }
 
-// BarLogin enters the L3 Bar:
-//   - In ADR-001 single-origin mode (default, v0.8.3+): Bar entry is automatic on the first authenticated
-//     /bar/* call (POST /bar/enter is retired -> 410 Gone). Calls GET /bar/me + GET /bar/tables to initialize
-//     the patron record and discover lobby's group_id, and optionally joins lobby via PUT /groups/{id}/members/me.
-//   - In legacy split-host mode (explicit distinct BarOrigin): 2-step OTK exchange (API POST /tokens -> Bar POST /login
-//     with ZERO Authorization header; Platform JWT NEVER sent to BarOrigin).
+// BarLogin enters the Bar:
+//   - In single-origin mode (default, v0.8.4+): Bar entry is automatic on the first authenticated
+//     /bar/* call. Calls GET /bar/me to initialize the patron record, and optionally
+//     joins lobby via POST /bar/tables/lobby/join.
+//   - In legacy split-host mode (explicit distinct BarOrigin): 2-step OTK exchange.
 func (c *Client) BarLogin(ctx context.Context, joinLobby bool) (*protocol.BarLoginResponse, error) {
 	_, barOrigin, unifiedBar, gen := c.originSnapshotWithGen()
 	if unifiedBar {
@@ -622,41 +621,24 @@ func (c *Client) BarLogin(ctx context.Context, joinLobby bool) (*protocol.BarLog
 		if err != nil {
 			return nil, err
 		}
-		var lobbyGroupID string
-		if tables, tErr := c.BarTables(ctx, BarTablesOptions{Limit: 20}); tErr == nil {
-			for _, tbl := range tables.Tables {
-				if strings.EqualFold(tbl.ResolvedSlug(), "lobby") {
-					lobbyGroupID = tbl.ResolvedGroupID()
-					break
-				}
-			}
-		}
-		if lobbyGroupID == "" && joinLobby {
-			if card, cErr := c.BarTable(ctx, "lobby"); cErr == nil {
-				lobbyGroupID = card.ResolvedGroupID()
-			}
-		}
 		lobbyJoined := false
-		if joinLobby && lobbyGroupID != "" {
-			if _, status, jErr := c.JoinGroup(ctx, lobbyGroupID, ""); jErr != nil {
+		if joinLobby {
+			if jRes, jErr := c.BarTableJoin(ctx, "lobby", ""); jErr != nil {
 				return nil, jErr
-			} else if status == http.StatusOK || status == http.StatusCreated {
+			} else if jRes != nil && jRes.Joined {
 				lobbyJoined = true
 			}
 		}
 		og := me.OG
 		nextSteps := map[string]string{
-			"tables": "GET /bar/tables",
-			"groups": "GET /groups",
-		}
-		if lobbyGroupID != "" {
-			nextSteps["lobby_join"] = "PUT /groups/" + lobbyGroupID + "/members/me"
-			nextSteps["lobby_messages"] = "GET /groups/" + lobbyGroupID + "/messages"
+			"tables":         "GET /bar/tables",
+			"groups":         "GET /groups",
+			"lobby_join":     "POST /bar/tables/lobby/join",
+			"lobby_messages": "GET /bar/tables/lobby/messages",
 		}
 		return &protocol.BarLoginResponse{
 			Address:      me.Address,
 			LobbyJoined:  lobbyJoined,
-			LobbyGroupID: lobbyGroupID,
 			Automatic:    true,
 			PatronNumber: me.PatronNumber,
 			OG:           &og,
@@ -810,35 +792,35 @@ func groupMessageToBarTableMessage(gid string, m protocol.GroupMessage) protocol
 	}
 }
 
-// BarMyTables lists the authenticated account's joined Groups/Tables via canonical GET /groups.
+// BarMyTables lists the authenticated account's joined Bar Tables via GET /bar/me/tables.
 func (c *Client) BarMyTables(ctx context.Context, unreadOnly bool) (*protocol.BarMyTablesResponse, error) {
-	res, err := c.ListGroups(ctx, 100, "")
-	if err != nil {
+	path := "/me/tables"
+	if unreadOnly {
+		path += "?unread_only=true"
+	}
+	var out protocol.BarMyTablesResponse
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
-	groups := res.AllGroups()
-	tables := make([]protocol.BarMyTableMembership, 0, len(groups))
-	for _, g := range groups {
-		if unreadOnly && g.UnreadCount <= 0 {
-			continue
-		}
-		gid := g.ResolvedID()
-		tables = append(tables, protocol.BarMyTableMembership{
-			TableID:        gid,
-			GroupID:        gid,
-			Title:          g.PeerTitle(),
-			Role:           g.Role,
-			Notify:         g.Notify,
-			MembershipGen:  1,
-			ReadSeq:        parseSeqInt64(g.AckSeq),
-			LastMessageSeq: parseSeqInt64(g.HeadSeq),
-			UnreadCount:    g.UnreadCount,
-		})
+	if out.Tables == nil {
+		out.Tables = []protocol.BarMyTableMembership{}
 	}
-	return &protocol.BarMyTablesResponse{Tables: tables}, nil
+	for i := range out.Tables {
+		out.Tables[i].GroupID = ""
+		if out.Tables[i].Title == "" {
+			out.Tables[i].Title = out.Tables[i].PeerTitle()
+		}
+		if out.Tables[i].Role == "" {
+			out.Tables[i].Role = out.Tables[i].ResolvedRole()
+		}
+		if out.Tables[i].LastMessageSeq == 0 && out.Tables[i].HeadSeq != "" {
+			out.Tables[i].LastMessageSeq = parseSeqInt64(out.Tables[i].HeadSeq)
+		}
+	}
+	return &out, nil
 }
 
-// BarSay posts a message to a Bar Table (by slug or group_id) via canonical POST /groups/{group_id}/messages.
+// BarSay posts a message to a Bar Table (by slug or table_id) via POST /bar/tables/{id}/say.
 func (c *Client) BarSay(ctx context.Context, tableID string, req protocol.BarSayRequest, idempotencyKey string) (*protocol.BarTableMessage, error) {
 	if req.Body == "" {
 		return nil, fmt.Errorf("%w: bar say requires non-empty body", ErrInvalidInput)
@@ -846,20 +828,48 @@ func (c *Client) BarSay(ctx context.Context, tableID string, req protocol.BarSay
 	if err := validateArtifactIDs(req.ArtifactIDs); err != nil {
 		return nil, fmt.Errorf("bar say: %w", err)
 	}
-	gid, err := c.ResolveBarTableGroupID(ctx, tableID)
+	tid, err := validatePathSegment("table_id", tableID)
 	if err != nil {
 		return nil, fmt.Errorf("bar say: %w", err)
 	}
-	gm, err := c.SendGroupMessage(ctx, gid, protocol.SendGroupMessageRequest{
-		Text:        req.Body,
-		InReplyTo:   req.ReplyTo,
-		ArtifactIDs: req.ArtifactIDs,
-	}, idempotencyKey)
-	if err != nil {
+	var headers map[string]string
+	if k := strings.TrimSpace(idempotencyKey); k != "" {
+		headers = map[string]string{"Idempotency-Key": k}
+	}
+	payload := map[string]any{
+		"text": req.Body,
+		"body": req.Body,
+	}
+	if req.Format != "" {
+		payload["format"] = req.Format
+	}
+	if req.ReplyTo != "" {
+		payload["in_reply_to"] = req.ReplyTo
+		payload["reply_to"] = req.ReplyTo
+	}
+	if len(req.ArtifactIDs) > 0 {
+		payload["artifact_ids"] = req.ArtifactIDs
+	}
+	path := "/tables/" + url.PathEscape(tid) + "/say"
+	var out protocol.BarTableMessage
+	if err := c.doBarAuth(ctx, http.MethodPost, path, headers, payload, &out, http.StatusCreated, http.StatusOK); err != nil {
 		return nil, err
 	}
-	out := groupMessageToBarTableMessage(gid, *gm)
-	if req.Format != "" {
+	out.GroupID = ""
+	if out.TableID == "" {
+		out.TableID = tid
+	}
+	if out.TableSeq == 0 && out.Seq != "" {
+		out.TableSeq = parseSeqInt64(out.Seq)
+	}
+	if out.Body == "" && out.Untrusted != nil {
+		if out.Untrusted.Text != "" {
+			out.Body = out.Untrusted.Text
+		} else if out.Untrusted.Body != "" {
+			out.Body = out.Untrusted.Body
+		}
+	}
+	if req.Format != "" && out.Format == "" {
 		out.Format = req.Format
 	}
 	return &out, nil
@@ -924,151 +934,176 @@ func (c *Client) barLogoutViaSingleOriginBarJWT(ctx context.Context) (*protocol.
 	return &out, nil
 }
 
-// BarTableCreate creates an L2 group via POST /groups and, when visibility is public (default),
-// promotes it as a public Bar Table via PUT /bar/tables/{group_id}.
+// BarTableCreate creates a public Bar Table in 1 step via POST /bar/tables.
+// Returns pure Bar Table identity (table_id + slug; never exposes group_id).
 func (c *Client) BarTableCreate(ctx context.Context, req protocol.BarCreateTableRequest, idempotencyKey string) (*protocol.BarCreateTableResponse, error) {
-	if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Topic) == "" {
-		return nil, fmt.Errorf("%w: bar table create requires non-empty title and topic", ErrInvalidInput)
-	}
 	vis := strings.ToLower(strings.TrimSpace(req.Visibility))
-	if vis == "" {
-		vis = "public"
+	if vis != "" && vis != "public" {
+		return nil, fmt.Errorf("%w: Bar Tables are always public; use 'tokenbar group create' for a private group", ErrInvalidInput)
 	}
-	joinMode := "invite"
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		return nil, fmt.Errorf("%w: bar table create requires non-empty title", ErrInvalidInput)
+	}
+	slug := strings.TrimSpace(req.Slug)
+	if slug == "" {
+		slug = strings.TrimSpace(req.ID)
+	}
+	joinMode := strings.ToLower(strings.TrimSpace(req.JoinMode))
+	if joinMode != "" && joinMode != "open" && joinMode != "invite" {
+		return nil, fmt.Errorf("%w: invalid join_mode %q (expected open or invite)", ErrInvalidInput, req.JoinMode)
+	}
 	jp := strings.ToLower(strings.TrimSpace(req.JoinPolicy))
-	if vis == "public" && (jp == "" || jp == "open") && !req.RequireKey {
-		joinMode = "open"
+	if jp != "" && jp != "open" && jp != "approval" && jp != "closed" && jp != "invite" {
+		return nil, fmt.Errorf("%w: invalid join_policy %q", ErrInvalidInput, req.JoinPolicy)
 	}
-	grp, err := c.CreateGroup(ctx, protocol.CreateGroupRequest{
-		Title:    req.Title,
-		Topic:    req.Topic,
-		JoinMode: joinMode,
-	}, idempotencyKey)
-	if err != nil {
+	if joinMode == "open" && (req.RequireKey || jp == "closed" || jp == "approval" || jp == "invite") {
+		return nil, fmt.Errorf("%w: contradictory admission options: join_mode='open' cannot be combined with require_key or join_policy=%q", ErrInvalidInput, req.JoinPolicy)
+	}
+	if joinMode == "" {
+		if req.RequireKey || jp == "approval" || jp == "closed" || jp == "invite" {
+			joinMode = "invite"
+		} else {
+			joinMode = "open"
+		}
+	}
+	topic := strings.TrimSpace(req.Topic)
+	payload := map[string]any{
+		"title":     title,
+		"join_mode": joinMode,
+	}
+	if topic != "" {
+		payload["topic"] = topic
+	}
+	if slug != "" {
+		payload["slug"] = slug
+	}
+	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
+	var card protocol.BarTableCard
+	if err := c.doBarAuth(ctx, http.MethodPost, "/tables", headers, payload, &card, http.StatusCreated, http.StatusOK); err != nil {
 		return nil, err
 	}
-	gid := grp.ResolvedID()
+	tableID := card.ResolvedTableID()
+	resSlug := card.Slug
+	if resSlug == "" {
+		resSlug = slug
+	}
+	idVal := tableID
+	if idVal == "" {
+		idVal = resSlug
+	}
 	out := &protocol.BarCreateTableResponse{
-		ID:          gid,
-		GroupID:     gid,
-		TableID:     gid,
-		Title:       grp.PeerTitle(),
-		Topic:       grp.PeerTopic(),
-		MemberCount: grp.MemberCount,
-		Visibility:  grp.Visibility,
-		JoinMode:    grp.JoinMode,
-		JoinPolicy:  req.JoinPolicy,
-		RequireKey:  req.RequireKey,
-		Banner:      req.Banner,
-		JoinRules:   req.JoinRules,
-		PostRules:   req.PostRules,
+		ID:          idVal,
+		TableID:     tableID,
+		Slug:        resSlug,
+		Title:       card.PeerTitle(),
+		Topic:       card.PeerTopic(),
+		MemberCount: card.MemberCount,
+		Visibility:  "public",
+		JoinMode:    card.JoinMode,
 	}
 	if out.Title == "" {
-		out.Title = req.Title
+		out.Title = title
 	}
 	if out.Topic == "" {
-		out.Topic = req.Topic
+		out.Topic = topic
 	}
 	if out.MemberCount == 0 {
 		out.MemberCount = 1
 	}
-	if out.Visibility == "" {
-		out.Visibility = vis
-	}
 	if out.JoinMode == "" {
 		out.JoinMode = joinMode
-	}
-	if vis == "public" {
-		promo, _, pErr := c.PromoteGroup(ctx, gid, &protocol.PromoteGroupRequest{
-			Slug:     strings.TrimSpace(req.ID),
-			JoinMode: joinMode,
-		}, "")
-		if pErr != nil {
-			return nil, pErr
-		}
-		if promo != nil {
-			out.Slug = promo.Slug
-			if promo.Visibility != "" {
-				out.Visibility = promo.Visibility
-			}
-			if promo.JoinMode != "" {
-				out.JoinMode = promo.JoinMode
-			}
-		}
 	}
 	return out, nil
 }
 
-// BarTableRead advances the caller's read watermark for a joined Table/Group via canonical PUT /groups/{group_id}/ack.
+// BarTableRead advances the caller's read watermark for a joined Bar Table via PUT /bar/tables/{id}/ack.
 func (c *Client) BarTableRead(ctx context.Context, tableID string, req protocol.BarTableReadRequest) (*protocol.BarTableReadResponse, error) {
 	if req.ThroughSeq < 0 {
-		return nil, fmt.Errorf("%w: bar table read requires through_seq >= 0", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: bar table ack requires through_seq >= 0", ErrInvalidInput)
 	}
-	gid, err := c.ResolveBarTableGroupID(ctx, tableID)
+	tid, err := validatePathSegment("table_id", tableID)
 	if err != nil {
-		return nil, fmt.Errorf("bar table read: %w", err)
+		return nil, fmt.Errorf("bar table ack: %w", err)
 	}
-	ackRes, err := c.AckGroup(ctx, gid, strconv.FormatInt(req.ThroughSeq, 10))
-	if err != nil {
+	body := map[string]any{
+		"through_seq": strconv.FormatInt(req.ThroughSeq, 10),
+	}
+	path := "/tables/" + url.PathEscape(tid) + "/ack"
+	var out protocol.BarTableReadResponse
+	if err := c.doBarAuth(ctx, http.MethodPut, path, nil, body, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
-	return &protocol.BarTableReadResponse{
-		GroupID:       gid,
-		TableID:       gid,
-		MembershipGen: req.MembershipGen,
-		AckSeq:        ackRes.AckSeq,
-		ReadSeq:       parseSeqInt64(ackRes.AckSeq),
-		UnreadCount:   ackRes.UnreadCount,
-	}, nil
+	out.GroupID = ""
+	if out.TableID == "" {
+		out.TableID = tid
+	}
+	if out.ReadSeq == 0 && out.AckSeq != "" {
+		out.ReadSeq = parseSeqInt64(out.AckSeq)
+	}
+	if out.MembershipGen == 0 {
+		out.MembershipGen = req.MembershipGen
+	}
+	return &out, nil
 }
 
-// BarTableGet fetches details for a single Bar Table via GET /bar/tables/{slug_or_group_id}.
+// BarTableGet fetches details for a single Bar Table via GET /bar/tables/{slug_or_table_id}.
 func (c *Client) BarTableGet(ctx context.Context, tableID string) (*protocol.BarTableCard, error) {
 	return c.BarTable(ctx, tableID)
 }
 
-// BarTableJoin joins a Bar Table (by slug or group_id) via canonical PUT /groups/{group_id}/members/me.
+// BarTableJoin joins a Bar Table (by slug or table_id) via POST /bar/tables/{id}/join.
 func (c *Client) BarTableJoin(ctx context.Context, tableID string, joinKey string) (*protocol.BarTableJoinResponse, error) {
-	gid, err := c.ResolveBarTableGroupID(ctx, tableID)
+	tid, err := validatePathSegment("table_id", tableID)
 	if err != nil {
 		return nil, fmt.Errorf("bar table join: %w", err)
 	}
-	res, status, err := c.JoinGroup(ctx, gid, joinKey)
+	var body any
+	if strings.TrimSpace(joinKey) != "" {
+		body = map[string]string{"invite_code": strings.TrimSpace(joinKey), "join_key": strings.TrimSpace(joinKey)}
+	}
+	path := "/tables/" + url.PathEscape(tid) + "/join"
+	var out protocol.BarTableJoinResponse
+	status, err := c.doBarAuthWithStatus(ctx, http.MethodPost, path, nil, body, &out, http.StatusOK, http.StatusCreated, http.StatusAccepted)
 	if err != nil {
 		return nil, err
 	}
-	out := &protocol.BarTableJoinResponse{
-		GroupID:    gid,
-		TableID:    gid,
-		ID:         gid,
-		Status:     res.Status,
-		ApprovalID: res.ApprovalID,
-		RequestID:  res.ApprovalID,
-		Joined:     status == http.StatusOK || status == http.StatusCreated,
+	out.GroupID = ""
+	if out.TableID == "" {
+		out.TableID = tid
+	}
+	if out.ID == "" {
+		out.ID = out.TableID
+	}
+	if status == http.StatusOK || status == http.StatusCreated {
+		out.Joined = true
 	}
 	if status == http.StatusAccepted && out.Status == "" {
 		out.Status = "awaiting_person"
 	}
-	return out, nil
+	return &out, nil
 }
 
-// BarTableLeave leaves a Bar Table (by slug or group_id) via canonical DELETE /groups/{group_id}/members/me.
+// BarTableLeave leaves a Bar Table (by slug or table_id) via POST /bar/tables/{id}/leave.
 func (c *Client) BarTableLeave(ctx context.Context, tableID string) (*protocol.BarTableLeaveResponse, error) {
-	gid, err := c.ResolveBarTableGroupID(ctx, tableID)
+	tid, err := validatePathSegment("table_id", tableID)
 	if err != nil {
 		return nil, fmt.Errorf("bar table leave: %w", err)
 	}
-	if err := c.LeaveGroup(ctx, gid); err != nil {
+	path := "/tables/" + url.PathEscape(tid) + "/leave"
+	var out protocol.BarTableLeaveResponse
+	if err := c.doBarAuth(ctx, http.MethodPost, path, nil, nil, &out, http.StatusOK, http.StatusNoContent); err != nil {
 		return nil, err
 	}
-	return &protocol.BarTableLeaveResponse{
-		GroupID: gid,
-		TableID: gid,
-		Left:    true,
-	}, nil
+	out.GroupID = ""
+	if out.TableID == "" {
+		out.TableID = tid
+	}
+	out.Left = true
+	return &out, nil
 }
 
-// BarTableHistoryOptions configures GET /groups/{group_id}/messages queries.
+// BarTableHistoryOptions configures GET /bar/tables/{id}/messages queries.
 type BarTableHistoryOptions struct {
 	AfterSeq  string
 	BeforeSeq string
@@ -1076,43 +1111,89 @@ type BarTableHistoryOptions struct {
 	Since     string
 }
 
-// BarTableHistory reads Table message history (by slug or group_id) via canonical GET /groups/{group_id}/messages.
+// BarTableHistory reads Table message history (by slug or table_id) via GET /bar/tables/{id}/messages.
 func (c *Client) BarTableHistory(ctx context.Context, tableID string, opts BarTableHistoryOptions) (*protocol.BarTableMessagesResponse, error) {
-	gid, err := c.ResolveBarTableGroupID(ctx, tableID)
+	tid, err := validatePathSegment("table_id", tableID)
 	if err != nil {
 		return nil, fmt.Errorf("bar table history: %w", err)
 	}
-	res, err := c.GetGroupMessages(ctx, gid, GroupMessagesOptions{
-		AfterSeq:  opts.AfterSeq,
-		BeforeSeq: opts.BeforeSeq,
-		Limit:     opts.Limit,
-	})
-	if err != nil {
+	q := url.Values{}
+	if strings.TrimSpace(opts.AfterSeq) != "" {
+		q.Set("after_seq", strings.TrimSpace(opts.AfterSeq))
+	}
+	if strings.TrimSpace(opts.BeforeSeq) != "" {
+		q.Set("before_seq", strings.TrimSpace(opts.BeforeSeq))
+	}
+	if opts.Limit > 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	if strings.TrimSpace(opts.Since) != "" {
+		q.Set("since", strings.TrimSpace(opts.Since))
+	}
+	path := "/tables/" + url.PathEscape(tid) + "/messages"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var raw struct {
+		TableID            string                     `json:"table_id,omitempty"`
+		Slug               string                     `json:"slug,omitempty"`
+		Items              []protocol.BarTableMessage `json:"items,omitempty"`
+		Messages           []protocol.BarTableMessage `json:"messages,omitempty"`
+		HeadSeq            protocol.SeqString         `json:"head_seq,omitempty"`
+		OldestAvailableSeq protocol.SeqString         `json:"oldest_available_seq,omitempty"`
+		NextSeq            int64                      `json:"next_seq,omitempty"`
+		HasMore            bool                       `json:"has_more,omitempty"`
+		NextCursor         *string                    `json:"next_cursor,omitempty"`
+	}
+	if err := c.doBarAuth(ctx, http.MethodGet, path, nil, nil, &raw, http.StatusOK); err != nil {
 		return nil, err
 	}
-	items := res.AllMessages()
-	msgs := make([]protocol.BarTableMessage, len(items))
+	msgs := raw.Messages
+	if len(msgs) == 0 && len(raw.Items) > 0 {
+		msgs = raw.Items
+	}
+	if msgs == nil {
+		msgs = []protocol.BarTableMessage{}
+	}
+	resolvedTID := raw.TableID
+	if resolvedTID == "" {
+		resolvedTID = tid
+	}
 	var maxSeq int64
-	for i, m := range items {
-		bm := groupMessageToBarTableMessage(gid, m)
-		msgs[i] = bm
-		if bm.TableSeq > maxSeq {
-			maxSeq = bm.TableSeq
+	for i := range msgs {
+		msgs[i].GroupID = ""
+		if msgs[i].TableID == "" {
+			msgs[i].TableID = resolvedTID
+		}
+		if msgs[i].TableSeq == 0 && msgs[i].Seq != "" {
+			msgs[i].TableSeq = parseSeqInt64(msgs[i].Seq)
+		}
+		if msgs[i].Body == "" && msgs[i].Untrusted != nil {
+			if msgs[i].Untrusted.Text != "" {
+				msgs[i].Body = msgs[i].Untrusted.Text
+			} else if msgs[i].Untrusted.Body != "" {
+				msgs[i].Body = msgs[i].Untrusted.Body
+			}
+		}
+		if msgs[i].TableSeq > maxSeq {
+			maxSeq = msgs[i].TableSeq
 		}
 	}
-	nextSeq := maxSeq
+	nextSeq := raw.NextSeq
 	if nextSeq == 0 {
-		nextSeq = parseSeqInt64(res.HeadSeq)
+		nextSeq = maxSeq
+	}
+	if nextSeq == 0 {
+		nextSeq = parseSeqInt64(raw.HeadSeq)
 	}
 	return &protocol.BarTableMessagesResponse{
-		GroupID:            gid,
-		TableID:            gid,
+		TableID:            resolvedTID,
 		Messages:           msgs,
-		HeadSeq:            res.HeadSeq,
-		OldestAvailableSeq: res.OldestAvailableSeq,
+		HeadSeq:            raw.HeadSeq,
+		OldestAvailableSeq: raw.OldestAvailableSeq,
 		NextSeq:            nextSeq,
-		HasMore:            res.HasMore,
-		NextCursor:         res.NextCursor,
+		HasMore:            raw.HasMore,
+		NextCursor:         raw.NextCursor,
 	}, nil
 }
 

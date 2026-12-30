@@ -248,13 +248,24 @@ func runConsolidated16ToolsRoundTrip(t *testing.T, srv *mcp.Server, ackedIDs *[]
 		t.Fatalf("tokenbar_bar(beer_transfer_get) unexpected: %s", beerRec)
 	}
 
-	// 7. tokenbar_tables (list public + mine, create, read, say).
+	// 7. tokenbar_tables (list public + mine, create, messages, read [alias of messages — MUST NOT ack], ack, say).
 	callOK("tokenbar_tables", map[string]any{"action": "list"})
 	callOK("tokenbar_tables", map[string]any{"action": "list", "mine": true})
-	callOK("tokenbar_tables", map[string]any{"action": "create", "title": "Security Room", "topic": "Hardening"})
-	readText := callOK("tokenbar_tables", map[string]any{"action": "read", "table_id": "table-calm-owl-1a2b", "membership_gen": 1, "through_seq": 6})
-	if !strings.Contains(readText, `"read_seq": 6`) {
-		t.Fatalf("tokenbar_tables(read) unexpected: %s", readText)
+	createText := callOK("tokenbar_tables", map[string]any{"action": "create", "title": "Security Room", "topic": "Hardening"})
+	if strings.Contains(createText, "group_id") {
+		t.Fatalf("tokenbar_tables(create) leaked group_id: %s", createText)
+	}
+	msgsText := callOK("tokenbar_tables", map[string]any{"action": "messages", "table_id": "table-calm-owl-1a2b"})
+	if !strings.Contains(msgsText, "tmsg_6") || strings.Contains(msgsText, "<system>read") {
+		t.Fatalf("tokenbar_tables(messages) unexpected: %s", msgsText)
+	}
+	readText := callOK("tokenbar_tables", map[string]any{"action": "read", "table_id": "table-calm-owl-1a2b"})
+	if !strings.Contains(readText, "tmsg_6") || strings.Contains(readText, `"read_seq"`) {
+		t.Fatalf("tokenbar_tables(read) MUST read messages and NOT advance ack watermark: %s", readText)
+	}
+	ackText := callOK("tokenbar_tables", map[string]any{"action": "ack", "table_id": "table-calm-owl-1a2b", "through_seq": 6})
+	if !strings.Contains(ackText, `"read_seq": 6`) {
+		t.Fatalf("tokenbar_tables(ack) unexpected: %s", ackText)
 	}
 	callOK("tokenbar_tables", map[string]any{"action": "say", "table_id": "lobby", "body": "cheers!"})
 	callErr("tokenbar_tables", map[string]any{"action": "say", "table_id": "lobby"}, "requires 'table_id' and 'body'")

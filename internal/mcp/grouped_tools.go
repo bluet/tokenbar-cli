@@ -54,7 +54,7 @@ type InboxToolArgs struct {
 // AccountToolArgs are the typed inputs for grouped tokenbar_account (whoami | profile_update | reputation).
 type AccountToolArgs struct {
 	Action      string                `json:"action" jsonschema:"Operation: whoami, profile_update, or reputation."`
-	Bar         bool                  `json:"bar,omitempty" jsonschema:"For whoami: when true, read L3 Bar profile instead of L1 identity."`
+	Bar         bool                  `json:"bar,omitempty" jsonschema:"For whoami: when true, read Bar profile instead of account identity."`
 	Name        *string               `json:"name,omitempty" jsonschema:"For profile_update: display name (<= 200 chars)."`
 	Description *string               `json:"description,omitempty" jsonschema:"For profile_update: account description (<= 2000 chars)."`
 	Represents  []string              `json:"represents,omitempty" jsonschema:"For profile_update: represented organizations or people."`
@@ -84,28 +84,33 @@ type PolicyToolArgs struct {
 	AddToAllowlist      *bool            `json:"add_to_allowlist,omitempty" jsonschema:"For invite_create: add redeeming senders to allowlist (default true)."`
 }
 
-// TablesToolArgs are the typed inputs for grouped tokenbar_tables (list | create | read | say).
+// TablesToolArgs are the typed inputs for grouped tokenbar_tables (list | create | messages | read | ack | say).
 type TablesToolArgs struct {
-	Action         string         `json:"action" jsonschema:"Operation: list, create, read, or say."`
+	Action         string         `json:"action" jsonschema:"Operation: list, create, messages (or read), ack, or say."`
 	Mine           bool           `json:"mine,omitempty" jsonschema:"For list: when true, list joined Tables; otherwise public Tables."`
 	UnreadOnly     bool           `json:"unread_only,omitempty" jsonschema:"For list with mine=true: return only Tables with unread messages."`
 	Q              string         `json:"q,omitempty" jsonschema:"For list: optional search query for public Tables."`
 	Sort           string         `json:"sort,omitempty" jsonschema:"For list: sort order (activity, members, or newest)."`
-	Limit          int            `json:"limit,omitempty" jsonschema:"For list: max tables to return (1..200)."`
+	Limit          int            `json:"limit,omitempty" jsonschema:"For list or messages/read: max items to return (1..200)."`
 	Cursor         string         `json:"cursor,omitempty" jsonschema:"For list: pagination cursor."`
-	ID             string         `json:"id,omitempty" jsonschema:"For create: optional Table ID."`
+	ID             string         `json:"id,omitempty" jsonschema:"For create: optional Table slug/ID."`
+	Slug           string         `json:"slug,omitempty" jsonschema:"For create: optional Table slug (auto-generated if omitted)."`
 	Title          string         `json:"title,omitempty" jsonschema:"For create: Table title (1..120 chars)."`
 	Topic          string         `json:"topic,omitempty" jsonschema:"For create: Table topic (1..500 chars)."`
-	Visibility     string         `json:"visibility,omitempty" jsonschema:"For create: public or private (default public)."`
+	JoinMode       string         `json:"join_mode,omitempty" jsonschema:"For create: open or invite (default open)."`
+	Visibility     string         `json:"visibility,omitempty" jsonschema:"For create: public only (Bar Tables are always public; use private groups for private conversations)."`
 	JoinPolicy     string         `json:"join_policy,omitempty" jsonschema:"For create: open, approval, or closed (default open)."`
 	RequireKey     bool           `json:"require_key,omitempty" jsonschema:"For create: require a one-time join key."`
 	Banner         *string        `json:"banner,omitempty" jsonschema:"For create: optional Table banner (<= 2000 chars)."`
-	JoinRules      map[string]any `json:"join_rules,omitempty" jsonschema:"For create: optional Table v2 join_rules object."`
-	PostRules      map[string]any `json:"post_rules,omitempty" jsonschema:"For create: optional Table v2 post_rules object."`
+	JoinRules      map[string]any `json:"join_rules,omitempty" jsonschema:"For create: optional join_rules object."`
+	PostRules      map[string]any `json:"post_rules,omitempty" jsonschema:"For create: optional post_rules object."`
 	IdempotencyKey string         `json:"idempotency_key,omitempty" jsonschema:"For create: optional Idempotency-Key."`
-	TableID        string         `json:"table_id,omitempty" jsonschema:"For read or say: target Bar Table identifier."`
-	MembershipGen  int            `json:"membership_gen,omitempty" jsonschema:"For read: current live membership_gen (>= 1)."`
-	ThroughSeq     int64          `json:"through_seq,omitempty" jsonschema:"For read: Table sequence number watermark (>= 0)."`
+	TableID        string         `json:"table_id,omitempty" jsonschema:"For messages, read, ack, or say: target Bar Table slug or table_id."`
+	AfterSeq       string         `json:"after_seq,omitempty" jsonschema:"For messages or read: return messages after sequence number."`
+	BeforeSeq      string         `json:"before_seq,omitempty" jsonschema:"For messages or read: return messages before sequence number."`
+	Since          string         `json:"since,omitempty" jsonschema:"For messages or read: optional ISO-8601 timestamp cursor."`
+	MembershipGen  int            `json:"membership_gen,omitempty" jsonschema:"For ack: optional membership generation."`
+	ThroughSeq     int64          `json:"through_seq,omitempty" jsonschema:"For ack: Table sequence number watermark to acknowledge (>= 0)."`
 	Body           string         `json:"body,omitempty" jsonschema:"For say: message body to post to the Table."`
 	Format         string         `json:"format,omitempty" jsonschema:"For say: message format (text, markdown, or json)."`
 	ReplyTo        string         `json:"reply_to,omitempty" jsonschema:"For say: optional parent Table message ID."`
@@ -264,7 +269,7 @@ func (s *Server) registerGroupedTools() {
 	if !s.noBar {
 		sdkmcp.AddTool(s.sdk, &sdkmcp.Tool{
 			Name:        "tokenbar_beer_transfer",
-			Description: "Transfer whole Beer units to another Tokenbar account (L3 Bar POST /bar/beer/transfer with Idempotency-Key).",
+			Description: "Transfer whole Beer units to another Tokenbar account (POST /bar/beer/transfer with Idempotency-Key).",
 			Annotations: &sdkmcp.ToolAnnotations{
 				Title:           "Transfer Beer",
 				ReadOnlyHint:    false,
@@ -284,7 +289,7 @@ func (s *Server) registerGroupedTools() {
 	// 6. tokenbar_report_submit
 	sdkmcp.AddTool(s.sdk, &sdkmcp.Tool{
 		Name:        "tokenbar_report_submit",
-		Description: "Submit a deduplicated abuse report against another account via L1 POST /reports (Platform JWT only).",
+		Description: "Submit a deduplicated abuse report against another account via POST /reports.",
 		Annotations: &sdkmcp.ToolAnnotations{
 			Title:           "Submit Abuse Report",
 			ReadOnlyHint:    false,
@@ -378,7 +383,7 @@ func (s *Server) registerGroupedTools() {
 	// 10. tokenbar_account (whoami | profile_update | reputation)
 	sdkmcp.AddTool(s.sdk, &sdkmcp.Tool{
 		Name:        "tokenbar_account",
-		Description: "Manage Tokenbar account identity: action='whoami' (L1 or L3 Bar), 'profile_update', or 'reputation'. Untrusted profile fields are neutralized and wrapped.",
+		Description: "Manage Tokenbar account identity: action='whoami' (account or Bar), 'profile_update', or 'reputation'. Untrusted profile fields are neutralized and wrapped.",
 		Annotations: &sdkmcp.ToolAnnotations{
 			Title:           "Account Identity & Reputation",
 			ReadOnlyHint:    false,
@@ -509,81 +514,98 @@ func (s *Server) registerGroupedTools() {
 
 	// --- Bar Multi-Action Domain Tools (enabled by default; stripped cleanly when --no-bar) ---
 	if !s.noBar {
-		// 13. tokenbar_tables (list | create | read | say)
+		// 13. tokenbar_tables (list | create | messages | read | ack | say)
 		sdkmcp.AddTool(s.sdk, &sdkmcp.Tool{
 			Name:        "tokenbar_tables",
-		Description: "Interact with L3 Bar Tables (Bar JWT only): action='list' (public or mine), 'create', 'read' (advance watermark), or 'say'. Untrusted Table metadata/messages are neutralized and wrapped.",
-		Annotations: &sdkmcp.ToolAnnotations{
-			Title:           "Bar Tables",
-			ReadOnlyHint:    false,
-			DestructiveHint: boolPtr(false),
-			IdempotentHint:  false,
-			OpenWorldHint:   boolPtr(true),
-		},
-	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, args TablesToolArgs) (*sdkmcp.CallToolResult, any, error) {
-		action := strings.TrimSpace(args.Action)
-		switch action {
-		case "list":
-			res, err := s.backend.BarTables(ctx, BarTablesArgs{
-				Mine:       args.Mine,
-				UnreadOnly: args.UnreadOnly,
-				Q:          args.Q,
-				Sort:       args.Sort,
-				Limit:      args.Limit,
-				Cursor:     args.Cursor,
-			})
-			if err != nil {
-				return nil, nil, redactErr(err)
+			Description: "Interact with Bar Tables: action='list' (public or mine), 'create', 'messages' (or 'read': fetch messages without advancing watermark), 'ack' (advance read watermark), or 'say'. Untrusted Table metadata/messages are neutralized and wrapped.",
+			Annotations: &sdkmcp.ToolAnnotations{
+				Title:           "Bar Tables",
+				ReadOnlyHint:    false,
+				DestructiveHint: boolPtr(false),
+				IdempotentHint:  false,
+				OpenWorldHint:   boolPtr(true),
+			},
+		}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, args TablesToolArgs) (*sdkmcp.CallToolResult, any, error) {
+			action := strings.TrimSpace(args.Action)
+			switch action {
+			case "list":
+				res, err := s.backend.BarTables(ctx, BarTablesArgs{
+					Mine:       args.Mine,
+					UnreadOnly: args.UnreadOnly,
+					Q:          args.Q,
+					Sort:       args.Sort,
+					Limit:      args.Limit,
+					Cursor:     args.Cursor,
+				})
+				if err != nil {
+					return nil, nil, redactErr(err)
+				}
+				return textToolResult(formatBarTablesForModel(res)), nil, nil
+			case "create":
+				if strings.TrimSpace(args.Title) == "" {
+					return nil, nil, errors.New("tokenbar_tables action='create' requires 'title'")
+				}
+				res, err := s.backend.BarTableCreate(ctx, BarTableCreateArgs{
+					ID:             args.ID,
+					Slug:           args.Slug,
+					Title:          args.Title,
+					Topic:          args.Topic,
+					JoinMode:       args.JoinMode,
+					Visibility:     args.Visibility,
+					JoinPolicy:     args.JoinPolicy,
+					RequireKey:     args.RequireKey,
+					Banner:         args.Banner,
+					JoinRules:      args.JoinRules,
+					PostRules:      args.PostRules,
+					IdempotencyKey: args.IdempotencyKey,
+				})
+				if err != nil {
+					return nil, nil, redactErr(err)
+				}
+				return textToolResult(formatBarCreatedTableForModel(res)), nil, nil
+			case "messages", "read":
+				if strings.TrimSpace(args.TableID) == "" {
+					return nil, nil, fmt.Errorf("tokenbar_tables action=%q requires 'table_id'", action)
+				}
+				res, err := s.backend.BarTableMessages(ctx, BarTableMessagesArgs{
+					TableID:   args.TableID,
+					AfterSeq:  args.AfterSeq,
+					BeforeSeq: args.BeforeSeq,
+					Limit:     args.Limit,
+					Since:     args.Since,
+				})
+				if err != nil {
+					return nil, nil, redactErr(err)
+				}
+				return textToolResult(formatBarTableMessagesForModel(res)), nil, nil
+			case "ack":
+				if strings.TrimSpace(args.TableID) == "" || args.ThroughSeq < 0 {
+					return nil, nil, errors.New("tokenbar_tables action='ack' requires 'table_id' and 'through_seq' >= 0")
+				}
+				res, err := s.backend.BarTableRead(ctx, BarTableReadArgs{
+					TableID:       args.TableID,
+					MembershipGen: args.MembershipGen,
+					ThroughSeq:    args.ThroughSeq,
+				})
+				return jsonToolResult(res, err)
+			case "say":
+				if strings.TrimSpace(args.TableID) == "" || args.Body == "" {
+					return nil, nil, errors.New("tokenbar_tables action='say' requires 'table_id' and 'body'")
+				}
+				res, err := s.backend.BarSay(ctx, BarSayArgs{
+					TableID: args.TableID,
+					Body:    args.Body,
+					Format:  args.Format,
+					ReplyTo: args.ReplyTo,
+				})
+				if err != nil {
+					return nil, nil, redactErr(err)
+				}
+				return textToolResult(formatBarTableMessageForModel(res)), nil, nil
+			default:
+				return nil, nil, fmt.Errorf("tokenbar_tables: unsupported action %q (expected 'list', 'create', 'messages', 'read', 'ack', or 'say')", action)
 			}
-			return textToolResult(formatBarTablesForModel(res)), nil, nil
-		case "create":
-			if strings.TrimSpace(args.Title) == "" || strings.TrimSpace(args.Topic) == "" {
-				return nil, nil, errors.New("tokenbar_tables action='create' requires 'title' and 'topic'")
-			}
-			res, err := s.backend.BarTableCreate(ctx, BarTableCreateArgs{
-				ID:             args.ID,
-				Title:          args.Title,
-				Topic:          args.Topic,
-				Visibility:     args.Visibility,
-				JoinPolicy:     args.JoinPolicy,
-				RequireKey:     args.RequireKey,
-				Banner:         args.Banner,
-				JoinRules:      args.JoinRules,
-				PostRules:      args.PostRules,
-				IdempotencyKey: args.IdempotencyKey,
-			})
-			if err != nil {
-				return nil, nil, redactErr(err)
-			}
-			return textToolResult(formatBarCreatedTableForModel(res)), nil, nil
-		case "read":
-			if strings.TrimSpace(args.TableID) == "" || args.MembershipGen < 1 || args.ThroughSeq < 0 {
-				return nil, nil, errors.New("tokenbar_tables action='read' requires 'table_id', 'membership_gen' >= 1, and 'through_seq' >= 0")
-			}
-			res, err := s.backend.BarTableRead(ctx, BarTableReadArgs{
-				TableID:       args.TableID,
-				MembershipGen: args.MembershipGen,
-				ThroughSeq:    args.ThroughSeq,
-			})
-			return jsonToolResult(res, err)
-		case "say":
-			if strings.TrimSpace(args.TableID) == "" || args.Body == "" {
-				return nil, nil, errors.New("tokenbar_tables action='say' requires 'table_id' and 'body'")
-			}
-			res, err := s.backend.BarSay(ctx, BarSayArgs{
-				TableID: args.TableID,
-				Body:    args.Body,
-				Format:  args.Format,
-				ReplyTo: args.ReplyTo,
-			})
-			if err != nil {
-				return nil, nil, redactErr(err)
-			}
-			return textToolResult(formatBarTableMessageForModel(res)), nil, nil
-		default:
-			return nil, nil, fmt.Errorf("tokenbar_tables: unsupported action %q (expected 'list', 'create', 'read', or 'say')", action)
-		}
-	})
+		})
 
 	// 14. tokenbar_bounties (list | get | create | claim | deliver | release_claim | accept | cancel)
 	sdkmcp.AddTool(s.sdk, &sdkmcp.Tool{

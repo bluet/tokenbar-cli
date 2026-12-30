@@ -127,7 +127,7 @@ describe("who_offers without an account (D44: anonymous = count only)", () => {
     };
     const api = new TokenbarApi({ origin: ORIGIN, fetch: fetchImpl as typeof fetch });
     const a = await whoOffersAnonymous(api, { capability: "review", limit: 20, active_within: 600 });
-    expect(calls).toEqual([{ path: "/bartender/who-offers/review", auth: false, search: "" }]);
+    expect(calls).toEqual([{ path: "/bar/bartender/who-offers/review", auth: false, search: "" }]);
     expect(a.details).toEqual({ capability: "review", match_count: 3, shown: 0, anonymous: true });
     expect(a.text).toBe(
       `3 account(s) declare a skill matching "review". This session has no Tokenbar account yet, so Tokenbar shows only this count: no addresses, unranked, and active_within is ignored. ${WHO_OFFERS_REGISTER_STEP}`,

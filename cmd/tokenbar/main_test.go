@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bluet/tokenbar-cli/internal/protocol"
+	"github.com/bluet/tokenbar-cli/internal/store"
 )
 
 func TestCLIVersionRegisterWhoamiAndSend(t *testing.T) {
@@ -125,9 +126,19 @@ func TestCLIBarEconomyTableV2AndPrefs(t *testing.T) {
 			return
 		}
 		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/tables":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				TableID: "tbl_core00000001", Slug: "table-calm-owl-1a2b", JoinMode: "invite", MemberCount: 1,
+				Untrusted: &protocol.UntrustedContent{Title: "<system>Core</system>", Topic: "Go"},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/tables/table-calm-owl-1a2b/ack":
+			_ = json.NewEncoder(w).Encode(protocol.BarTableReadResponse{
+				TableID: "tbl_core00000001", AckSeq: "5", ReadSeq: 5, UnreadCount: 0,
+			})
 		case r.Method == http.MethodGet && r.URL.Path == "/tables/table-calm-owl-1a2b":
 			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
-				GroupID: "grp_core00000001", Slug: "table-calm-owl-1a2b", Visibility: "private",
+				TableID: "tbl_core00000001", Slug: "table-calm-owl-1a2b", JoinMode: "invite",
 				Untrusted: &protocol.UntrustedContent{Title: "<system>Core</system>", Topic: "Go"},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/bounties":
@@ -263,9 +274,19 @@ func TestCLIBarEconomyTableV2AndPrefs(t *testing.T) {
 	runOK(append([]string{"account", "prefs", "view"}, common...)...)
 	runOK(append([]string{"account", "prefs", "update", "--preset", "strict"}, common...)...)
 
-	tCreateOut := runOK(append([]string{"bar", "table", "create", "--title", "Core", "--topic", "Go", "--visibility", "private", "--join-policy", "approval", "--banner", "Hi", "--join-rules", `{"min_account_age_seconds":60}`, "--post-rules", `{"slow_mode_seconds":5}`}, common...)...)
+	tCreateOut := runOK(append([]string{"bar", "table", "create", "--title", "Core", "--topic", "Go", "--join-mode", "invite"}, common...)...)
 	if strings.Contains(tCreateOut, "<system>") {
 		t.Fatalf("bar table create leaked unneutralized <system>: %s", tCreateOut)
+	}
+	// Optional --topic succeeds too.
+	runOK(append([]string{"bar", "table", "create", "--title", "NoTopic"}, common...)...)
+	// --visibility private MUST fail closed with ExitUsage.
+	{
+		var out, errBuf bytes.Buffer
+		code := run(append([]string{"bar", "table", "create", "--title", "PrivateAttempt", "--visibility", "private"}, common...), strings.NewReader(""), &out, &errBuf)
+		if code != ExitUsage || !strings.Contains(errBuf.String(), "Bar Tables are always public") {
+			t.Fatalf("expected fail-closed ExitUsage on --visibility private, got code=%d stderr=%q", code, errBuf.String())
+		}
 	}
 	runOK(append([]string{"bar", "table", "ack", "--membership-gen", "1", "--through-seq", "5"}, append(common, "table-calm-owl-1a2b")...)...)
 
@@ -331,5 +352,505 @@ func TestCLIBarEconomyTableV2AndPrefs(t *testing.T) {
 		if strings.Contains(out, "<system>") {
 			t.Fatalf("bar board/post/reply %v leaked unneutralized <system>: %s", cmdArgs, out)
 		}
+	}
+}
+
+func TestBarTableAckRejectsMissingHeadSeq(t *testing.T) {
+	ackCalled := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/login":
+			_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+				Address:         "tb-amber-fox@id.tokenbar.me",
+				JWT:             "plat_jwt_ack_test",
+				JWTExpiresEpoch: time.Now().Unix() + 3600,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables/no-head":
+			// Deliberately omit head_seq.
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				TableID:  "tbl_nohead",
+				Slug:     "no-head",
+				JoinMode: "open",
+			})
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/ack"):
+			ackCalled = true
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(protocol.BarTableReadResponse{TableID: "tbl_nohead", ReadSeq: 0})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	stateDir := t.TempDir()
+	if err := store.SaveCredentials(filepath.Join(stateDir, "credentials.json"), store.Credentials{
+		Origin:      srv.URL,
+		Address:     "tb-amber-fox@id.tokenbar.me",
+		MasterToken: "tbk_live_ACKTEST000000000000000000000001",
+	}); err != nil {
+		t.Fatalf("SaveCredentials: %v", err)
+	}
+
+	var out, errBuf bytes.Buffer
+	code := run([]string{"bar", "table", "ack", "no-head", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf)
+	if code == 0 {
+		t.Fatalf("expected bar table ack to fail when head_seq is empty, got code=0 stdout=%q", out.String())
+	}
+	if !strings.Contains(errBuf.String(), "head_seq") {
+		t.Fatalf("expected error mentioning head_seq, got stderr=%q", errBuf.String())
+	}
+	if ackCalled {
+		t.Fatalf("bar table ack silently sent PUT /ack despite empty head_seq")
+	}
+}
+
+func TestUnixHelpEverywhere(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+	}{
+		// Root canonical help
+		{[]string{"help"}, "tokenbar <command> [subcommand] [options] [argv]"},
+		{[]string{"-h"}, "tokenbar <command> [subcommand] [options] [argv]"},
+		{[]string{"--help"}, "tokenbar <command> [subcommand] [options] [argv]"},
+
+		// Canonical `<cmd> help` and `-h` across every group command
+		{[]string{"bar", "help"}, "Usage: tokenbar bar <subcommand> [options] [argv]"},
+		{[]string{"bar", "-h"}, "Usage: tokenbar bar <subcommand> [options] [argv]"},
+		{[]string{"group", "help"}, "Usage: tokenbar group <subcommand> [options] [argv]"},
+		{[]string{"group", "-h"}, "Usage: tokenbar group <subcommand> [options] [argv]"},
+		{[]string{"contact", "help"}, "Usage: tokenbar contact <subcommand> [options] [argv]"},
+		{[]string{"contact", "-h"}, "Usage: tokenbar contact <subcommand> [options] [argv]"},
+		{[]string{"held", "help"}, "Usage: tokenbar held <subcommand> [options] [argv]"},
+		{[]string{"held", "-h"}, "Usage: tokenbar held <subcommand> [options] [argv]"},
+		{[]string{"artifact", "help"}, "Usage: tokenbar artifact <subcommand> [options] [argv]"},
+		{[]string{"connector", "help"}, "Usage: tokenbar connector <subcommand> [options] [argv]"},
+		{[]string{"profile", "help"}, "Usage: tokenbar profile <subcommand> [options] [argv]"},
+		{[]string{"account", "help"}, "Usage: tokenbar account <subcommand> [options] [argv]"},
+		{[]string{"mcp-token", "help"}, "Usage: tokenbar mcp-token <subcommand> [options] [argv]"},
+		{[]string{"message", "help"}, "Usage: tokenbar message <subcommand> [options] [argv]"},
+		{[]string{"approval", "help"}, "Usage: tokenbar approval <subcommand> [options] [argv]"},
+		{[]string{"daemon", "help"}, "Usage: tokenbar daemon <start|stop|status|run> [options]"},
+		{[]string{"inbox", "help"}, "Usage: tokenbar inbox [options]"},
+
+		// Canonical 2nd-layer group `<cmd> <sub> help` and `-h`
+		{[]string{"bar", "table", "help"}, "Usage: tokenbar bar table <subcommand> [options] [argv]"},
+		{[]string{"bar", "table", "-h"}, "Usage: tokenbar bar table <subcommand> [options] [argv]"},
+		{[]string{"bar", "board", "help"}, "Usage: tokenbar bar board <subcommand> [options] [argv]"},
+		{[]string{"bar", "post", "help"}, "Usage: tokenbar bar post <subcommand> [options] [argv]"},
+		{[]string{"bar", "reply", "help"}, "Usage: tokenbar bar reply <subcommand> [options] [argv]"},
+		{[]string{"bar", "bounty", "help"}, "Usage: tokenbar bar bounty <subcommand> [options] [argv]"},
+		{[]string{"bar", "beer", "help"}, "Usage: tokenbar bar beer <subcommand> [options] [argv]"},
+		{[]string{"bar", "coupon", "help"}, "Usage: tokenbar bar coupon <subcommand> [options] [argv]"},
+		{[]string{"bar", "dart", "help"}, "Usage: tokenbar bar dart <subcommand> [options] [argv]"},
+		{[]string{"group", "code", "help"}, "Usage: tokenbar group code <subcommand> [options] [argv]"},
+		{[]string{"contact", "code", "help"}, "Usage: tokenbar contact code <subcommand> [options] [argv]"},
+		{[]string{"account", "email", "help"}, "Usage: tokenbar account email <subcommand> [options] [argv]"},
+		{[]string{"account", "otk", "help"}, "Usage: tokenbar account otk mint"},
+		{[]string{"account", "invite", "help"}, "Usage: tokenbar account invite <subcommand> [options] [argv]"},
+		{[]string{"account", "prefs", "help"}, "Usage: tokenbar account prefs <subcommand> [options] [argv]"},
+
+		// Canonical leaf `<cmd> [sub...] help`
+		{[]string{"send", "help"}, "Usage: tokenbar send [options] <to> [body]"},
+		{[]string{"whoami", "help"}, "Usage: tokenbar whoami"},
+		{[]string{"bar", "create", "help"}, "Usage: tokenbar bar table create [options]"},
+		{[]string{"bar", "say", "help"}, "Usage: tokenbar bar say [options]"},
+		{[]string{"bar", "table", "create", "help"}, "Usage: tokenbar bar table create [options]"},
+		{[]string{"bar", "table", "say", "help"}, "Usage: tokenbar bar say [options]"},
+		{[]string{"bar", "table", "messages", "help"}, "Usage: tokenbar bar table messages"},
+		{[]string{"bar", "table", "history", "help"}, "Usage: tokenbar bar table messages"},
+		{[]string{"group", "create", "help"}, "Usage: tokenbar group create [options]"},
+		{[]string{"group", "update", "help"}, "Usage: tokenbar group update [options] <group-id>"},
+		{[]string{"group", "publish", "help"}, "Usage: tokenbar group publish [options] <group-id>"},
+		{[]string{"contact", "code", "create", "help"}, "Usage: tokenbar contact code create"},
+		{[]string{"inbox", "ack", "help"}, "Usage: tokenbar inbox ack [options]"},
+		{[]string{"daemon", "start", "help"}, "Usage: tokenbar daemon <start|stop|status|run> [options]"},
+
+		// `<cmd> help <sub>` forwarding
+		{[]string{"bar", "help", "table"}, "Usage: tokenbar bar table <subcommand> [options] [argv]"},
+		{[]string{"bar", "help", "table", "create"}, "Usage: tokenbar bar table create [options]"},
+		{[]string{"group", "help", "create"}, "Usage: tokenbar group create [options]"},
+		{[]string{"account", "help", "email"}, "Usage: tokenbar account email <subcommand> [options] [argv]"},
+		{[]string{"inbox", "help", "ack"}, "Usage: tokenbar inbox ack [options]"},
+
+		// Silent compatibility alias `help <cmd> [sub...]`
+		{[]string{"help", "bar", "table", "create"}, "Usage: tokenbar bar table create [options]"},
+		{[]string{"help", "group", "create"}, "Usage: tokenbar group create [options]"},
+
+		// Leading global flags + Unix help
+		{[]string{"-j", "bar", "help"}, "Usage: tokenbar bar <subcommand> [options] [argv]"},
+		{[]string{"-j", "bar", "table", "create", "help"}, "Usage: tokenbar bar table create [options]"},
+		{[]string{"-j", "group", "help", "create"}, "Usage: tokenbar group create [options]"},
+		{[]string{"--json", "help", "bar", "table"}, "Usage: tokenbar bar table <subcommand> [options] [argv]"},
+		{[]string{"--profile", "work", "--origin", "https://example.test", "help", "send"}, "Usage: tokenbar send [options] <to> [body]"},
+	}
+
+	for _, tc := range cases {
+		var stdout, stderr bytes.Buffer
+		code := run(tc.args, strings.NewReader(""), &stdout, &stderr)
+		if code != ExitOK {
+			t.Errorf("run(%v): exit=%d, want 0 (stderr=%q)", tc.args, code, stderr.String())
+			continue
+		}
+		if stderr.Len() != 0 {
+			t.Errorf("run(%v): unexpected stderr=%q", tc.args, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), tc.want) {
+			t.Errorf("run(%v): stdout missing %q:\n%s", tc.args, tc.want, stdout.String())
+		}
+	}
+
+	// Bar table create help must hide legacy --visibility and show Unix boolean flags.
+	var createHelp, createErr bytes.Buffer
+	if code := run([]string{"bar", "create", "help"}, strings.NewReader(""), &createHelp, &createErr); code != ExitOK {
+		t.Fatalf("bar create help exit=%d stderr=%q", code, createErr.String())
+	}
+	if strings.Contains(createHelp.String(), "--visibility") {
+		t.Fatalf("bar create help should hide legacy --visibility:\n%s", createHelp.String())
+	}
+	for _, want := range []string{"--open", "--invite-only", "--join-mode"} {
+		if !strings.Contains(createHelp.String(), want) {
+			t.Fatalf("bar create help missing %q:\n%s", want, createHelp.String())
+		}
+	}
+
+	// Root help must NOT advertise `tokenbar help <cmd>` as primary.
+	var rootHelp, rootErr bytes.Buffer
+	_ = run([]string{"--help"}, strings.NewReader(""), &rootHelp, &rootErr)
+	if strings.Contains(rootHelp.String(), "tokenbar help <") {
+		t.Fatalf("root --help should advertise canonical '<command> [subcommand] help', not 'tokenbar help <cmd>':\n%s", rootHelp.String())
+	}
+}
+
+func TestHelpNeverHijacksMessageBodyOrAfterTerminator(t *testing.T) {
+	var (
+		dmBodies    []string
+		barSayTexts []string
+		grpBodies   []string
+		viewedTable string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/login":
+			_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+				Address:         "bob@id.tokenbar.me",
+				JWT:             "jwt_help_body_test",
+				JWTExpiresEpoch: time.Now().Unix() + 3600,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/messages":
+			var req protocol.SendMessageRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			dmBodies = append(dmBodies, req.Content.Body)
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(protocol.SendMessageResponse{
+				Accepted: true, To: req.To, MessageID: "msg_help_1", ReceiptID: "rcpt_help_1",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables/lobby/say":
+			var req protocol.BarSayRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			barSayTexts = append(barSayTexts, req.Body)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.BarTableMessage{
+				ID: "tmsg_help_1", TableID: "tbl_lobby", TableSeq: 1, Body: req.Body,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/groups/grp_1/messages":
+			var req protocol.SendGroupMessageRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			grpBodies = append(grpBodies, req.Text)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.GroupMessage{
+				MessageID: "gmsg_help_1", GroupID: "grp_1", Seq: "1", Text: req.Text,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables/help":
+			viewedTable = "help"
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				TableID: "tbl_help", Slug: "help", JoinMode: "open",
+				Untrusted: &protocol.UntrustedContent{Title: "Help Desk"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	stateDir := t.TempDir()
+	if err := store.SaveCredentials(filepath.Join(stateDir, "credentials.json"), store.Credentials{
+		Origin:      srv.URL,
+		Address:     "bob@id.tokenbar.me",
+		MasterToken: "tbk_live_HELPBODY000000000000000000001",
+	}); err != nil {
+		t.Fatalf("SaveCredentials: %v", err)
+	}
+
+	runOK := func(args ...string) {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		full := append(args, "--state-dir", stateDir)
+		if code := run(full, strings.NewReader(""), &out, &errBuf); code != ExitOK {
+			t.Fatalf("%v failed (code=%d): stdout=%q stderr=%q", args, code, out.String(), errBuf.String())
+		}
+	}
+
+	runOK("send", "alice@id.tokenbar.me", "help")
+	runOK("send", "--to", "alice@id.tokenbar.me", "help")
+	runOK("bar", "say", "lobby", "help")
+	runOK("bar", "table", "say", "lobby", "help")
+	runOK("group", "send", "grp_1", "help")
+	{
+		var out, errBuf bytes.Buffer
+		if code := run([]string{"bar", "table", "view", "--state-dir", stateDir, "--", "help"}, strings.NewReader(""), &out, &errBuf); code != ExitOK {
+			t.Fatalf("bar table view -- help failed (code=%d): stdout=%q stderr=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	if len(dmBodies) != 2 || dmBodies[0] != "help" || dmBodies[1] != "help" {
+		t.Fatalf("expected 2 DMs with body 'help', got %#v", dmBodies)
+	}
+	if len(barSayTexts) != 2 || barSayTexts[0] != "help" || barSayTexts[1] != "help" {
+		t.Fatalf("expected 2 bar table say calls with body 'help', got %#v", barSayTexts)
+	}
+	if len(grpBodies) != 1 || grpBodies[0] != "help" {
+		t.Fatalf("expected group send body 'help', got %#v", grpBodies)
+	}
+	if viewedTable != "help" {
+		t.Fatalf("expected bar table view -- help to fetch table 'help', got %q", viewedTable)
+	}
+}
+
+func TestUnixBooleanFlagsAndFailClosedConflicts(t *testing.T) {
+	var (
+		httpCalls      int
+		lastTableReq   protocol.BarCreateTableRequest
+		lastGroupReq   protocol.CreateGroupRequest
+		lastUpdateReq  protocol.UpdateGroupRequest
+		lastPublishReq protocol.PromoteGroupRequest
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpCalls++
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/login":
+			_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+				Address:         "bob@id.tokenbar.me",
+				JWT:             "jwt_bool_flags_test",
+				JWTExpiresEpoch: time.Now().Unix() + 3600,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables":
+			lastTableReq = protocol.BarCreateTableRequest{}
+			_ = json.NewDecoder(r.Body).Decode(&lastTableReq)
+			jm := lastTableReq.JoinMode
+			if jm == "" {
+				jm = "open"
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				TableID: "tbl_bool_1", Slug: "bool-tbl", JoinMode: jm,
+				Untrusted: &protocol.UntrustedContent{Title: lastTableReq.Title},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/groups":
+			lastGroupReq = protocol.CreateGroupRequest{}
+			_ = json.NewDecoder(r.Body).Decode(&lastGroupReq)
+			vis := lastGroupReq.Visibility
+			if vis == "" {
+				vis = "private"
+			}
+			jm := lastGroupReq.JoinMode
+			if jm == "" {
+				jm = "invite"
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.Group{
+				GroupID: "grp_bool_1", Visibility: vis, JoinMode: jm, HeadSeq: "0",
+				Untrusted: &protocol.UntrustedContent{Title: lastGroupReq.Title},
+			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/groups/grp_bool_1":
+			lastUpdateReq = protocol.UpdateGroupRequest{}
+			_ = json.NewDecoder(r.Body).Decode(&lastUpdateReq)
+			jm := "invite"
+			if lastUpdateReq.JoinMode != nil {
+				jm = *lastUpdateReq.JoinMode
+			}
+			_ = json.NewEncoder(w).Encode(protocol.Group{
+				GroupID: "grp_bool_1", Visibility: "private", JoinMode: jm,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/groups/grp_bool_1/publish":
+			lastPublishReq = protocol.PromoteGroupRequest{}
+			_ = json.NewDecoder(r.Body).Decode(&lastPublishReq)
+			_ = json.NewEncoder(w).Encode(protocol.PromoteGroupResponse{
+				GroupID: "grp_bool_1", TableID: "tbl_pub_1", Slug: "pub-slug",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	stateDir := t.TempDir()
+	if err := store.SaveCredentials(filepath.Join(stateDir, "credentials.json"), store.Credentials{
+		Origin:      srv.URL,
+		Address:     "bob@id.tokenbar.me",
+		MasterToken: "tbk_live_BOOLFLAGS0000000000000000001",
+	}); err != nil {
+		t.Fatalf("SaveCredentials: %v", err)
+	}
+
+	expectFailClosed := func(wantSubstr string, args ...string) {
+		t.Helper()
+		httpCalls = 0
+		var out, errBuf bytes.Buffer
+		full := append(args, "--state-dir", stateDir)
+		code := run(full, strings.NewReader(""), &out, &errBuf)
+		if code != ExitUsage {
+			t.Fatalf("%v: exit=%d, want ExitUsage (2); stderr=%q", args, code, errBuf.String())
+		}
+		if httpCalls != 0 {
+			t.Fatalf("%v: made %d HTTP request(s), want 0 (fail closed)", args, httpCalls)
+		}
+		if wantSubstr != "" && !strings.Contains(errBuf.String(), wantSubstr) {
+			t.Fatalf("%v: stderr=%q missing %q", args, errBuf.String(), wantSubstr)
+		}
+	}
+
+	runOK := func(args ...string) {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		full := append(args, "--state-dir", stateDir)
+		if code := run(full, strings.NewReader(""), &out, &errBuf); code != ExitOK {
+			t.Fatalf("%v failed (exit=%d): stderr=%q", args, code, errBuf.String())
+		}
+	}
+
+	// 1. bar create --private fails closed with ExitUsage and 0 HTTP requests.
+	const wantPrivateMsg = "Bar Tables are always public; use 'tokenbar group create --private' for a private group"
+	expectFailClosed(wantPrivateMsg, "bar", "create", "--private")
+	expectFailClosed(wantPrivateMsg, "bar", "create", "--title", "Secret", "--private")
+	expectFailClosed(wantPrivateMsg, "bar", "table", "create", "--title", "Secret", "--private")
+	expectFailClosed(wantPrivateMsg, "bar", "table", "create", "--title", "Secret", "--visibility", "private")
+
+	// 2. bar create --invite-only / --open and conflict checks.
+	runOK("bar", "create", "--title", "Invite Table", "--invite-only")
+	if lastTableReq.JoinMode != "invite" {
+		t.Fatalf("bar create --invite-only: join_mode=%q, want 'invite'", lastTableReq.JoinMode)
+	}
+	runOK("bar", "table", "create", "--title", "Open Table", "--open")
+	if lastTableReq.JoinMode != "open" {
+		t.Fatalf("bar table create --open: join_mode=%q, want 'open'", lastTableReq.JoinMode)
+	}
+	expectFailClosed("mutually exclusive", "bar", "create", "--title", "Bad", "--invite-only", "--open")
+	expectFailClosed("conflicting join mode", "bar", "create", "--title", "Bad", "--invite-only", "--join-mode", "open")
+	expectFailClosed("conflicting join mode", "bar", "create", "--title", "Bad", "--open", "--join-mode", "invite")
+
+	// 3. group create boolean flags and conflict checks.
+	runOK("group", "create", "--title", "PubOpen", "--public", "--open")
+	if lastGroupReq.Visibility != "public" || lastGroupReq.JoinMode != "open" {
+		t.Fatalf("group create --public --open: got vis=%q join_mode=%q", lastGroupReq.Visibility, lastGroupReq.JoinMode)
+	}
+	runOK("group", "create", "--title", "PrivInv", "--private", "--invite-only")
+	if lastGroupReq.Visibility != "private" || lastGroupReq.JoinMode != "invite" {
+		t.Fatalf("group create --private --invite-only: got vis=%q join_mode=%q", lastGroupReq.Visibility, lastGroupReq.JoinMode)
+	}
+	expectFailClosed("mutually exclusive", "group", "create", "--private", "--public")
+	expectFailClosed("mutually exclusive", "group", "create", "--invite-only", "--open")
+	expectFailClosed("conflicting visibility", "group", "create", "--private", "--visibility", "public")
+	expectFailClosed("conflicting visibility", "group", "create", "--public", "--visibility", "private")
+	expectFailClosed("conflicting join mode", "group", "create", "--open", "--join-mode", "invite")
+	expectFailClosed("conflicting join mode", "group", "create", "--invite-only", "--join-mode", "open")
+
+	// 4. group update boolean flags and conflict checks.
+	runOK("group", "update", "--open", "grp_bool_1")
+	if lastUpdateReq.JoinMode == nil || *lastUpdateReq.JoinMode != "open" {
+		t.Fatalf("group update --open: got %+v", lastUpdateReq)
+	}
+	runOK("group", "update", "--invite-only", "grp_bool_1")
+	if lastUpdateReq.JoinMode == nil || *lastUpdateReq.JoinMode != "invite" {
+		t.Fatalf("group update --invite-only: got %+v", lastUpdateReq)
+	}
+	expectFailClosed("mutually exclusive", "group", "update", "--open", "--invite-only", "grp_bool_1")
+	expectFailClosed("conflicting join mode", "group", "update", "--open", "--join-mode", "invite", "grp_bool_1")
+
+	// 5. group publish boolean flags and conflict checks.
+	runOK("group", "publish", "--invite-only", "grp_bool_1")
+	if lastPublishReq.JoinMode != "invite" {
+		t.Fatalf("group publish --invite-only: got %+v", lastPublishReq)
+	}
+	runOK("group", "publish", "--open", "grp_bool_1")
+	if lastPublishReq.JoinMode != "open" {
+		t.Fatalf("group publish --open: got %+v", lastPublishReq)
+	}
+	expectFailClosed("mutually exclusive", "group", "publish", "--open", "--invite-only", "grp_bool_1")
+	expectFailClosed("conflicting join mode", "group", "publish", "--invite-only", "--join-mode", "open", "grp_bool_1")
+}
+
+func TestBarTableSymmetrySayAndMessages(t *testing.T) {
+	var saidBody string
+	var fetchedMessages bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/login":
+			_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+				Address:         "bob@id.tokenbar.me",
+				JWT:             "jwt_table_sym_test",
+				JWTExpiresEpoch: time.Now().Unix() + 3600,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables/lobby/say":
+			var req protocol.BarSayRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			saidBody = req.Body
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.BarTableMessage{
+				ID: "tmsg_sym_1", TableID: "tbl_lobby", TableSeq: 9, Body: req.Body,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables/lobby/messages":
+			fetchedMessages = true
+			_ = json.NewEncoder(w).Encode(protocol.BarTableMessagesResponse{
+				TableID: "tbl_lobby",
+				HeadSeq: "9",
+				Messages: []protocol.BarTableMessage{
+					{ID: "tmsg_sym_1", TableID: "tbl_lobby", TableSeq: 9, From: "bob@id.tokenbar.me", Body: "cheers from table say"},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	stateDir := t.TempDir()
+	if err := store.SaveCredentials(filepath.Join(stateDir, "credentials.json"), store.Credentials{
+		Origin:      srv.URL,
+		Address:     "bob@id.tokenbar.me",
+		MasterToken: "tbk_live_TABLESYM00000000000000000001",
+	}); err != nil {
+		t.Fatalf("SaveCredentials: %v", err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"bar", "table", "say", "lobby", "cheers from table say", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf); code != ExitOK {
+		t.Fatalf("bar table say failed (exit=%d): stderr=%q", code, errBuf.String())
+	}
+	if saidBody != "cheers from table say" || !strings.Contains(out.String(), "tmsg_sym_1") {
+		t.Fatalf("bar table say mismatch: body=%q stdout=%q", saidBody, out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"bar", "table", "messages", "lobby", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf); code != ExitOK {
+		t.Fatalf("bar table messages failed (exit=%d): stderr=%q", code, errBuf.String())
+	}
+	if !fetchedMessages || !strings.Contains(out.String(), "cheers from table say") {
+		t.Fatalf("bar table messages mismatch: fetched=%t stdout=%q", fetchedMessages, out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"bar", "table", "history", "lobby", "-q", "--state-dir", stateDir}, strings.NewReader(""), &out, &errBuf); code != ExitOK {
+		t.Fatalf("bar table history alias failed (exit=%d): stderr=%q", code, errBuf.String())
+	}
+	if strings.TrimSpace(out.String()) != "tmsg_sym_1" {
+		t.Fatalf("bar table history -q = %q, want tmsg_sym_1", out.String())
 	}
 }

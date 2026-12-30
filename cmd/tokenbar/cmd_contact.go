@@ -15,17 +15,20 @@ import (
 )
 
 func cmdContact(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar contact <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar contact <subcommand> [options] [argv]
 
 Manage unified peer contact policies (/me/contacts) and shareable contact codes (tbc_*).
 
 Subcommands:
   list                       List contact policies (--dm, --groups, --blocked)
-  set <address>              Set or update a peer policy (--dm, --groups, --blocked)
+  set [options] <address>    Set or update a peer policy (--dm, --groups, --blocked)
   remove <address>           Remove a peer policy row
-  code list|create|revoke    Manage shareable D49 contact codes (tbc_*)`
-		if len(args) > 0 {
+  code list|create|revoke    Manage shareable D49 contact codes (tbc_*)
+
+Run 'tokenbar contact <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -126,7 +129,7 @@ func cmdContactSet(ctx context.Context, args []string, stdout, stderr io.Writer)
 	blocked := fs.Bool("blocked", false, "Block or unblock peer (--blocked or --blocked=false)")
 	idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
 
-	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar contact set <address> [--dm accept|hold|refuse] [--groups accept|hold|refuse] [--blocked[=bool]]"); err != nil {
+	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar contact set [--dm accept|hold|refuse] [--groups accept|hold|refuse] [--blocked[=bool]] <address>"); err != nil {
 		return err
 	} else if helpShown {
 		return nil
@@ -213,14 +216,17 @@ func cmdContactRemove(ctx context.Context, args []string, stdout, stderr io.Writ
 }
 
 func cmdContactCode(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar contact code <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar contact code <subcommand> [options] [argv]
 
 Subcommands:
   list                     List shareable contact codes
   create                   Create a contact code (--max-uses, --expires-seconds, --grant-groups)
-  revoke <code-id>         Revoke a contact code`
-		if len(args) > 0 {
+  revoke <code-id>         Revoke a contact code
+
+Run 'tokenbar contact code <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -386,14 +392,17 @@ Subcommands:
 }
 
 func cmdApproval(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar approval <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar approval <subcommand> [options] [argv]
 
 Inspect pending or resolved person-approval requests (GET /me/approvals/:id).
 
 Subcommands:
-  show <approval-id>       Show approval request status (alias: view)`
-		if len(args) > 0 {
+  show <approval-id>       Show approval request status (alias: view)
+
+Run 'tokenbar approval <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}

@@ -476,11 +476,12 @@ type BarLogoutResponse struct {
 	RevokedEpoch int64 `json:"revoked_epoch"`
 }
 
-// BarTableCard represents a published public Bar Table from v0.8 GET /bar/tables and GET /bar/tables/{slug_or_group_id}.
+// BarTableCard represents a published public Bar Table from GET /bar/tables and GET /bar/tables/{slug_or_table_id}.
 type BarTableCard struct {
+	TableID           string            `json:"table_id,omitempty"`
+	Slug              string            `json:"slug,omitempty"`
 	GroupID           string            `json:"group_id,omitempty"`
 	ListingID         string            `json:"listing_id,omitempty"`
-	Slug              string            `json:"slug,omitempty"`
 	Visibility        string            `json:"visibility,omitempty"`
 	VisibilityGen     int               `json:"visibility_gen,omitempty"`
 	JoinMode          string            `json:"join_mode,omitempty"`
@@ -511,6 +512,17 @@ type BarTableCard struct {
 // BarTableSummary is a compatibility alias for BarTableCard.
 type BarTableSummary = BarTableCard
 
+// ResolvedTableID returns TableID if set, falling back to ID then Slug.
+func (t BarTableCard) ResolvedTableID() string {
+	if t.TableID != "" {
+		return t.TableID
+	}
+	if t.ID != "" {
+		return t.ID
+	}
+	return t.Slug
+}
+
 // ResolvedGroupID returns GroupID if set, falling back to ID.
 func (t BarTableCard) ResolvedGroupID() string {
 	if t.GroupID != "" {
@@ -519,15 +531,15 @@ func (t BarTableCard) ResolvedGroupID() string {
 	return t.ID
 }
 
-// ResolvedSlug returns Slug if set, falling back to ID then GroupID.
+// ResolvedSlug returns Slug if set, falling back to TableID then ID.
 func (t BarTableCard) ResolvedSlug() string {
 	if t.Slug != "" {
 		return t.Slug
 	}
-	if t.ID != "" {
-		return t.ID
+	if t.TableID != "" {
+		return t.TableID
 	}
-	return t.GroupID
+	return t.ID
 }
 
 // PeerTitle returns the table's raw peer-authored title from untrusted.title (or flat Title fallback).
@@ -554,18 +566,39 @@ type BarTablesResponse struct {
 	GeneratedAt string         `json:"generated_at,omitempty"`
 }
 
-// BarMyTableMembership represents a joined Table/Group membership returned by bar table list --mine (GET /groups).
+// BarMyTableMembership represents a joined Bar Table membership returned by GET /bar/me/tables.
 type BarMyTableMembership struct {
-	TableID        string `json:"table_id"`
-	GroupID        string `json:"group_id,omitempty"`
-	Title          string `json:"title"`
-	Role           string `json:"role"`
-	Notify         string `json:"notify"`
-	MembershipGen  int    `json:"membership_gen,omitempty"`
-	JoinedSeq      int64  `json:"joined_seq,omitempty"`
-	ReadSeq        int64  `json:"read_seq"`
-	LastMessageSeq int64  `json:"last_message_seq"`
-	UnreadCount    int    `json:"unread_count"`
+	TableID        string            `json:"table_id"`
+	Slug           string            `json:"slug,omitempty"`
+	GroupID        string            `json:"group_id,omitempty"`
+	Title          string            `json:"title,omitempty"`
+	Untrusted      *UntrustedContent `json:"untrusted,omitempty"`
+	Role           string            `json:"role,omitempty"`
+	MyRole         string            `json:"my_role,omitempty"`
+	Notify         string            `json:"notify,omitempty"`
+	MembershipGen  int               `json:"membership_gen,omitempty"`
+	JoinedSeq      int64             `json:"joined_seq,omitempty"`
+	ReadSeq        int64             `json:"read_seq,omitempty"`
+	LastMessageSeq int64             `json:"last_message_seq,omitempty"`
+	HeadSeq        SeqString         `json:"head_seq,omitempty"`
+	MemberCount    int               `json:"member_count,omitempty"`
+	UnreadCount    int               `json:"unread_count"`
+}
+
+// ResolvedRole returns MyRole if set, falling back to Role.
+func (t BarMyTableMembership) ResolvedRole() string {
+	if t.MyRole != "" {
+		return t.MyRole
+	}
+	return t.Role
+}
+
+// PeerTitle returns untrusted.title if set, falling back to flat Title.
+func (t BarMyTableMembership) PeerTitle() string {
+	if t.Untrusted != nil && t.Untrusted.Title != "" {
+		return t.Untrusted.Title
+	}
+	return t.Title
 }
 
 // BarMyTablesResponse is the membership list payload for bar table list --mine.
@@ -609,11 +642,13 @@ type BarTableMessage struct {
 	Reactions   []BarTableReaction   `json:"reactions,omitempty"`
 }
 
-// BarCreateTableRequest is the payload for creating a Table (POST /groups + optional PUT /bar/tables/{group_id}).
+// BarCreateTableRequest is the payload for 1-step Bar Table creation (POST /bar/tables).
 type BarCreateTableRequest struct {
 	ID         string         `json:"id,omitempty"`
+	Slug       string         `json:"slug,omitempty"`
 	Title      string         `json:"title"`
 	Topic      string         `json:"topic"`
+	JoinMode   string         `json:"join_mode,omitempty"`
 	Visibility string         `json:"visibility,omitempty"`
 	JoinPolicy string         `json:"join_policy,omitempty"`
 	RequireKey bool           `json:"require_key,omitempty"`

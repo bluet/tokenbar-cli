@@ -62,9 +62,9 @@ func cmdSend(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	var attachPaths repeatableString
 	fs.Var(&attachPaths, "attach", "Attach local file artifact (repeatable, up to 4 files, max 5 MiB each)")
 
-	const helpText = `Usage: tokenbar send <to> [body] [flags]
-       tokenbar send --to addr1,addr2 [body] [flags]
-       tokenbar send --to addr1 --to addr2 --body TEXT [flags]
+	const helpText = `Usage: tokenbar send [options] <to> [body]
+       tokenbar send --to addr1,addr2 [options] [body]
+       tokenbar send --to addr1 --to addr2 --body TEXT [options]
 
 Send a direct message, email, or one-to-many private batch (POST /messages/batch).
 Stdin is NEVER read implicitly; pass '-' or '--body -' or '--body-file <path>'.
@@ -73,12 +73,12 @@ Examples:
   tokenbar send alice@id.tokenbar.me "deploy done"
   tokenbar send --to alice@id.tokenbar.me,bob@id.tokenbar.me "release live"
   tokenbar send --to alice@id.tokenbar.me --to bob@id.tokenbar.me --body "release live"
-  tokenbar send alice@id.tokenbar.me "see attached" --attach ./report.pdf
+  tokenbar send --attach ./report.pdf alice@id.tokenbar.me "see attached"
   tokenbar send alice@id.tokenbar.me - <<'EOF'
 Literal $(text) and ` + "`code`" + `
 EOF
 
-Flags:
+Options:
   --to ADDR[,ADDR...]      Recipient address(es) (repeatable; multiple calls POST /messages/batch)
   --batch                  Use POST /messages/batch even for a single recipient
   --body TEXT|-            Message body text, or '-' to read stdin
@@ -487,8 +487,18 @@ func renderV08Inbox(stdout io.Writer, g *globalOpts, res *protocol.V08InboxRespo
 }
 
 func cmdInbox(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) > 0 && args[0] == "ack" {
-		return cmdMessageAck(ctx, args[1:], stdout, stderr, "inbox ack")
+	if len(args) > 0 {
+		switch args[0] {
+		case "ack":
+			return cmdMessageAck(ctx, args[1:], stdout, stderr, "inbox ack")
+		case "help":
+			if len(args) > 1 && !strings.HasPrefix(args[1], "-") && args[1] != "help" {
+				if args[1] == "ack" {
+					return cmdMessageAck(ctx, []string{"--help"}, stdout, stderr, "inbox ack")
+				}
+				return usageErrorf("unknown inbox subcommand %q (expected ack)", args[1])
+			}
+		}
 	}
 
 	fs := flag.NewFlagSet("inbox", flag.ContinueOnError)
@@ -501,14 +511,14 @@ func cmdInbox(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	maxBytesAlias := fs.Int("max-bytes", 0, "Optional response byte budget (GET /inbox?max_bytes=)")
 	force := fs.Bool("force", false, "Allow --raw output to a TTY")
 
-	const helpText = `Usage: tokenbar inbox [flags]
-       tokenbar inbox ack --through-seq <seq> [flags]
+	const helpText = `Usage: tokenbar inbox [options]
+       tokenbar inbox ack [options] --through-seq <seq>
 
 Read unified inbox (GET /inbox): unread DMs, platform notices, group mentions,
 unread group pointers (with ack_id), and held counts.
 Ack items atomically with 'tokenbar ack <id> [id...]'.
 
-Flags:
+Options:
   -n, --limit N            Max items per pull (default: 50)
   --max-bytes N            Optional response byte budget (alias: --max-body-bytes)
   --raw                    Emit raw untouched UTF-8 (refused on TTY unless --force)
@@ -659,7 +669,7 @@ func cmdAck(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	fs := flag.NewFlagSet("ack", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
 
-	const helpText = `Usage: tokenbar ack <id> [id...] [flags]
+	const helpText = `Usage: tokenbar ack [options] <id> [id...]
 
 Atomically acknowledge DM IDs, mention IDs, and unread group pointer ack_ids (grp_ack:...) via POST /messages/ack.
 
@@ -748,7 +758,7 @@ func cmdMessageAck(ctx context.Context, args []string, stdout, stderr io.Writer,
 	g := addGlobalFlagsWithStderr(fs, stderr)
 	throughSeq := fs.Int64("through-seq", -1, "Acknowledge persisted inbox messages through sequence number (>= 0)")
 
-	helpText := fmt.Sprintf(`Usage: tokenbar %s --through-seq <seq> [flags]
+	helpText := fmt.Sprintf(`Usage: tokenbar %s [options] --through-seq <seq>
 
 Explicitly acknowledge locally persisted inbox messages up through <seq>.`, cmdName)
 
@@ -828,13 +838,16 @@ Explicitly acknowledge locally persisted inbox messages up through <seq>.`, cmdN
 }
 
 func cmdMessage(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar message <subcommand> [flags]  (alias: msg)
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar message <subcommand> [options] [argv]  (alias: msg)
 
 Subcommands:
-  view <id>                Fetch a single message by ID
-  ack --through-seq <seq>  Acknowledge persisted inbox messages through <seq>`
-		if len(args) > 0 {
+  view [options] <id>          Fetch a single message by ID
+  ack --through-seq <seq>      Acknowledge persisted inbox messages through <seq>
+
+Run 'tokenbar message <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -849,7 +862,7 @@ Subcommands:
 		g := addGlobalFlagsWithStderr(fs, stderr)
 		force := fs.Bool("force", false, "Allow --raw output on a TTY")
 
-		const helpText = `Usage: tokenbar message view <id> [flags]
+		const helpText = `Usage: tokenbar message view [options] <id>
 
 Fetch a single message by ID (from local store or remote hydration).`
 		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, helpText); err != nil {
@@ -941,12 +954,12 @@ func cmdStream(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	g := addGlobalFlagsWithStderr(fs, stderr)
 	eventsFilter := fs.String("events", "", "Comma-separated event types to emit (message,held_summary,gap,state)")
 
-	const helpText = `Usage: tokenbar stream [flags]
+	const helpText = `Usage: tokenbar stream [options]
 
 Stream live NDJSON events to stdout (one JSON object per line).
 Explicit ACK only: stream does not support --auto-ack.
 
-Flags:
+Options:
   --timeout DUR            Stop streaming cleanly after duration (e.g. 60s)
   --events LIST            Comma-separated event filter (message,held_summary,gap,state)`
 
@@ -1074,14 +1087,17 @@ Flags:
 }
 
 func cmdHeld(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar held <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar held <subcommand> [options] [argv]
 
 Subcommands:
-  list                     List held stranger senders
-  approve <sender>         Approve held sender (--allowlist, --up-to-epoch N)
-  reject <sender>          Reject held sender`
-		if len(args) > 0 {
+  list                       List held stranger senders
+  approve [options] <sender> Approve held sender (--allowlist, --up-to-epoch N)
+  reject <sender>            Reject held sender
+
+Run 'tokenbar held <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -1148,7 +1164,7 @@ Subcommands:
 		allowlist := fs.Bool("allowlist", false, "Also add sender to allowlist")
 		upTo := fs.Int64("up-to-epoch", 0, "Optional epoch upper bound")
 		idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar held approve <sender> [--allowlist] [--up-to-epoch N]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar held approve [--allowlist] [--up-to-epoch N] <sender>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil

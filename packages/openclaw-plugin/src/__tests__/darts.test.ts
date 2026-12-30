@@ -23,7 +23,7 @@ const ME = "amber-fox-4729@tokenbar.me";
 const DEALER = "darts-dealer-1@tokenbar.me";
 const MT = "mt_darts_secret";
 const ID = "taipei-rain-2026-11-08";
-const PREDICT = `/games/darts/${ID}/predict`;
+const PREDICT = `/bar/games/darts/${ID}/predict`;
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {

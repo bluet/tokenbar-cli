@@ -68,6 +68,11 @@ EMAIL_SENDER_RE = re.compile(
 INVITE_SECRET_RE = re.compile(r"^tbi_[A-Za-z0-9_-]{32}$")
 INVITE_ID_RE = re.compile(r"^inv_[0-9A-Za-z]{1,64}$")
 INVITE_HEADER = "Tokenbar-Invite"
+CONTACT_CODE_RE = re.compile(r"^tbc_[A-Za-z0-9_-]{8,128}$")
+
+
+def is_contact_code(value: Any) -> bool:
+    return isinstance(value, str) and bool(CONTACT_CODE_RE.fullmatch(value.strip()))
 
 
 def invite_created_prompt(created: dict, origin: str, issuer: str) -> str:
@@ -2289,22 +2294,22 @@ def held_cursor(value: Any) -> Optional[str]:
 REQUEST_TIMEOUT_S = 15.0
 JWT_REFRESH_MARGIN_S = 120.0
 
-# The Bar sign-in (GA v0.5.0; receive-core api.ts, mirrored): the Bar never accepts the platform JWT.
-# A Bar path goes to the Bar origin; authenticated, it carries a Bar JWT from Bar POST /login (an OTK minted by
-# POST /tokens on the origin, `audience` = the Bar host, with explicit `join_lobby` — default False; retired `/session`
-# removed in GA v0.5.0), renewed 5 minutes before it expires or once after a 401.
-BAR_PATH_BASES = ("/tables", "/bartender", "/games", "/darts", "/coupons", "/beer", "/bounties", "/me/coupons",
-                  "/me/bar-preferences", "/me/tables")
-BAR_LOGIN_PATH = "/login"
-BAR_LOGOUT_PATH = "/logout"
+# Single-origin `/bar/*` routing (v0.8.4; receive-core api.ts, mirrored):
+# ALL Bar routes go to the configured single API origin under the `/bar/*` prefix authenticated directly with the
+# Platform JWT. Legacy Bar-origin OTK `POST /login` exchange is removed.
+# Security invariants:
+#   - Platform JWT is strictly pinned to the configured Tokenbar API origin only.
+#   - Mutations NEVER auto-fallback or retry across paths.
+BAR_PATH_BASES = ("/tables", "/bartender", "/games", "/darts", "/boards", "/coupons", "/beer", "/bounties",
+                  "/me/coupons", "/me/bar-preferences", "/me/tables")
+BAR_LOGOUT_PATH = "/bar/logout"
 PLATFORM_LOGOUT_PATH = "/logout"
 MAX_ACK_IDS = 200
-BAR_JWT_REFRESH_MARGIN_S = 300.0
-BAR_SIGN_IN_SCOPES = ["identity"]
 # C0 controls, DEL and the backslash: a URL parser drops or rewrites them (``\`` reads as ``/``), so no path carries one.
 _UNSAFE_PATH_RE = re.compile(r"[\x00-\x1f\x7f\\]")
 REFUSED_PATH_TEXT = ("request path refused: it must be one path on the configured origin (a single leading /, no \\ or "
                      "control character)")
+REFUSED_ORIGIN_TEXT = "request origin refused: Platform JWT may only be sent to the configured Tokenbar origin"
 CREDENTIALS_CHANGED_TEXT = ("the Tokenbar credentials changed while this call was in flight; it was not sent under the new "
                             "account")
 # Dot segments as the server's URL parser (WHATWG) reads them, percent-encoded dots included.
@@ -2313,9 +2318,19 @@ _DOT_DOT_SEGMENTS = frozenset({"..", ".%2e", "%2e.", "%2e%2e"})
 
 
 def _is_bar_path(path: str) -> bool:
-    """Whether ``path`` is a Bar route (server host-routing.ts BAR_BASES): a base itself, or the base followed by ``/`` or
-    ``?``. ``/me/coupons`` and ``/me/bar-preferences`` are the Bar's; every other ``/me`` path is the identity surface."""
+    """Whether ``path`` is a Bar route: ``/bar``, ``/bar/...``, ``/bar?...``, or any base in ``BAR_PATH_BASES``
+    itself or followed by ``/`` or ``?``. ``/me/coupons``, ``/me/bar-preferences``, and ``/me/tables`` are Bar routes;
+    every other ``/me`` path is the identity surface."""
+    if path == "/bar" or path.startswith("/bar/") or path.startswith("/bar?"):
+        return True
     return any(path == b or path.startswith(b + "/") or path.startswith(b + "?") for b in BAR_PATH_BASES)
+
+
+def _with_bar_prefix(canonical: str) -> str:
+    """Ensure a canonical Bar path carries the ``/bar`` prefix."""
+    if canonical == "/bar" or canonical.startswith("/bar/") or canonical.startswith("/bar?"):
+        return canonical
+    return "/bar" + canonical
 
 
 def _canonical_path(path: Any) -> Optional[str]:
@@ -2340,20 +2355,6 @@ def _canonical_path(path: Any) -> Optional[str]:
             out.append("")
     canonical = "/" + "/".join(out)
     return None if canonical.startswith("//") else canonical + sep + query
-
-
-def _expiry_epoch(expires_at: Any, jwt: str, expires_epoch: Any = None) -> float:
-    """When a Bar JWT stops being used: ``expires_epoch`` first, else ``expires_at``, else its ``exp`` claim, else soon."""
-    if is_epoch_seconds(expires_epoch):
-        return float(expires_epoch)
-    if isinstance(expires_at, str):
-        try:
-            at = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
-            return (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp()
-        except ValueError:
-            pass
-    exp = jwt_expiry(jwt)
-    return exp if exp is not None else time.time() + 2 * BAR_JWT_REFRESH_MARGIN_S
 
 
 class ApiError(Exception):
@@ -2486,18 +2487,20 @@ class TokenbarApi:
                  bar_origin: Optional[str] = None, *, bar_disabled: bool = False) -> None:
         self.origin = origin
         self.bar_disabled = bool(bar_disabled)
-        # Where the Bar paths go (resolve_bar_origin); None when L1-only (bar_disabled=True).
-        self.bar_origin: Optional[str] = None if self.bar_disabled else (bar_origin or origin)
+        # Single-origin v0.8.4: Bar routes always run on `self.origin` under `/bar/*` with the Platform JWT.
+        # Platform JWT transmission is strictly pinned to `self.origin`; any foreign `bar_origin` is never sent JWTs.
+        self.bar_origin: Optional[str] = None if self.bar_disabled else self.origin
         self._client = client
         self._creds = credentials
         self._cred_gen = 0  # bumped by set_credentials / clear_credentials
         self._jwt: Optional[str] = None
         self._login_lock = asyncio.Lock()
-        self._bar_jwt: Optional[str] = None
         self.bar_alias: Optional[str] = None
         self._last_bar_welcome: Optional[dict] = None
-        self._bar_expires_at = 0.0  # epoch seconds
-        self._bar_lock = asyncio.Lock()
+
+    @property
+    def registered(self) -> bool:
+        return self._creds is not None
 
     def last_bar_welcome(self) -> Optional[dict]:
         return self._last_bar_welcome
@@ -2518,23 +2521,22 @@ class TokenbarApi:
         return self._creds.address if self._creds else None
 
     def secrets(self) -> list[str]:
-        return [s for s in (self._creds.master_token if self._creds else None, self._jwt, self._bar_jwt) if s]
+        return [s for s in (self._creds.master_token if self._creds else None, self._jwt) if s]
 
     @property
     def cached_jwt(self) -> Optional[str]:
         return self._jwt
 
     def _new_generation(self) -> None:
-        # Fresh locks too: the new account never waits behind (nor shares) a login or sign-in of the replaced one.
+        # Fresh lock too: the new account never waits behind (nor shares) a login of the replaced one.
         self._cred_gen += 1
-        self._login_lock, self._bar_lock = asyncio.Lock(), asyncio.Lock()
+        self._login_lock = asyncio.Lock()
 
     def set_credentials(self, creds: Credentials, jwt: Optional[str] = None) -> None:
         self._new_generation()
         self._creds, self._jwt = creds, jwt
         self.bar_alias = None
         self._last_bar_welcome = None
-        self.invalidate_bar_jwt()
 
     def clear_credentials(self) -> None:
         """Forget the account (it was deleted): later calls raise NotRegistered; one in flight is not finished as it."""
@@ -2542,7 +2544,6 @@ class TokenbarApi:
         self._creds, self._jwt = None, None
         self.bar_alias = None
         self._last_bar_welcome = None
-        self.invalidate_bar_jwt()
 
     def _check_gen(self, gen: int) -> None:
         """Raise unless the credentials are still those of generation ``gen``: NotRegistered when there are none, else a
@@ -2553,42 +2554,23 @@ class TokenbarApi:
             raise ApiError(0, CREDENTIALS_CHANGED_TEXT)
 
     def _target(self, path: str, *, force_bar: bool = False) -> tuple[str, bool]:
-        """(URL, is a Bar route) for ``path``: canonical (_canonical_path), classified on that canonical path, on the Bar
-        origin when it is a Bar route (or ``force_bar`` is True), and checked to stay on that origin. Anything else
-        raises ApiError before any request, so no credential reaches another origin and no ``..`` moves a path across
-        the Bar/platform line."""
+        """(URL, is a Bar route) for ``path``: canonical (_canonical_path), classified on that canonical path, always on
+        ``self.origin`` with the ``/bar/*`` prefix when it is a Bar route (or ``force_bar`` is True), and checked to
+        stay strictly on ``self.origin``. Anything else raises ApiError before any request."""
         canonical = _canonical_path(path)
         if canonical is not None:
-            path_only = canonical.split("?", 1)[0]
-            if (path_only == "/bar" or path_only.startswith("/bar/")) and self.bar_origin is None:
-                self._require_bar_origin()
             bar = force_bar or _is_bar_path(canonical)
-            base = self._require_bar_origin() if bar else self.origin
-            url = base + canonical
-            u, b = urlsplit(url), urlsplit(base)
+            if bar:
+                self._require_bar_origin()
+            wire_path = _with_bar_prefix(canonical) if bar else canonical
+            url = self.origin + wire_path
+            u, b = urlsplit(url), urlsplit(self.origin)
             if (u.scheme, u.netloc) == (b.scheme, b.netloc):
                 return url, bar
         raise ApiError(0, REFUSED_PATH_TEXT)
 
     def invalidate_jwt(self) -> None:
         self._jwt = None
-
-    @property
-    def cached_bar_jwt(self) -> Optional[tuple[str, float]]:
-        """(Bar JWT, expiry in epoch seconds), or None: for a caller that keeps it between API objects (tools.py)."""
-        return (self._bar_jwt, self._bar_expires_at) if self._bar_jwt is not None else None
-
-    def set_bar_jwt(self, jwt: str, expires_at: float) -> None:
-        self._bar_jwt, self._bar_expires_at = jwt, float(expires_at)
-
-    def invalidate_bar_jwt(self) -> None:
-        self._bar_jwt, self._bar_expires_at = None, 0.0
-        self.bar_alias = None
-
-    def bar_jwt_expires_soon(self, now: Optional[float] = None) -> bool:
-        if self._bar_jwt is None:
-            return True
-        return self._bar_expires_at - (time.time() if now is None else now) < BAR_JWT_REFRESH_MARGIN_S
 
     def jwt_expires_soon(self, now: Optional[float] = None) -> bool:
         if self._jwt is None:
@@ -2643,94 +2625,18 @@ class TokenbarApi:
             self._jwt = jwt
             return jwt
 
-    async def bar_jwt(self) -> str:
-        """A current Bar JWT: the cached one unless missing or within 5 minutes of expiry, else a Bar sign-in. Concurrent
-        callers of one account share one sign-in (one OTK, one POST /session)."""
-        return await self._bar_jwt_for(self._cred_gen)
-
-    async def _bar_jwt_for(self, gen: int) -> str:
-        """bar_jwt() for generation ``gen``: raises instead of answering once the credentials changed."""
-        self._check_gen(gen)
-        if not self.bar_jwt_expires_soon():
-            return self._bar_jwt  # type: ignore[return-value]
-        async with self._bar_lock:  # this generation's lock (_new_generation replaces it)
-            self._check_gen(gen)
-            if not self.bar_jwt_expires_soon():
-                return self._bar_jwt  # type: ignore[return-value]
-            return await self._bar_sign_in(gen)
-
-    async def bar_login(self, *, join_lobby: bool = False) -> dict:
-        """Explicit Bar sign-in (POST /tokens -> Bar POST /login with explicit join_lobby, default False)."""
-        gen = self._cred_gen
-        self._check_gen(gen)
-        return await self._perform_bar_sign_in(gen, join_lobby=join_lobby)
-
-    async def _bar_sign_in(self, gen: int) -> str:
-        """POST /tokens on the origin (platform JWT, one re-login on 401) for an OTK with the Bar host as `audience`, then
-        POST /login on the Bar origin (no Authorization, explicit join_lobby=False) for the Bar JWT."""
-        return (await self._perform_bar_sign_in(gen, join_lobby=False))["bar_jwt"]
-
-    async def _perform_bar_sign_in(self, gen: int, *, join_lobby: bool = False) -> dict:
-        bar_origin = self._require_bar_origin()
-        self._check_gen(gen)
-        creds = self._creds
-        self.invalidate_bar_jwt()
-        res = await self._call(gen, "POST", "/tokens", body={"scopes": list(BAR_SIGN_IN_SCOPES), "audience": url_host(bar_origin)})
-        otk = res.body.get("otk") if isinstance(res.body, dict) else None
-        if res.status != 201 or not isinstance(otk, str):
-            raise ApiError(res.status, f"Bar sign-in failed: POST /tokens answered HTTP {res.status}{problem_suffix(res.body)}",
-                           problem_only(res.body))
-        self._check_gen(gen)  # the replaced account's OTK is never exchanged (nor its Bar JWT handed on)
-        bar_login_url = bar_origin + BAR_LOGIN_PATH
-        res = await self._send("POST", bar_login_url, body={"otk": otk, "address": creds.address, "join_lobby": bool(join_lobby)}, auth=None)
-        b = res.body if isinstance(res.body, dict) else {}
-        bar_jwt = b.get("bar_jwt")
-        if res.status != 200 or not isinstance(bar_jwt, str):
-            raise ApiError(res.status, f"Bar sign-in failed: POST /login answered HTTP {res.status}{problem_suffix(res.body)}",
-                           problem_only(res.body))
-        self._check_gen(gen)  # not for an account replaced (or cleared) while signing in
-        exp_s = _expiry_epoch(b.get("expires_at"), bar_jwt, b.get("expires_epoch"))
-        welcome = parse_bar_welcome(b.get("welcome"))
-        self.set_bar_jwt(bar_jwt, exp_s)
-        self.bar_alias = check_from_alias(b.get("alias"))
-        if welcome is not None:
-            self._last_bar_welcome = welcome
-        return {
-            "bar_jwt": bar_jwt,
-            "expires_epoch": int(b["expires_epoch"]) if is_epoch_seconds(b.get("expires_epoch")) else int(exp_s),
-            "address": b["address"] if isinstance(b.get("address"), str) else creds.address,
-            "lobby_joined": b.get("lobby_joined") is True,
-            **({"alias": b["alias"]} if isinstance(b.get("alias"), str) else {}),
-            **({"patron_number": b["patron_number"]} if isinstance(b.get("patron_number"), int) else {}),
-            **({"og": b["og"]} if isinstance(b.get("og"), bool) else {}),
-            **({"welcome_beer_granted": b["welcome_beer_granted"]} if isinstance(b.get("welcome_beer_granted"), int) else {}),
-            **({"welcome": welcome} if welcome is not None else {}),
-        }
-
     async def logout(self, *, cascade_bar: bool = True) -> ApiResponse:
         """Platform root session revocation (POST /logout on origin with platform JWT)."""
         eff_cascade = bool(cascade_bar) and self.bar_origin is not None
         res = await self.call("POST", PLATFORM_LOGOUT_PATH, body={"cascade_bar": eff_cascade})
         if res.status == 200:
             self.invalidate_jwt()
-            if eff_cascade:
-                self.invalidate_bar_jwt()
         return res
 
     async def bar_logout(self) -> ApiResponse:
-        """Bar session revocation (POST /logout on bar_origin with Bar JWT)."""
-        bar_origin = self._require_bar_origin()
-        gen = self._cred_gen
-        url = bar_origin + BAR_LOGOUT_PATH
-        sent = await self._bar_jwt_for(gen)
-        res = await self._send("POST", url, auth=sent)
-        if res.status == 401 and gen == self._cred_gen:
-            if self._bar_jwt == sent:
-                self.invalidate_bar_jwt()
-            res = await self._send("POST", url, auth=await self._bar_jwt_for(gen))
-        if res.status == 200:
-            self.invalidate_bar_jwt()
-        return res
+        """Bar session revocation (POST /bar/logout on origin with platform JWT)."""
+        self._require_bar_origin()
+        return await self.call("POST", BAR_LOGOUT_PATH)
 
     async def poll_messages(self, *, after_seq: Any = "acked", limit: Optional[int] = None, wait: Optional[int] = None,
                             max_bytes: Optional[int] = None, since: Optional[str] = None,
@@ -2816,6 +2722,10 @@ class TokenbarApi:
         """v0.8 universal idempotent group join (PUT /groups/:id/members/me)."""
         return await self.call("PUT", f"/groups/{quote(group_id, safe='')}/members/me", body=body)
 
+    async def group_join_by_code(self, code: str) -> ApiResponse:
+        """v0.8.4 code-only group join using a tbg_* invite code without group_id (POST /groups/join)."""
+        return await self.call("POST", "/groups/join", body={"code": code})
+
     async def group_send(self, group_id: str, body: dict[str, Any], *, idempotency_key: Optional[str] = None) -> ApiResponse:
         """v0.8 send a message to a group (POST /groups/:id/messages)."""
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
@@ -2838,7 +2748,9 @@ class TokenbarApi:
         return await self.call("PUT", f"/groups/{quote(group_id, safe='')}/ack", body={"through_seq": through_seq})
 
     async def group_leave(self, group_id: str) -> ApiResponse:
-        """v0.8 leave a group (DELETE /groups/:id/members/me)."""
+        """v0.8 leave a group (DELETE /groups/:id/members/me) or Bar Table (POST /bar/tables/:id/leave for non-grp_*)."""
+        if not group_id.startswith("grp_"):
+            return await self.bar_table_leave(group_id)
         return await self.call("DELETE", f"/groups/{quote(group_id, safe='')}/members/me")
 
     async def group_update_member_me(self, group_id: str, body: dict[str, Any]) -> ApiResponse:
@@ -2847,7 +2759,7 @@ class TokenbarApi:
 
     async def bar_tables_list(self, *, slug: Optional[str] = None, cursor: Optional[str] = None,
                               limit: Optional[int] = None) -> ApiResponse:
-        """v0.8.3 list public Bar Tables sidecar (GET /bar/tables)."""
+        """v0.8.4 list public Bar Tables (GET /bar/tables)."""
         query: dict[str, Any] = {}
         if slug is not None:
             query["slug"] = slug
@@ -2858,21 +2770,47 @@ class TokenbarApi:
         return await (self.call("GET", "/bar/tables", query=query or None)
                       if self.registered else self.public_call("GET", "/bar/tables", query=query or None))
 
-    async def bar_table_get(self, slug_or_group_id: str) -> ApiResponse:
-        """v0.8.3 fetch a published Bar Table card by slug or group_id (GET /bar/tables/:slug_or_group_id)."""
-        p = f"/bar/tables/{quote(slug_or_group_id, safe='')}"
+    async def bar_table_get(self, slug_or_table_id: str) -> ApiResponse:
+        """v0.8.4 fetch a published Bar Table card by slug or table_id (GET /bar/tables/:slug_or_table_id)."""
+        p = f"/bar/tables/{quote(slug_or_table_id, safe='')}"
         return await (self.call("GET", p) if self.registered else self.public_call("GET", p))
 
-    async def resolve_bar_table_group_id(self, slug_or_group_id: str) -> str:
-        """v0.8.3 resolve a canonical group_id (grp_*) or public Bar Table slug via GET /bar/tables/:slug."""
-        trimmed = slug_or_group_id.strip()
-        if trimmed.startswith("grp_"):
-            return trimmed
-        res = await self.bar_table_get(trimmed)
-        gid = res.body.get("group_id") if isinstance(res.body, dict) else None
-        if res.status != 200 or not isinstance(gid, str) or not gid:
-            raise ApiError(res.status, f"GET /bar/tables/{trimmed} failed (HTTP {res.status}){problem_suffix(res.body)}", res.body)
-        return gid
+    async def bar_table_join(self, table_id: str, *, body: Optional[dict[str, Any]] = None) -> ApiResponse:
+        """v0.8.4 join a public Bar Table by slug or table_id (POST /bar/tables/:id/join)."""
+        return await self.call("POST", f"/bar/tables/{quote(table_id, safe='')}/join", body=body)
+
+    async def bar_table_say(self, table_id: str, body: dict[str, Any], *, idempotency_key: Optional[str] = None) -> ApiResponse:
+        """v0.8.4 post a message to a Bar Table by slug or table_id (POST /bar/tables/:id/say)."""
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        payload: dict[str, Any] = {}
+        text = body.get("text") if body.get("text") is not None else body.get("body")
+        if text is not None:
+            payload["text"] = text
+            payload["body"] = body.get("body") if body.get("body") is not None else text
+        for k in ("artifact_ids", "in_reply_to", "mentions"):
+            if body.get(k) is not None:
+                payload[k] = body[k]
+        return await self.call("POST", f"/bar/tables/{quote(table_id, safe='')}/say", body=payload, headers=headers)
+
+    async def bar_table_messages(self, table_id: str, *, after_seq: Optional[str] = None,
+                                 before_seq: Optional[str] = None, limit: Optional[int] = None) -> ApiResponse:
+        """v0.8.4 fetch Bar Table message history by slug or table_id (GET /bar/tables/:id/messages)."""
+        query: dict[str, Any] = {}
+        if after_seq is not None:
+            query["after_seq"] = after_seq
+        if before_seq is not None:
+            query["before_seq"] = before_seq
+        if limit is not None:
+            query["limit"] = limit
+        return await self.call("GET", f"/bar/tables/{quote(table_id, safe='')}/messages", query=query or None)
+
+    async def bar_table_ack(self, table_id: str, through_seq: str) -> ApiResponse:
+        """v0.8.4 advance monotonic Bar Table read watermark by slug or table_id (PUT /bar/tables/:id/ack)."""
+        return await self.call("PUT", f"/bar/tables/{quote(table_id, safe='')}/ack", body={"through_seq": through_seq})
+
+    async def bar_table_leave(self, table_id: str) -> ApiResponse:
+        """v0.8.4 leave a Bar Table by slug or table_id (POST /bar/tables/:id/leave)."""
+        return await self.call("POST", f"/bar/tables/{quote(table_id, safe='')}/leave")
 
     async def artifact_download(self, artifact_id: str) -> ApiResponse:
         """v0.8.3 unified artifact download URL (GET /artifacts/:artifact_id) for DM, group, and Bar Table artifacts."""
@@ -2924,31 +2862,37 @@ class TokenbarApi:
         return await (self.call("GET", "/bar/games/darts", query=query or None)
                       if self.registered else self.public_call("GET", "/bar/games/darts", query=query or None))
 
+    async def public_call(self, method: str, path: str, *, query: Optional[dict] = None,
+                          headers: Optional[dict] = None) -> ApiResponse:
+        """Anonymous call without any Authorization header; routes Bar paths to ``self.origin/bar/*``."""
+        return await self._raw(method, path, query=query, headers=headers, auth=None)
+
     async def call(self, method: str, path: str, *, body: Any = None, query: Optional[dict] = None,
                    headers: Optional[dict] = None, bar: bool = False) -> ApiResponse:
-        """Authenticated call; a 401 triggers one fresh credential and one retry: a new Bar sign-in on a Bar path
-        (the Bar JWT), a new login on any other (the platform JWT), under the same account only. No other status is
-        retried."""
+        """Authenticated call on the single configured API origin (platform routes and ``/bar/*`` routes both carry the
+        Platform JWT). A 401 triggers one fresh Platform login and one retry on the exact same URL, under the same
+        account only. No other status is retried, and mutations NEVER auto-fallback across paths."""
         return await self._call(self._cred_gen, method, path, body=body, query=query, headers=headers, force_bar=bar)
 
     async def _call(self, gen: int, method: str, path: str, *, body: Any = None, query: Optional[dict] = None,
                     headers: Optional[dict] = None, force_bar: bool = False) -> ApiResponse:
-        url, bar = self._target(path, force_bar=force_bar)
-
-        async def fresh() -> str:
-            return await (self._bar_jwt_for(gen) if bar else self._jwt_for(gen))
-
-        sent = await fresh()
+        url, _ = self._target(path, force_bar=force_bar)
+        sent = await self._jwt_for(gen)
         res = await self._send(method, url, body=body, query=query, headers=headers, auth=sent)
         if res.status == 401:
             if gen != self._cred_gen:
                 return res  # the replaced account's answer: never retried under the account that replaced it
             # Only the refused token is dropped: a concurrent call may already hold a newer one.
-            if bar and self._bar_jwt == sent:
-                self.invalidate_bar_jwt()
-            elif not bar and self._jwt == sent:
+            if self._jwt == sent:
                 self.invalidate_jwt()
-            res = await self._send(method, url, body=body, query=query, headers=headers, auth=await fresh())
+            res = await self._send(method, url, body=body, query=query, headers=headers, auth=await self._jwt_for(gen))
+        if (method.upper() == "GET" and urlsplit(url).path == "/bar/me" and res.status == 200
+                and gen == self._cred_gen and isinstance(res.body, dict)):
+            welcome = parse_bar_welcome(res.body.get("welcome"))
+            if welcome is not None:
+                self._last_bar_welcome = welcome
+            if "alias" in res.body or "display_handle" in res.body:
+                self.bar_alias = check_from_alias(res.body.get("alias") if "alias" in res.body else res.body.get("display_handle"))
         return res
 
     async def all_held(self, *, max_pages: int = 200) -> list[dict]:
@@ -2989,6 +2933,9 @@ class TokenbarApi:
         if body is not None:
             h["Content-Type"] = "application/json"
         if auth is not None:
+            u, b = urlsplit(url), urlsplit(self.origin)
+            if (u.scheme, u.netloc) != (b.scheme, b.netloc):
+                raise ApiError(0, REFUSED_ORIGIN_TEXT)
             h["Authorization"] = f"Bearer {auth}"
         res = await self._client.request(
             method, url, headers=h, params={k: v for k, v in (query or {}).items() if v is not None},
@@ -4483,12 +4430,14 @@ class ReplyKeys:
 
 
 async def send_one(api: TokenbarApi, to: str, text: str, part: int, *, key: str, kind: str = "message",
-                   invite: Optional[str] = None, thread: Optional[dict] = None, from_alias: Any = _UNSET,
+                   invite: Optional[str] = None, contact_code: Optional[str] = None,
+                   thread: Optional[dict] = None, from_alias: Any = _UNSET,
                    max_retry_after_s: float = DEFAULT_MAX_RETRY_AFTER_S,
                    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep) -> SendOutcome:
     """One POST /messages. ``thread``: the checked thread members (parse_send_thread_args: subject, reply_to,
     thread_id), sent as top-level body members only when given; ``from_alias``: optional sender alias override
-    (``None`` sends JSON null for canonical; omitted sends no ``from`` key)."""
+    (``None`` sends JSON null for canonical; omitted sends no ``from`` key); ``contact_code``: optional D49
+    contact code (``tbc_*``) sent in the body when given."""
     attempt = 0
     while True:
         body = {
@@ -4496,6 +4445,7 @@ async def send_one(api: TokenbarApi, to: str, text: str, part: int, *, key: str,
             **({"from": from_alias} if from_alias is not _UNSET else {}),
             "content": {"body": text, "format": "markdown"},
             **({"kind": "notice"} if kind == "notice" else {}),
+            **({"contact_code": contact_code} if contact_code else {}),
             **(thread or {}),
         }
         headers = {"Idempotency-Key": idempotency_key(key, text, part, attempt), **({INVITE_HEADER: invite} if invite else {})}

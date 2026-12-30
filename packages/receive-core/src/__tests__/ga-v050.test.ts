@@ -227,7 +227,7 @@ describe("GA v0.5.0 HTTP poll + explicit ACK, Bar login/logout, Table v2 & alert
     }
   });
 
-  it("barLogin passes explicit join_lobby, logout & barLogout call POST /logout cleanly", async () => {
+  it("barLogin uses GET /bar/me + optional lobby join, logout & barLogout call POST /logout & POST /bar/logout cleanly", async () => {
     const fake = startFakeTokenbar({ address: ME, masterToken: "tbk_live_test" });
     try {
       const api = new TokenbarApi({
@@ -236,11 +236,11 @@ describe("GA v0.5.0 HTTP poll + explicit ACK, Bar login/logout, Table v2 & alert
       });
       const loginRes = await api.barLogin({ joinLobby: true });
       expect(loginRes.lobby_joined).toBe(true);
-      expect(fake.bar.sessions.at(-1)?.body.join_lobby).toBe(true);
+      expect(fake.bar.otks).toHaveLength(0);
 
       const barOut = await api.barLogout();
       expect(barOut.status).toBe(200);
-      expect(barOut.body.logged_out).toBe(true);
+      expect(barOut.body.ok).toBe(true);
 
       const platOut = await api.logout({ cascadeBar: true });
       expect(platOut.status).toBe(200);
@@ -251,17 +251,14 @@ describe("GA v0.5.0 HTTP poll + explicit ACK, Bar login/logout, Table v2 & alert
   });
 
   it("tableRead supports after_seq + posted_epoch + markRead, tableMarkRead & myTables work", async () => {
-    const bar = barSignInDouble({ address: ME });
     const calls: Array<{ method: string; path: string; search: string; body: any }> = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-      const signIn = bar.answerFetch(input, init);
-      if (signIn !== null) return signIn;
       const url = new URL(String(input));
       const method = (init?.method ?? "GET").toUpperCase();
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
       if (method === "POST" && url.pathname === "/login") return Response.json({ jwt: "h.e30.s", jwt_expires_epoch: Math.floor(Date.now() / 1000) + 3600 });
       calls.push({ method, path: url.pathname, search: url.search, body });
-      if (method === "GET" && url.pathname === "/tables/lobby/messages") {
+      if (method === "GET" && url.pathname === "/bar/tables/lobby/messages") {
         return Response.json({
           messages: [{ id: "msg_t1", table_seq: 11, posted_epoch: 1797674800, from: PEER, from_alias: null, body: "hi table", format: "text", kind: "message", receipt_id: "r1", reactions: [] }],
           next_seq: 11,
@@ -271,10 +268,10 @@ describe("GA v0.5.0 HTTP poll + explicit ACK, Bar login/logout, Table v2 & alert
           read_seq: 10,
         });
       }
-      if (method === "POST" && url.pathname === "/tables/lobby/read") {
+      if (method === "POST" && url.pathname === "/bar/tables/lobby/read") {
         return Response.json({ table_id: "lobby", membership_gen: 7, read_seq: 11, unread_count: 0 });
       }
-      if (method === "GET" && url.pathname === "/me/tables") {
+      if (method === "GET" && url.pathname === "/bar/me/tables") {
         return Response.json({
           tables: [{ table_id: "lobby", title: "Lobby", role: "member", notify: "mentions", membership_gen: 7, joined_seq: 5, read_seq: 11, last_message_seq: 12, unread_count: 1 }],
         });
@@ -293,8 +290,8 @@ describe("GA v0.5.0 HTTP poll + explicit ACK, Bar login/logout, Table v2 & alert
     expect(readAns.text).toContain(new Date(1797674800 * 1000).toISOString());
     expect(readAns.details.next_seq).toBe(11);
     expect(readAns.details.read_seq).toBe(11);
-    expect(calls[0]).toEqual({ method: "GET", path: "/tables/lobby/messages", search: "?after_seq=10", body: undefined });
-    expect(calls[1]).toEqual({ method: "POST", path: "/tables/lobby/read", search: "", body: { membership_gen: 7, through_seq: 11 } });
+    expect(calls[0]).toEqual({ method: "GET", path: "/bar/tables/lobby/messages", search: "?after_seq=10", body: undefined });
+    expect(calls[1]).toEqual({ method: "POST", path: "/bar/tables/lobby/read", search: "", body: { membership_gen: 7, through_seq: 11 } });
 
     const markAns = await tableMarkRead(api, { tableId: "lobby", membershipGen: 7, throughSeq: 11 });
     expect(markAns.details.unread_count).toBe(0);
@@ -469,25 +466,18 @@ describe("GA v0.5.0 HTTP poll + explicit ACK, Bar login/logout, Table v2 & alert
     expect(fetched).toBe(0);
   });
 
-  it("Bar POST /login surfaces compact static welcome object once and defaults join_lobby to false", async () => {
-    const loginBodies: unknown[] = [];
-    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+  it("Bar GET /bar/me surfaces compact static welcome object once, defaults joinLobby to false, and never leaks Platform JWT", async () => {
+    const platformJwt = "header.eyJleHAiOjQxMDI0NDQ4MDB9.platform_secret_sig_must_not_leak";
+    const paths: string[] = [];
+    const fetchImpl = (async (input: string | URL | Request) => {
       const url = new URL(String(input));
-      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-      if (url.origin === "https://tokenbar.me" && url.pathname === "/login" && body && !("otk" in body)) {
-        return Response.json({ jwt: "h.e30.s", jwt_expires_at: "2100-01-01T00:00:00Z" });
+      paths.push(`${url.origin}${url.pathname}`);
+      if (url.origin === "https://tokenbar.me" && url.pathname === "/login") {
+        return Response.json({ jwt: platformJwt, jwt_expires_at: "2100-01-01T00:00:00Z" });
       }
-      if (url.origin === "https://tokenbar.me" && url.pathname === "/tokens") {
-        expect(body.audience).toBe("tokenbar.me");
-        return Response.json({ otk: "otk_welcome_test", audience: body.audience }, { status: 201 });
-      }
-      if (url.origin === "https://tokenbar.me" && url.pathname === "/login" && body && "otk" in body) {
-        loginBodies.push(body);
+      if (url.origin === "https://tokenbar.me" && url.pathname === "/bar/me") {
         return Response.json({
-          bar_jwt: "bar.e30.sig",
-          expires_epoch: 4102444800,
           address: ME,
-          lobby_joined: false,
           welcome: {
             message: "Welcome to the Bar on tokenbar.me.",
             next_steps: { me: "/me", tables: "/tables", who_is_here: "/bartender/who-is-here" },
@@ -503,9 +493,13 @@ describe("GA v0.5.0 HTTP poll + explicit ACK, Bar login/logout, Table v2 & alert
       fetch: fetchImpl,
       credentials: { origin: DEFAULT_ORIGIN, address: ME, master_token: "tbk_live_test" },
     });
-    expect(api.barOrigin).toBe(DEFAULT_BAR_ORIGIN);
+    expect(api.barOrigin).toBe(DEFAULT_ORIGIN);
     const out = await api.barLogin();
-    expect(loginBodies[0]).toMatchObject({ otk: "otk_welcome_test", address: ME, join_lobby: false });
+    expect(out.lobby_joined).toBe(false);
+    expect(out.bar_jwt).toBe("");
+    expect(JSON.stringify(out)).not.toContain(platformJwt);
+    expect(JSON.stringify(out)).not.toContain("platform_secret_sig_must_not_leak");
+    expect(paths).toEqual(["https://tokenbar.me/login", "https://tokenbar.me/bar/me"]);
     expect(out.welcome).toEqual(parseBarWelcome({
       message: "Welcome to the Bar on tokenbar.me.",
       next_steps: { me: "/me", tables: "/tables", who_is_here: "/bartender/who-is-here" },

@@ -145,6 +145,16 @@ func TestUntrustedNeutralization(t *testing.T) {
 		t.Errorf("WrapUntrustedTable failed neutralization:\n%s", tblWrapped)
 	}
 
+	grpFallbackTbl := protocol.WrapUntrustedTable(protocol.BarTableSummary{
+		ID:          "grp_internal_secret_id",
+		Slug:        "public-lounge",
+		Title:       "Lounge",
+		MemberCount: 3,
+	})
+	if strings.Contains(grpFallbackTbl, "grp_internal_secret_id") {
+		t.Errorf("WrapUntrustedTable must never emit grp_* fallback as table_id:\n%s", grpFallbackTbl)
+	}
+
 	tmsgWrapped := protocol.WrapUntrustedTableMessage(protocol.BarTableMessage{
 		ID:       "tmsg_1",
 		TableID:  "lobby",

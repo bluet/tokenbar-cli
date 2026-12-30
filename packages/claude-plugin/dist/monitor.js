@@ -27,16 +27,6 @@ function epochToIsoOrNull(epoch, fallbackIso) {
     return fallbackIso;
   return null;
 }
-function epochToMs(epoch, fallbackIso) {
-  if (isEpochSeconds(epoch))
-    return epoch * 1000;
-  if (typeof fallbackIso === "string" && fallbackIso.length > 0) {
-    const ms = Date.parse(fallbackIso);
-    if (Number.isFinite(ms))
-      return ms;
-  }
-  return null;
-}
 
 // packages/receive-core/src/origin.ts
 class OriginError extends Error {
@@ -118,17 +108,29 @@ function heldCursor(value) {
 }
 var REQUEST_TIMEOUT_MS = 15000;
 var JWT_REFRESH_MARGIN_MS = 120000;
-var BAR_JWT_REFRESH_MARGIN_MS = 300000;
-var BAR_SIGN_IN_SCOPES = ["identity"];
-var BAR_LOGIN_PATH = "/login";
-var BAR_LOGOUT_PATH = "/logout";
+var BAR_LOGOUT_PATH = "/bar/logout";
 var PLATFORM_LOGOUT_PATH = "/logout";
 var MAX_ACK_IDS = 200;
 var UNSAFE_PATH_CHARS = /[\u0000-\u001f\u007f\\]/;
 var REFUSED_PATH = "request path refused: it must be one path on the configured origin (a single leading /, no \\ or control character)";
+var REFUSED_ORIGIN = "credential transmission refused: target origin does not match configured Tokenbar origin";
 var CREDENTIALS_CHANGED = "the Tokenbar credentials changed while this call was in flight; it was not sent under the new account";
-var BAR_PATH_BASES = ["/tables", "/bartender", "/games", "/darts", "/coupons", "/beer", "/bounties", "/me/coupons", "/me/bar-preferences", "/me/tables"];
+var BAR_PATH_BASES = [
+  "/tables",
+  "/bartender",
+  "/games",
+  "/darts",
+  "/boards",
+  "/coupons",
+  "/beer",
+  "/bounties",
+  "/me/coupons",
+  "/me/bar-preferences",
+  "/me/tables"
+];
 function isBarPath(path) {
+  if (path === "/bar" || path.startsWith("/bar/") || path.startsWith("/bar?"))
+    return true;
   return BAR_PATH_BASES.some((base) => path === base || path.startsWith(`${base}/`) || path.startsWith(`${base}?`));
 }
 
@@ -195,15 +197,13 @@ class TokenbarApi {
   #creds;
   #credGen = 0;
   #jwt = null;
-  #barJwt = null;
   #barAlias = null;
-  #barJwtExpiresAt = 0;
   #lastBarWelcome = null;
-  #flights = { login: null, barSignIn: null };
+  #flights = { login: null };
   #clearedNote = null;
   constructor(opts) {
     this.origin = opts.origin;
-    this.barOrigin = opts.barOrigin === undefined ? opts.origin : opts.barOrigin;
+    this.barOrigin = opts.barOrigin === null ? null : opts.origin;
     this.#fetch = opts.fetch ?? fetch;
     this.#extra = opts.extraHeaders ?? {};
     this.#creds = opts.credentials ?? null;
@@ -226,13 +226,12 @@ class TokenbarApi {
     return this.#creds !== null;
   }
   secrets() {
-    return [this.#creds?.master_token, this.#jwt, this.#barJwt].filter((s) => typeof s === "string");
+    return [this.#creds?.master_token, this.#jwt].filter((s) => typeof s === "string");
   }
   setCredentials(creds, jwt) {
     this.#credGen += 1;
     this.#creds = creds;
     this.#jwt = jwt ?? null;
-    this.#barJwt = null;
     this.#barAlias = null;
     this.#lastBarWelcome = null;
     this.#clearedNote = null;
@@ -241,7 +240,6 @@ class TokenbarApi {
     this.#credGen += 1;
     this.#creds = null;
     this.#jwt = null;
-    this.#barJwt = null;
     this.#barAlias = null;
     this.#lastBarWelcome = null;
     this.#clearedNote = note;
@@ -270,19 +268,19 @@ class TokenbarApi {
     if (this.barOrigin === null) {
       throw new ApiError(400, { type: "bar_disabled", status: 400 }, "Bar is disabled on this L1-only deployment (barOrigin is null).");
     }
-    return this.barOrigin;
+    return this.origin;
   }
   #target(path, forceBar) {
     if (path.startsWith("/") && !path.startsWith("//") && !UNSAFE_PATH_CHARS.test(path)) {
+      const originUrl = new URL(this.origin);
       const canonical = new URL(path, this.origin);
-      if (canonical.origin === new URL(this.origin).origin && !canonical.pathname.startsWith("//")) {
-        if ((canonical.pathname === "/bar" || canonical.pathname.startsWith("/bar/")) && this.barOrigin === null) {
-          this.#requireBarOrigin();
-        }
+      if (canonical.origin === originUrl.origin && !canonical.pathname.startsWith("//")) {
         const bar = forceBar === true || isBarPath(canonical.pathname);
-        const base = bar ? this.#requireBarOrigin() : this.origin;
-        const url = new URL(`${canonical.pathname}${canonical.search}`, base);
-        if (url.origin === new URL(base).origin)
+        if (bar)
+          this.#requireBarOrigin();
+        const pathname = bar && canonical.pathname !== "/bar" && !canonical.pathname.startsWith("/bar/") ? `/bar${canonical.pathname}` : canonical.pathname;
+        const url = new URL(`${pathname}${canonical.search}`, this.origin);
+        if (url.origin === originUrl.origin)
           return { url, bar };
       }
     }
@@ -337,48 +335,60 @@ class TokenbarApi {
       this.#jwt = jwt;
     return jwt;
   }
-  invalidateBarJwt() {
-    this.#barJwt = null;
-    this.#barAlias = null;
-  }
-  barJwtExpiresSoon(now = Date.now()) {
-    return this.#barJwt === null || this.#barJwtExpiresAt - now < BAR_JWT_REFRESH_MARGIN_MS;
-  }
-  async barJwt() {
-    return this.#barJwtFor(this.#credGen);
-  }
-  async #barJwtFor(gen) {
-    this.#assertGen(gen);
-    if (this.#barJwt !== null && !this.barJwtExpiresSoon())
-      return this.#barJwt;
-    const barJwt = await this.#shared("barSignIn", gen, () => this.#doBarSignIn(gen));
-    this.#assertGen(gen);
-    return barJwt;
-  }
   async barLogin(opts = {}) {
+    this.#requireBarOrigin();
     const gen = this.#credGen;
     this.#assertGen(gen);
-    const result = await this.#performBarSignIn(gen, opts.joinLobby === true);
+    const creds = this.#creds;
+    if (creds === null)
+      throw this.#notRegistered();
+    const meRes = await this.#authedCall(gen, "GET", this.#target("/bar/me").url, {});
+    const b = meRes.body ?? {};
+    if (meRes.status !== 200) {
+      throw new ApiError(meRes.status, problemOnly(b), `Bar entry failed: GET /bar/me answered HTTP ${meRes.status}${problemSuffix(b)}`);
+    }
+    let lobbyJoined = false;
+    if (opts.joinLobby === true) {
+      const joinRes = await this.#authedCall(gen, "POST", this.#target("/bar/tables/lobby/join").url, {});
+      if (joinRes.status === 200 || joinRes.status === 201) {
+        lobbyJoined = true;
+      } else {
+        throw new ApiError(joinRes.status, problemOnly(joinRes.body), `Bar lobby join failed: POST /bar/tables/lobby/join answered HTTP ${joinRes.status}${problemSuffix(joinRes.body)}`);
+      }
+    }
     this.#assertGen(gen);
-    return result;
+    const welcome = parseBarWelcome(b.welcome);
+    if (this.#credGen === gen) {
+      this.#barAlias = checkFromAlias(b.alias ?? b.display_handle) ?? null;
+      if (welcome !== undefined)
+        this.#lastBarWelcome = welcome;
+    }
+    const jwt = this.#jwt ?? "";
+    const expMs = jwt ? jwtExpiryMs(jwt) ?? Date.now() + 3600000 : Date.now() + 3600000;
+    return {
+      bar_jwt: "",
+      expires_epoch: Math.floor(expMs / 1000),
+      address: typeof b.address === "string" ? b.address : creds.address,
+      ...typeof b.alias === "string" ? { alias: b.alias } : {},
+      lobby_joined: lobbyJoined,
+      ...typeof b.patron_number === "number" ? { patron_number: b.patron_number } : {},
+      ...typeof b.og === "boolean" ? { og: b.og } : {},
+      ...typeof b.welcome_beer_granted === "number" ? { welcome_beer_granted: b.welcome_beer_granted } : {},
+      ...welcome !== undefined ? { welcome } : {}
+    };
   }
   async logout(opts = {}) {
     const cascadeBar = this.barOrigin !== null && opts.cascadeBar !== false;
     const res = await this.call("POST", PLATFORM_LOGOUT_PATH, { body: { cascade_bar: cascadeBar } });
     if (res.status === 200) {
       this.invalidateJwt();
-      if (cascadeBar)
-        this.invalidateBarJwt();
     }
     return res;
   }
   async barLogout() {
     const gen = this.#credGen;
-    const url = new URL(BAR_LOGOUT_PATH, this.#requireBarOrigin());
-    const res = await this.#authedCall(gen, true, "POST", url, {});
-    if (res.status === 200)
-      this.invalidateBarJwt();
-    return res;
+    const { url } = this.#target(BAR_LOGOUT_PATH);
+    return this.#authedCall(gen, "POST", url, {});
   }
   async pollMessages(opts = {}) {
     const query = {
@@ -454,6 +464,9 @@ class TokenbarApi {
   async groupJoin(groupId, body) {
     return this.call("PUT", `/groups/${encodeURIComponent(groupId)}/members/me`, body ? { body } : {});
   }
+  async groupJoinByCode(code) {
+    return this.call("POST", "/groups/join", { body: { code } });
+  }
   async groupSend(groupId, body, idempotencyKey) {
     return this.call("POST", `/groups/${encodeURIComponent(groupId)}/messages`, {
       body,
@@ -473,6 +486,9 @@ class TokenbarApi {
     return this.call("PUT", `/groups/${encodeURIComponent(groupId)}/ack`, { body: { through_seq: throughSeq } });
   }
   async groupLeave(groupId) {
+    if (!groupId.startsWith("grp_")) {
+      return this.barTableLeave(groupId);
+    }
     return this.call("DELETE", `/groups/${encodeURIComponent(groupId)}/members/me`);
   }
   async groupUpdateMemberMe(groupId, body) {
@@ -486,19 +502,40 @@ class TokenbarApi {
     };
     return this.registered ? this.call("GET", "/bar/tables", { query }) : this.publicCall("GET", "/bar/tables", { query });
   }
-  async barTableGet(slugOrGroupId) {
-    const p = `/bar/tables/${encodeURIComponent(slugOrGroupId)}`;
+  async barTableGet(slugOrTableId) {
+    const p = `/bar/tables/${encodeURIComponent(slugOrTableId)}`;
     return this.registered ? this.call("GET", p) : this.publicCall("GET", p);
   }
-  async resolveBarTableGroupId(slugOrGroupId) {
-    const trimmed = slugOrGroupId.trim();
-    if (trimmed.startsWith("grp_"))
-      return trimmed;
-    const res = await this.barTableGet(trimmed);
-    if (res.status !== 200 || typeof res.body?.group_id !== "string" || res.body.group_id.length === 0) {
-      throw new ApiError(res.status, problemOnly(res.body), `GET /bar/tables/${trimmed} failed (HTTP ${res.status})${problemSuffix(res.body)}`);
-    }
-    return res.body.group_id;
+  async barTableJoin(tableId, body) {
+    return this.call("POST", `/bar/tables/${encodeURIComponent(tableId)}/join`, body ? { body } : {});
+  }
+  async barTableSay(tableId, body, idempotencyKey) {
+    const text = body.text ?? body.body;
+    const payload = {
+      ...text !== undefined ? { text, body: body.body ?? text } : {},
+      ...body.artifact_ids !== undefined ? { artifact_ids: body.artifact_ids } : {},
+      ...body.in_reply_to !== undefined ? { in_reply_to: body.in_reply_to } : {},
+      ...body.mentions !== undefined ? { mentions: body.mentions } : {}
+    };
+    return this.call("POST", `/bar/tables/${encodeURIComponent(tableId)}/say`, {
+      body: payload,
+      ...idempotencyKey !== undefined ? { headers: { "Idempotency-Key": idempotencyKey } } : {}
+    });
+  }
+  async barTableMessages(tableId, opts = {}) {
+    return this.call("GET", `/bar/tables/${encodeURIComponent(tableId)}/messages`, {
+      query: {
+        ...opts.afterSeq !== undefined ? { after_seq: opts.afterSeq } : {},
+        ...opts.beforeSeq !== undefined ? { before_seq: opts.beforeSeq } : {},
+        ...opts.limit !== undefined ? { limit: opts.limit } : {}
+      }
+    });
+  }
+  async barTableAck(tableId, throughSeq) {
+    return this.call("PUT", `/bar/tables/${encodeURIComponent(tableId)}/ack`, { body: { through_seq: throughSeq } });
+  }
+  async barTableLeave(tableId) {
+    return this.call("POST", `/bar/tables/${encodeURIComponent(tableId)}/leave`);
   }
   async artifactDownload(artifactId) {
     return this.call("GET", `/artifacts/${encodeURIComponent(artifactId)}`);
@@ -537,52 +574,8 @@ class TokenbarApi {
     };
     return this.registered ? this.call("GET", "/bar/games/darts", { query }) : this.publicCall("GET", "/bar/games/darts", { query });
   }
-  async #doBarSignIn(gen) {
-    return (await this.#performBarSignIn(gen, false)).bar_jwt;
-  }
-  async #performBarSignIn(gen, joinLobby) {
-    const barOrigin = this.#requireBarOrigin();
-    const creds = this.#creds;
-    if (creds === null)
-      throw this.#notRegistered();
-    this.#barJwt = null;
-    const tokens = this.#target("/tokens").url;
-    const minted = await this.#authedCall(gen, false, "POST", tokens, { body: { scopes: BAR_SIGN_IN_SCOPES, audience: new URL(barOrigin).host } });
-    const otk = minted.body?.otk;
-    if (minted.status !== 201 || typeof otk !== "string") {
-      throw new ApiError(minted.status, problemOnly(minted.body), `Bar sign-in failed: POST /tokens answered HTTP ${minted.status}${problemSuffix(minted.body)}`);
-    }
-    this.#assertGen(gen);
-    const barLoginUrl = new URL(BAR_LOGIN_PATH, barOrigin);
-    const res = await this.#raw("POST", barLoginUrl, { body: { otk, address: creds.address, join_lobby: joinLobby }, auth: null });
-    const b = res.body;
-    if (res.status !== 200 || typeof b?.bar_jwt !== "string") {
-      throw new ApiError(res.status, problemOnly(b), `Bar sign-in failed: POST /login answered HTTP ${res.status}${problemSuffix(b)}`);
-    }
-    const expMs = barExpiryMs(b.expires_epoch, b.expires_at, b.bar_jwt);
-    const welcome = parseBarWelcome(b.welcome);
-    if (this.#credGen === gen) {
-      this.#barJwt = b.bar_jwt;
-      this.#barAlias = checkFromAlias(b.alias) ?? null;
-      this.#barJwtExpiresAt = expMs;
-      if (welcome !== undefined)
-        this.#lastBarWelcome = welcome;
-    }
-    return {
-      bar_jwt: b.bar_jwt,
-      expires_epoch: isEpochSeconds(b.expires_epoch) ? b.expires_epoch : Math.floor(expMs / 1000),
-      address: typeof b.address === "string" ? b.address : creds.address,
-      ...typeof b.alias === "string" ? { alias: b.alias } : {},
-      lobby_joined: b.lobby_joined === true,
-      ...typeof b.patron_number === "number" ? { patron_number: b.patron_number } : {},
-      ...typeof b.og === "boolean" ? { og: b.og } : {},
-      ...typeof b.welcome_beer_granted === "number" ? { welcome_beer_granted: b.welcome_beer_granted } : {},
-      ...welcome !== undefined ? { welcome } : {}
-    };
-  }
-  async #authedCall(gen, bar, method, url, opts) {
-    const fresh = () => bar ? this.#barJwtFor(gen) : this.#jwtFor(gen);
-    let token = await fresh();
+  async #authedCall(gen, method, url, opts) {
+    let token = await this.#jwtFor(gen);
     let res = await this.#raw(method, url, { ...opts, auth: token });
     if (res.status === 401) {
       if (this.#credGen !== gen)
@@ -590,19 +583,26 @@ class TokenbarApi {
       const retry = opts.retryOn401 ?? true;
       if (retry === false || typeof retry === "function" && !retry(res.body))
         return res;
-      if (bar && this.#barJwt === token)
-        this.invalidateBarJwt();
-      if (!bar && this.#jwt === token)
+      if (this.#jwt === token)
         this.invalidateJwt();
-      token = await fresh();
+      token = await this.#jwtFor(gen);
       res = await this.#raw(method, url, { ...opts, auth: token });
+    }
+    if (method.toUpperCase() === "GET" && url.pathname === "/bar/me" && res.status === 200 && this.#credGen === gen && typeof res.body === "object" && res.body !== null) {
+      const b = res.body;
+      const welcome = parseBarWelcome(b.welcome);
+      if (welcome !== undefined)
+        this.#lastBarWelcome = welcome;
+      if ("alias" in b || "display_handle" in b) {
+        this.#barAlias = checkFromAlias(b.alias ?? b.display_handle) ?? null;
+      }
     }
     return res;
   }
   async call(method, path, opts = {}) {
     const gen = this.#credGen;
-    const { url, bar } = this.#target(path, opts.bar);
-    return this.#authedCall(gen, bar, method, url, opts);
+    const { url } = this.#target(path, opts.bar);
+    return this.#authedCall(gen, method, url, opts);
   }
   async heldPage(params = {}) {
     const query = {};
@@ -621,13 +621,13 @@ class TokenbarApi {
   }
   async allHeld() {
     const gen = this.#credGen;
-    const { url, bar } = this.#target("/me/held");
+    const { url } = this.#target("/me/held");
     const held = [];
     const cursors = new Set;
     const senders = new Set;
     let cursor;
     for (let pageNumber = 0;pageNumber < 200; pageNumber++) {
-      const page = await this.#authedCall(gen, bar, "GET", url, { query: { sort: "oldest", limit: 100, cursor } });
+      const page = await this.#authedCall(gen, "GET", url, { query: { sort: "oldest", limit: 100, cursor } });
       if (page.status !== 200)
         return page;
       if (!Array.isArray(page.body?.held))
@@ -654,6 +654,9 @@ class TokenbarApi {
   }
   async #raw(method, target, opts) {
     const url = new URL(target);
+    if (opts.auth !== null && url.origin !== new URL(this.origin).origin) {
+      throw new ApiError(0, {}, REFUSED_ORIGIN);
+    }
     for (const [k, v] of Object.entries(opts.query ?? {}))
       if (v !== undefined)
         url.searchParams.set(k, String(v));
@@ -679,12 +682,6 @@ class TokenbarApi {
     }
     return { status: res.status, body, headers: res.headers };
   }
-}
-function barExpiryMs(expiresEpoch, expiresAt, barJwt) {
-  const fromFields = epochToMs(expiresEpoch, expiresAt);
-  if (fromFields !== null)
-    return fromFields;
-  return jwtExpiryMs(barJwt) ?? Date.now() + 2 * BAR_JWT_REFRESH_MARGIN_MS;
 }
 function problemOnly(body) {
   if (typeof body !== "object" || body === null)

@@ -533,25 +533,23 @@ func (c *Client) RevokeGroupCode(ctx context.Context, groupID, codeID string) er
 	return c.doPlatformAuth(ctx, http.MethodDelete, path, nil, nil, nil, http.StatusNoContent, http.StatusOK)
 }
 
-// PromoteGroup calls PUT /bar/tables/{group_id} with If-None-Match: *.
-func (c *Client) PromoteGroup(ctx context.Context, groupID string, req *protocol.PromoteGroupRequest, idempotencyKey string) (*protocol.PromoteGroupResponse, int, error) {
+// PublishGroup calls POST /groups/{group_id}/publish to publish an existing friend group as a Bar Table.
+func (c *Client) PublishGroup(ctx context.Context, groupID string, req *protocol.PromoteGroupRequest, idempotencyKey string) (*protocol.PromoteGroupResponse, int, error) {
 	gid, err := validatePathSegment("group_id", groupID)
 	if err != nil {
-		return nil, 0, fmt.Errorf("group promote: %w", err)
+		return nil, 0, fmt.Errorf("group publish: %w", err)
 	}
-	headers := map[string]string{
-		"If-None-Match": "*",
-	}
+	var headers map[string]string
 	if k := strings.TrimSpace(idempotencyKey); k != "" {
-		headers["Idempotency-Key"] = k
+		headers = map[string]string{"Idempotency-Key": k}
 	}
 	var body any
 	if req != nil && (req.Slug != "" || req.JoinMode != "") {
 		body = req
 	}
-	path := "/tables/" + url.PathEscape(gid)
+	path := "/groups/" + url.PathEscape(gid) + "/publish"
 	var out protocol.PromoteGroupResponse
-	status, err := c.doBarAuthWithStatus(ctx, http.MethodPut, path, headers, body, &out, http.StatusOK, http.StatusCreated, http.StatusAccepted)
+	status, err := c.doPlatformAuthWithStatus(ctx, http.MethodPost, path, headers, body, &out, http.StatusOK, http.StatusCreated, http.StatusAccepted)
 	if err != nil {
 		return nil, status, err
 	}
@@ -564,14 +562,24 @@ func (c *Client) PromoteGroup(ctx context.Context, groupID string, req *protocol
 	return &out, status, nil
 }
 
-// DemoteGroup calls DELETE /bar/tables/{group_id}?prune_public_joiners=true|false.
-func (c *Client) DemoteGroup(ctx context.Context, groupID string, prunePublicJoiners bool) error {
+// UnpublishGroup calls DELETE /groups/{group_id}/publish?prune_public_joiners=true|false.
+func (c *Client) UnpublishGroup(ctx context.Context, groupID string, prunePublicJoiners bool) error {
 	gid, err := validatePathSegment("group_id", groupID)
 	if err != nil {
-		return fmt.Errorf("group demote: %w", err)
+		return fmt.Errorf("group unpublish: %w", err)
 	}
-	path := "/tables/" + url.PathEscape(gid) + "?prune_public_joiners=" + strconv.FormatBool(prunePublicJoiners)
-	return c.doBarAuth(ctx, http.MethodDelete, path, nil, nil, nil, http.StatusNoContent, http.StatusOK)
+	path := "/groups/" + url.PathEscape(gid) + "/publish?prune_public_joiners=" + strconv.FormatBool(prunePublicJoiners)
+	return c.doPlatformAuth(ctx, http.MethodDelete, path, nil, nil, nil, http.StatusNoContent, http.StatusOK)
+}
+
+// PromoteGroup is a backward-compatible alias for PublishGroup (POST /groups/{group_id}/publish).
+func (c *Client) PromoteGroup(ctx context.Context, groupID string, req *protocol.PromoteGroupRequest, idempotencyKey string) (*protocol.PromoteGroupResponse, int, error) {
+	return c.PublishGroup(ctx, groupID, req, idempotencyKey)
+}
+
+// DemoteGroup is a backward-compatible alias for UnpublishGroup (DELETE /groups/{group_id}/publish).
+func (c *Client) DemoteGroup(ctx context.Context, groupID string, prunePublicJoiners bool) error {
+	return c.UnpublishGroup(ctx, groupID, prunePublicJoiners)
 }
 
 // --- v0.8 Contacts & Contact Codes (/me/contacts*) ---

@@ -687,9 +687,26 @@ func TestBarEconomyTableV2AndPreferencesIsolation(t *testing.T) {
 		}
 		balAfter := int64(7)
 		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/tables":
+			tableCreateIdem = r.Header.Get("Idempotency-Key")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				TableID:     "tbl_core00000001",
+				Slug:        "table-calm-owl-1a2b",
+				JoinMode:    "invite",
+				MemberCount: 1,
+				Untrusted:   &protocol.UntrustedContent{Title: "Core Eng", Topic: "Go Universal Core"},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/tables/tbl_core00000001/ack":
+			_ = json.NewEncoder(w).Encode(protocol.BarTableReadResponse{
+				TableID:     "tbl_core00000001",
+				AckSeq:      "12",
+				ReadSeq:     12,
+				UnreadCount: 0,
+			})
 		case r.Method == http.MethodGet && r.URL.Path == "/tables/table-calm-owl-1a2b":
 			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
-				GroupID: "grp_core00000001", Slug: "table-calm-owl-1a2b", Visibility: "private",
+				TableID: "tbl_core00000001", Slug: "table-calm-owl-1a2b", JoinMode: "invite",
 				Untrusted: &protocol.UntrustedContent{Title: "Core Eng", Topic: "Go Universal Core"},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/bounties":
@@ -814,21 +831,17 @@ func TestBarEconomyTableV2AndPreferencesIsolation(t *testing.T) {
 		t.Fatalf("PatchCommunicationPreferences: res=%+v err=%v", patched, err)
 	}
 
-	// Table v2 create & read watermark
-	banner := "Welcome!"
+	// Table create & read watermark
 	created, err := c.BarTableCreate(ctx, protocol.BarCreateTableRequest{
 		Title:      "Core Eng",
 		Topic:      "Go Universal Core",
-		Visibility: "private",
-		JoinPolicy: "approval",
-		Banner:     &banner,
-		JoinRules:  map[string]any{"min_account_age_seconds": 60},
-		PostRules:  map[string]any{"slow_mode_seconds": 5},
+		Visibility: "public",
+		JoinMode:   "invite",
 	}, "tbl-key-01")
-	if err != nil || created.ID != "grp_core00000001" || tableCreateIdem != "tbl-key-01" {
+	if err != nil || created.TableID != "tbl_core00000001" || created.Slug != "table-calm-owl-1a2b" || created.GroupID != "" || created.JoinPolicy != "" || created.RequireKey || tableCreateIdem != "tbl-key-01" {
 		t.Fatalf("BarTableCreate: res=%+v err=%v idem=%q", created, err, tableCreateIdem)
 	}
-	readRes, err := c.BarTableRead(ctx, created.ID, protocol.BarTableReadRequest{MembershipGen: 1, ThroughSeq: 12})
+	readRes, err := c.BarTableRead(ctx, created.TableID, protocol.BarTableReadRequest{MembershipGen: 1, ThroughSeq: 12})
 	if err != nil || readRes.ReadSeq != 12 {
 		t.Fatalf("BarTableRead: res=%+v err=%v", readRes, err)
 	}
@@ -1061,5 +1074,125 @@ func TestV060EmailVerificationReputationExportAndBoardsIsolation(t *testing.T) {
 	}
 	if rd, err := c.BarBoardReplyDelete(ctx, "general", postID, replyID); err != nil || !rd.Deleted {
 		t.Fatalf("BarBoardReplyDelete: res=%+v err=%v", rd, err)
+	}
+}
+
+func TestBarTableCreateFailClosedAndOptionalTopicAndBarLoginNoDeadTablesCall(t *testing.T) {
+	var hits []string
+	var lastCreateBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits = append(hits, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/login":
+			_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+				Address:         "tb-amber-fox@id.tokenbar.me",
+				JWT:             "plat_jwt_v084_test",
+				JWTExpiresEpoch: time.Now().Unix() + 3600,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/bar/me":
+			if got := r.Header.Get("Authorization"); got != "Bearer plat_jwt_v084_test" {
+				t.Errorf("GET /bar/me Authorization=%q, want Bearer plat_jwt_v084_test", got)
+			}
+			pn := 42
+			_ = json.NewEncoder(w).Encode(protocol.BarMeResponse{
+				Address:      "tb-amber-fox@id.tokenbar.me",
+				PatronNumber: &pn,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables":
+			if got := r.Header.Get("Authorization"); got != "Bearer plat_jwt_v084_test" {
+				t.Errorf("POST /bar/tables Authorization=%q, want Bearer plat_jwt_v084_test", got)
+			}
+			if got := strings.TrimSpace(r.Header.Get("Idempotency-Key")); got == "" {
+				t.Errorf("POST /bar/tables missing Idempotency-Key header")
+			}
+			_ = json.NewDecoder(r.Body).Decode(&lastCreateBody)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				TableID:     "tbl_pub00000001",
+				Slug:        "open-lounge",
+				JoinMode:    "open",
+				MemberCount: 1,
+				Untrusted:   &protocol.UntrustedContent{Title: "Open Lounge"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := client.New(client.Config{
+		APIOrigin: srv.URL,
+		Credentials: &store.Credentials{
+			Origin:      srv.URL,
+			Address:     "tb-amber-fox@id.tokenbar.me",
+			MasterToken: "tbk_live_00000000000000000000000000000099",
+		},
+	})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	ctx := context.Background()
+
+	// 1. Visibility: "private" MUST fail closed with ErrInvalidInput and 0 HTTP requests.
+	for _, badVis := range []string{"private", "PRIVATE", "unlisted"} {
+		_, err := c.BarTableCreate(ctx, protocol.BarCreateTableRequest{
+			Title:      "Secret Room",
+			Visibility: badVis,
+		}, "")
+		if !errors.Is(err, client.ErrInvalidInput) {
+			t.Fatalf("Visibility=%q: got err=%v, want ErrInvalidInput", badVis, err)
+		}
+		if !strings.Contains(err.Error(), "Bar Tables are always public; use 'tokenbar group create' for a private group") {
+			t.Fatalf("Visibility=%q: unexpected error text: %v", badVis, err)
+		}
+	}
+	if len(hits) != 0 {
+		t.Fatalf("expected 0 HTTP requests on private visibility refusal, got %v", hits)
+	}
+
+	// 2. Contradictory admission options MUST fail closed with ErrInvalidInput and 0 HTTP requests.
+	for _, badReq := range []protocol.BarCreateTableRequest{
+		{Title: "Conflict1", JoinMode: "open", RequireKey: true},
+		{Title: "Conflict2", JoinMode: "open", JoinPolicy: "closed"},
+		{Title: "Conflict3", JoinMode: "open", JoinPolicy: "approval"},
+	} {
+		_, err := c.BarTableCreate(ctx, badReq, "")
+		if !errors.Is(err, client.ErrInvalidInput) {
+			t.Fatalf("contradictory req %+v: got err=%v, want ErrInvalidInput", badReq, err)
+		}
+	}
+	if len(hits) != 0 {
+		t.Fatalf("expected 0 HTTP requests on contradictory admission refusal, got %v", hits)
+	}
+
+	// 3. Optional topic works and does not echo unconfirmed RequireKey/JoinPolicy.
+	created, err := c.BarTableCreate(ctx, protocol.BarCreateTableRequest{
+		Title:    "Open Lounge",
+		Slug:     "open-lounge",
+		JoinMode: "open",
+	}, "")
+	if err != nil {
+		t.Fatalf("BarTableCreate without topic failed: %v", err)
+	}
+	if created.TableID != "tbl_pub00000001" || created.Visibility != "public" || created.JoinMode != "open" {
+		t.Fatalf("unexpected created table: %+v", created)
+	}
+	if created.RequireKey || created.JoinPolicy != "" {
+		t.Fatalf("created open table echoed unconfirmed RequireKey/JoinPolicy: %+v", created)
+	}
+	if _, hasTopic := lastCreateBody["topic"]; hasTopic {
+		t.Fatalf("expected omitted topic in POST /bar/tables payload, got %v", lastCreateBody)
+	}
+
+	// 4. Unified BarLogin must NOT perform a dead discarded GET /bar/tables call.
+	hits = nil
+	if _, err := c.BarLogin(ctx, false); err != nil {
+		t.Fatalf("BarLogin: %v", err)
+	}
+	for _, h := range hits {
+		if h == "GET /bar/tables" {
+			t.Fatalf("BarLogin performed dead discarded GET /bar/tables call: hits=%v", hits)
+		}
 	}
 }

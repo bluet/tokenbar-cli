@@ -15,16 +15,19 @@ import (
 )
 
 func cmdArtifact(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar artifact <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar artifact <subcommand> [options] [argv]
 
 Manage v0.7b T0 file artifacts (max 5 MiB per file).
 
 Subcommands:
-  upload <file>            Upload and commit a file artifact (--content-type)
-  download <id>            Download and verify an artifact (--out, --bar, --no-ack, --force)
-  ack <id>                 Acknowledge a downloaded DM artifact`
-		if len(args) > 0 {
+  upload [options] <file>    Upload and commit a file artifact (--content-type)
+  download [options] <id>    Download and verify an artifact (--out, --bar, --no-ack, --force)
+  ack <id>                   Acknowledge a downloaded DM artifact
+
+Run 'tokenbar artifact <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -50,11 +53,11 @@ func cmdArtifactUpload(ctx context.Context, args []string, stdout, stderr io.Wri
 	g := addGlobalFlagsWithStderr(fs, stderr)
 	contentType := fs.String("content-type", "", "Override detected MIME Content-Type")
 
-	const helpText = `Usage: tokenbar artifact upload <file> [flags]
+	const helpText = `Usage: tokenbar artifact upload [options] <file>
 
 Upload and commit a local regular file (<= 5 MiB) as a Tokenbar artifact.
 
-Flags:
+Options:
   --content-type MIME      Override detected MIME Content-Type`
 
 	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, helpText); err != nil {
@@ -106,11 +109,11 @@ func cmdArtifactDownload(ctx context.Context, args []string, stdout, stderr io.W
 	noAck := fs.Bool("no-ack", false, "Skip automatic POST /artifacts/:id/ack after verified DM download")
 	force := fs.Bool("force", false, "Allow overwriting an existing regular file at the destination path")
 
-	const helpText = `Usage: tokenbar artifact download <id> [flags]
+	const helpText = `Usage: tokenbar artifact download [options] <id>
 
 Download an artifact via unified GET /artifacts/:id, verify its SHA-256 digest, write atomically, and auto-ack DM artifacts unless --no-ack or --bar.
 
-Flags:
+Options:
   --out PATH               Destination file path (refuses overwrite unless --force)
   --bar                    Treat as Bar/group artifact (unified GET /artifacts/:id, no ack)
   --no-ack                 Skip automatic POST /artifacts/:id/ack after verified DM download
@@ -232,7 +235,7 @@ func cmdArtifactAck(ctx context.Context, args []string, stdout, stderr io.Writer
 	fs := flag.NewFlagSet("artifact ack", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
 
-	const helpText = `Usage: tokenbar artifact ack <id> [flags]
+	const helpText = `Usage: tokenbar artifact ack [options] <id>
 
 Acknowledge a downloaded DM artifact via POST /artifacts/:id/ack.`
 

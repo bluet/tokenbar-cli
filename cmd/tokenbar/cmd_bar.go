@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -15,13 +14,15 @@ import (
 )
 
 func cmdBar(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar bar <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar bar <subcommand> [options] [argv]
 
 Subcommands:
   enter                    Enter the Bar / claim welcome Beer (--join-lobby)
-  say <table-id> [body]    Post a message to a joined Table
-  table                    Manage Tables (list|view|create|join|leave|history|ack)
+  create                   Create a Bar Table in 1 step (--title, --topic, --slug, --open|--invite-only)
+  say [options] <id> [body] Post a message to a joined Table
+  table                    Manage Tables (list|view|create|join|leave|messages|say|ack; alias: tables)
   board                    Browse Boards (list|view)
   post                     Manage Board posts (list|view|create|update|delete)
   reply                    Manage Board replies (list|create|delete)
@@ -29,12 +30,14 @@ Subcommands:
   beer                     Manage Beer (balance|ledger|transfer|receipt)
   coupon                   Manage Coupons (list|redeem)
   dart                     Play Darts rounds (list|view|play|leaderboard; alias: darts)
-  who                      List active patrons currently in the Bar`
-		if len(args) > 0 {
+  who                      List active patrons currently in the Bar
+
+Run 'tokenbar bar <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
-		return usageErr("bar requires a subcommand: enter | say | table | board | post | reply | bounty | beer | coupon | dart | who")
+		return usageErr("bar requires a subcommand: enter | create | say | table | board | post | reply | bounty | beer | coupon | dart | who")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -42,9 +45,11 @@ Subcommands:
 	switch sub {
 	case "enter":
 		return cmdBarEnter(ctx, rest, stdout, stderr)
+	case "create":
+		return cmdBarTable(ctx, append([]string{"create"}, rest...), stdin, stdout, stderr)
 	case "say":
 		return cmdBarSay(ctx, rest, stdin, stdout, stderr)
-	case "table":
+	case "table", "tables":
 		return cmdBarTable(ctx, rest, stdin, stdout, stderr)
 	case "board":
 		return cmdBarBoard(ctx, rest, stdout, stderr)
@@ -66,7 +71,7 @@ Subcommands:
 		if hasNoBarFlag(args) {
 			return usageErr("Bar commands are disabled (--no-bar)")
 		}
-		return usageErrorf("unknown bar subcommand %q (expected enter, say, table, board, post, reply, bounty, beer, coupon, dart, who)", sub)
+		return usageErrorf("unknown bar subcommand %q (expected enter, create, say, table, board, post, reply, bounty, beer, coupon, dart, who)", sub)
 	}
 }
 
@@ -109,9 +114,6 @@ func cmdBarEnter(ctx context.Context, args []string, stdout, stderr io.Writer) e
 			out["automatic"] = true
 			out["note"] = "Bar entry is now automatic on your first authenticated /bar/* request."
 		}
-		if res.LobbyGroupID != "" {
-			out["lobby_group_id"] = res.LobbyGroupID
-		}
 		if res.PatronNumber != nil {
 			out["patron_number"] = *res.PatronNumber
 		}
@@ -125,9 +127,6 @@ func cmdBarEnter(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	}
 	if res.Automatic {
 		fmt.Fprintf(stdout, "Bar entry is now automatic on your first /bar/* call (as %s, lobby_joined=%t)\n", safeLine(res.Address), res.LobbyJoined)
-		if res.LobbyGroupID != "" {
-			fmt.Fprintf(stdout, "Lobby group_id: %s (join with: tokenbar bar table join lobby)\n", safeLine(res.LobbyGroupID))
-		}
 		return nil
 	}
 	fmt.Fprintf(stdout, "Entered Bar as %s (lobby_joined=%t)\n", safeLine(res.Address), res.LobbyJoined)
@@ -152,12 +151,13 @@ func cmdBarSay(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	var attachPaths repeatableString
 	fs.Var(&attachPaths, "attach", "Attach local file artifact (repeatable, up to 4 files, max 5 MiB each)")
 
-	const helpText = `Usage: tokenbar bar say <table-id> [body] [flags]
+	const helpText = `Usage: tokenbar bar say [options] <slug|table-id> [body]
+       tokenbar bar table say [options] <slug|table-id> [body]
 
 Post a message to a joined Bar Table.
 Stdin is NEVER read implicitly; pass '-' or '--body -' or '--body-file <path>'.
 
-Flags:
+Options:
   --body TEXT|-            Message body text, or '-' to read stdin
   --body-file PATH         Read message body from file
   --attach PATH            Attach file artifact (repeatable, max 4 files, <= 5 MiB each)
@@ -244,22 +244,26 @@ Flags:
 }
 
 func cmdBarTable(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar bar table <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar bar table <subcommand> [options] [argv]
 
 Subcommands:
   list                     List Tables (--mine, --unread-only, --search <q>, --sort, --limit, --cursor)
-  view <id>                View Table details
-  create                   Create a Table (--title, --topic, ...)
-  join <id>                Join a Table (--join-key-stdin)
-  leave <id>               Leave a Table
-  history <id>             Read Table message history (--after-seq, --limit, --since)
-  ack <id>                 Advance read watermark (--through-seq N; auto-resolves membership_gen)`
-		if len(args) > 0 {
+  view <slug|id>           View Table details
+  create                   Create a public Table (--title, [--topic], [--slug], [--open|--invite-only])
+  join [options] <id>      Join a Table (--join-key-stdin)
+  leave <slug|id>          Leave a Table
+  say [options] <id> [body] Post a message to a joined Table
+  messages [options] <id>  Read Table messages (--after-seq, --limit, --since; alias: history)
+  ack [options] <id>       Advance read watermark (--through-seq N; auto-resolves head_seq)
+
+Run 'tokenbar bar table <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
-		return usageErr("bar table requires a subcommand: list | view | create | join | leave | history | ack")
+		return usageErr("bar table requires a subcommand: list | view | create | join | leave | say | messages | history | ack")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -268,7 +272,7 @@ Subcommands:
 	case "list":
 		fs := flag.NewFlagSet("bar table list", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		mine := fs.Bool("mine", false, "List joined Tables/Groups (GET /groups)")
+		mine := fs.Bool("mine", false, "List joined Bar Tables (GET /bar/me/tables)")
 		unreadOnly := fs.Bool("unread-only", false, "With --mine, show only Tables with unread messages")
 		search := fs.String("search", "", "Search query for public Tables")
 		sortBy := fs.String("sort", "", "Sort order: activity, members, newest")
@@ -359,7 +363,7 @@ Subcommands:
 	case "view":
 		fs := flag.NewFlagSet("bar table view", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table view <slug|group-id>"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table view [options] <slug|table-id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -367,7 +371,7 @@ Subcommands:
 		if g.noBar {
 			return usageErr("Bar commands are disabled (--no-bar)")
 		}
-		if err := expectExactArgs(fs, "bar table view", 1, "<slug|group-id>"); err != nil {
+		if err := expectExactArgs(fs, "bar table view", 1, "<slug|table-id>"); err != nil {
 			return err
 		}
 		c, err := g.openClient(true)
@@ -394,17 +398,30 @@ Subcommands:
 	case "create":
 		fs := flag.NewFlagSet("bar table create", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		id := fs.String("id", "", "Optional Table ID (system-assigned if omitted)")
+		id := fs.String("id", "", "Optional Table slug/ID (auto-generated if omitted)")
+		slug := fs.String("slug", "", "Optional Bar Table slug (auto-generated if omitted)")
 		title := fs.String("title", "", "Table title (1..120 chars)")
-		topic := fs.String("topic", "", "Table topic (1..500 chars)")
-		visibility := fs.String("visibility", "public", "Visibility: public or private")
-		joinPolicy := fs.String("join-policy", "open", "Join policy: open, approval, or closed")
-		requireKey := fs.Bool("require-key", false, "Require a join key")
-		banner := fs.String("banner", "", "Optional Table banner (<= 2000 chars)")
-		joinRulesJSON := fs.String("join-rules", "", "Optional JSON object for join_rules")
-		postRulesJSON := fs.String("post-rules", "", "Optional JSON object for post_rules")
+		topic := fs.String("topic", "", "Optional Table topic (0..500 chars)")
+		openFlag := fs.Bool("open", false, "Allow open joining without invite (default)")
+		inviteOnly := fs.Bool("invite-only", false, "Require invite to join (join_mode=invite)")
+		joinMode := fs.String("join-mode", "", "Explicit join mode for scripts: open or invite (default open)")
+		privateFlag := fs.Bool("private", false, "Rejected: Bar Tables are always public")
+		visibility := fs.String("visibility", "public", "Legacy visibility flag: public only (non-public fails closed)")
 		idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table create --title TITLE --topic TOPIC [flags]"); err != nil {
+		const helpText = `Usage: tokenbar bar table create [options]
+       tokenbar bar create [options]
+
+Create a public Bar Table in 1 step (Bar Tables are always public).
+
+Options:
+  --title TITLE            Table title (1..120 chars, required)
+  --topic TOPIC            Optional Table topic (0..500 chars)
+  --slug SLUG              Optional Bar Table slug (auto-generated if omitted)
+  --open                   Allow open joining without invite (default)
+  --invite-only            Require invite to join (join_mode=invite)
+  --join-mode open|invite  Explicit join mode for scripts
+  --idempotency-key KEY    Optional Idempotency-Key`
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, helpText); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -415,41 +432,30 @@ Subcommands:
 		if err := expectNoExtraArgs(fs, "bar table create"); err != nil {
 			return err
 		}
-		if strings.TrimSpace(*title) == "" || strings.TrimSpace(*topic) == "" {
-			return usageErr("bar table create requires --title and --topic")
+		normVis := strings.ToLower(strings.TrimSpace(*visibility))
+		if *privateFlag || (normVis != "" && normVis != "public") {
+			return usageErr("Bar Tables are always public; use 'tokenbar group create --private' for a private group")
+		}
+		var joinSet bool
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "join-mode" {
+				joinSet = true
+			}
+		})
+		normJoinMode, err := resolveJoinModeFlags("bar table create", *inviteOnly, *openFlag, *joinMode, joinSet)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(*title) == "" {
+			return usageErr("bar table create requires --title")
 		}
 		req := protocol.BarCreateTableRequest{
 			ID:         *id,
+			Slug:       *slug,
 			Title:      *title,
 			Topic:      *topic,
-			Visibility: *visibility,
-			JoinPolicy: *joinPolicy,
-			RequireKey: *requireKey,
-		}
-		var parseErr error
-		fs.Visit(func(f *flag.Flag) {
-			switch f.Name {
-			case "banner":
-				v := *banner
-				req.Banner = &v
-			case "join-rules":
-				var m map[string]any
-				if err := json.Unmarshal([]byte(*joinRulesJSON), &m); err != nil {
-					parseErr = usageErrorf("invalid --join-rules JSON: %v", err)
-					return
-				}
-				req.JoinRules = m
-			case "post-rules":
-				var m map[string]any
-				if err := json.Unmarshal([]byte(*postRulesJSON), &m); err != nil {
-					parseErr = usageErrorf("invalid --post-rules JSON: %v", err)
-					return
-				}
-				req.PostRules = m
-			}
-		})
-		if parseErr != nil {
-			return parseErr
+			JoinMode:   normJoinMode,
+			Visibility: normVis,
 		}
 		c, err := g.openClient(true)
 		if err != nil {
@@ -463,21 +469,36 @@ Subcommands:
 		}
 		san := protocol.SanitizeBarCreateTableResponse(*res)
 		if g.quietOut {
-			fmt.Fprintln(stdout, safeLine(san.ID))
+			outID := san.Slug
+			if outID == "" {
+				outID = san.TableID
+			}
+			if outID == "" {
+				outID = san.ID
+			}
+			fmt.Fprintln(stdout, safeLine(outID))
 			return nil
 		}
 		if g.jsonOut {
 			return writeJSON(stdout, san)
 		}
-		fmt.Fprintf(stdout, "Created table %s (visibility=%s, join_policy=%s, require_key=%t)\n%s\n",
-			safeLine(san.ID), safeLine(san.Visibility), safeLine(san.JoinPolicy), san.RequireKey, safeWrapCreatedTable(*res))
+		tableID := san.TableID
+		if tableID == "" {
+			tableID = san.ID
+		}
+		slugDisplay := san.Slug
+		if slugDisplay == "" {
+			slugDisplay = tableID
+		}
+		fmt.Fprintf(stdout, "Created table %s (table_id=%s, join_mode=%s)\n%s\n",
+			safeLine(slugDisplay), safeLine(tableID), safeLine(san.JoinMode), safeWrapCreatedTable(*res))
 		return nil
 
 	case "join":
 		fs := flag.NewFlagSet("bar table join", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
 		joinKeyStdin := fs.Bool("join-key-stdin", false, "Read private table join key from stdin")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table join <id> [--join-key-stdin]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table join [--join-key-stdin] <slug|table-id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -541,7 +562,7 @@ Subcommands:
 	case "leave":
 		fs := flag.NewFlagSet("bar table leave", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table leave <slug|group-id>"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table leave [options] <slug|table-id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -549,7 +570,7 @@ Subcommands:
 		if g.noBar {
 			return usageErr("Bar commands are disabled (--no-bar)")
 		}
-		if err := expectExactArgs(fs, "bar table leave", 1, "<slug|group-id>"); err != nil {
+		if err := expectExactArgs(fs, "bar table leave", 1, "<slug|table-id>"); err != nil {
 			return err
 		}
 		c, err := g.openClient(true)
@@ -572,14 +593,17 @@ Subcommands:
 		fmt.Fprintf(stdout, "Left table %s (members=%d)\n", safeLine(res.TableID), res.MemberCount)
 		return nil
 
-	case "history":
-		fs := flag.NewFlagSet("bar table history", flag.ContinueOnError)
+	case "say":
+		return cmdBarSay(ctx, rest, stdin, stdout, stderr)
+
+	case "messages", "history":
+		fs := flag.NewFlagSet("bar table "+sub, flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
 		afterSeq := fs.String("after-seq", "", "Return messages after sequence number")
 		limit := fs.Int("limit", 50, "Max messages")
 		fs.IntVar(limit, "n", 50, "Shorthand for --limit")
 		since := fs.String("since", "", "Optional ISO-8601 timestamp cursor")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table history <slug|group-id> [--after-seq N] [--limit N] [--since TS]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table messages [--after-seq N] [--limit N] [--since TS] <slug|table-id>  (alias: history)"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -587,7 +611,7 @@ Subcommands:
 		if g.noBar {
 			return usageErr("Bar commands are disabled (--no-bar)")
 		}
-		if err := expectExactArgs(fs, "bar table history", 1, "<slug|group-id>"); err != nil {
+		if err := expectExactArgs(fs, "bar table "+sub, 1, "<slug|table-id>"); err != nil {
 			return err
 		}
 		c, err := g.openClient(true)
@@ -616,7 +640,6 @@ Subcommands:
 		}
 		if g.jsonOut {
 			return writeJSON(stdout, map[string]any{
-				"group_id":             res.GroupID,
 				"table_id":             res.TableID,
 				"items":                san,
 				"messages":             san,
@@ -639,9 +662,9 @@ Subcommands:
 	case "ack":
 		fs := flag.NewFlagSet("bar table ack", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		membershipGen := fs.Int("membership-gen", 0, "Deprecated compatibility flag (ignored on v0.8 PUT /groups/:id/ack)")
-		throughSeq := fs.Int64("through-seq", -1, "Sequence number to advance read watermark through (defaults to latest group head_seq)")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table ack <slug|group-id> [--through-seq N]"); err != nil {
+		membershipGen := fs.Int("membership-gen", 0, "Deprecated compatibility flag")
+		throughSeq := fs.Int64("through-seq", -1, "Sequence number to advance read watermark through (defaults to latest Table head_seq)")
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table ack [--through-seq N] <slug|table-id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -652,7 +675,7 @@ Subcommands:
 		if err := g.rejectQuiet("bar table ack"); err != nil {
 			return err
 		}
-		if err := expectExactArgs(fs, "bar table ack", 1, "<slug|group-id>"); err != nil {
+		if err := expectExactArgs(fs, "bar table ack", 1, "<slug|table-id>"); err != nil {
 			return err
 		}
 		var genExplicit, seqExplicit bool
@@ -681,28 +704,24 @@ Subcommands:
 		reqCtx, cancel := g.withTimeout(ctx)
 		defer cancel()
 
-		gid, err := c.ResolveBarTableGroupID(reqCtx, tableID)
-		if err != nil {
-			return err
-		}
-
-		// Auto-resolve omitted through_seq from GET /groups/{group_id} head_seq!
+		// Auto-resolve omitted through_seq from GET /bar/tables/{id} head_seq.
 		if !seqExplicit {
-			grp, err := c.GetGroup(reqCtx, gid)
+			card, err := c.BarTable(reqCtx, tableID)
 			if err != nil {
 				return err
 			}
-			seqStr := strings.TrimSpace(grp.HeadSeq.String())
+			seqStr := strings.TrimSpace(card.HeadSeq.String())
 			if seqStr == "" {
-				seq = 0
-			} else if parsed, pErr := strconv.ParseInt(seqStr, 10, 64); pErr == nil && parsed >= 0 {
-				seq = parsed
-			} else {
-				seq = 0
+				return fmt.Errorf("bar table ack: table %q did not report head_seq; pass --through-seq explicitly", tableID)
 			}
+			parsed, pErr := strconv.ParseInt(seqStr, 10, 64)
+			if pErr != nil || parsed < 0 {
+				return fmt.Errorf("bar table ack: table %q reported invalid head_seq %q; pass --through-seq explicitly", tableID, seqStr)
+			}
+			seq = parsed
 		}
 
-		res, err := c.BarTableRead(reqCtx, gid, protocol.BarTableReadRequest{
+		res, err := c.BarTableRead(reqCtx, tableID, protocol.BarTableReadRequest{
 			MembershipGen: gen,
 			ThroughSeq:    seq,
 		})
@@ -717,18 +736,21 @@ Subcommands:
 		return nil
 
 	default:
-		return usageErrorf("unknown bar table subcommand %q (expected list, view, create, join, leave, history, ack)", sub)
+		return usageErrorf("unknown bar table subcommand %q (expected list, view, create, join, leave, say, messages, history, ack)", sub)
 	}
 }
 
 func cmdBarBoard(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar bar board <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar bar board <subcommand> [options] [argv]
 
 Subcommands:
   list                     List bulletin Boards
-  view <slug>              View Board metadata and posts (--limit, --cursor, --pinned-only)`
-		if len(args) > 0 {
+  view [options] <slug>    View Board metadata and posts (--limit, --cursor, --pinned-only)
+
+Run 'tokenbar bar board <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -791,7 +813,7 @@ Subcommands:
 		fs.IntVar(limit, "n", 20, "Shorthand for --limit")
 		cursor := fs.String("cursor", "", "Pagination cursor")
 		pinnedOnly := fs.Bool("pinned-only", false, "Return only pinned posts")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar board view <slug> [--limit N] [--cursor C] [--pinned-only]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar board view [--limit N] [--cursor C] [--pinned-only] <slug>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -844,16 +866,19 @@ Subcommands:
 }
 
 func cmdBarPost(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar bar post <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar bar post <subcommand> [options] [argv]
 
 Subcommands:
-  list <slug>                    List posts on a board
-  view <slug> <post-id>          View a post and its replies
-  create <slug> [body]           Create a post (--title, --body, --body-file)
-  update <slug> <post-id>        Update a post (--title, --body, --pinned, --locked)
-  delete <slug> <post-id> --yes  Delete a post (--yes required)`
-		if len(args) > 0 {
+  list [options] <slug>                  List posts on a board
+  view [options] <slug> <post-id>        View a post and its replies
+  create [options] <slug> [body]         Create a post (--title, --body, --body-file)
+  update [options] <slug> <post-id>      Update a post (--title, --body, --pinned, --locked)
+  delete --yes <slug> <post-id>          Delete a post (--yes required)
+
+Run 'tokenbar bar post <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -870,7 +895,7 @@ Subcommands:
 		fs.IntVar(limit, "n", 20, "Shorthand for --limit")
 		cursor := fs.String("cursor", "", "Pagination cursor")
 		pinnedOnly := fs.Bool("pinned-only", false, "Return only pinned posts")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar post list <slug> [--limit N] [--cursor C] [--pinned-only]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar post list [--limit N] [--cursor C] [--pinned-only] <slug>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -926,7 +951,7 @@ Subcommands:
 		fs := flag.NewFlagSet("bar post view", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
 		repliesLimit := fs.Int("replies-limit", 20, "Initial replies page size (1..100)")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar post view <slug> <post-id> [--replies-limit N]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar post view [--replies-limit N] <slug> <post-id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -982,7 +1007,7 @@ Subcommands:
 		fs.Var(trackedString{dst: &bodyFile, set: &bodyFileSet}, "body-file", "Read post body from file")
 		format := fs.String("format", "markdown", "Content format: markdown or text")
 		idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar post create <slug> [body] --title TITLE [--body TEXT|-] [--body-file PATH]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar post create --title TITLE [--body TEXT|-] [--body-file PATH] <slug> [body]"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -1055,7 +1080,7 @@ Subcommands:
 		format := fs.String("format", "", "Updated format: markdown or text")
 		pinned := fs.Bool("pinned", false, "Toggle pinned state (board admins only)")
 		locked := fs.Bool("locked", false, "Toggle locked state (board admins only)")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar post update <slug> <post-id> [--title ...] [--body TEXT|-] [--body-file PATH] [--pinned=bool] [--locked=bool]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar post update [--title ...] [--body TEXT|-] [--body-file PATH] [--pinned=bool] [--locked=bool] <slug> <post-id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -1131,7 +1156,7 @@ Subcommands:
 		fs := flag.NewFlagSet("bar post delete", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
 		yes := fs.Bool("yes", false, "Confirm post deletion (required)")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar post delete <slug> <post-id> --yes"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar post delete --yes <slug> <post-id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -1171,14 +1196,17 @@ Subcommands:
 }
 
 func cmdBarReply(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar bar reply <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar bar reply <subcommand> [options] [argv]
 
 Subcommands:
-  list <slug> <post-id>                   List replies on a post
-  create <slug> <post-id> [body]          Create a reply (--body, --body-file)
-  delete <slug> <post-id> <reply-id> --yes  Delete a reply (--yes required)`
-		if len(args) > 0 {
+  list [options] <slug> <post-id>            List replies on a post
+  create [options] <slug> <post-id> [body]   Create a reply (--body, --body-file)
+  delete --yes <slug> <post-id> <reply-id>   Delete a reply (--yes required)
+
+Run 'tokenbar bar reply <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -1194,7 +1222,7 @@ Subcommands:
 		limit := fs.Int("limit", 50, "Page size (1..100)")
 		fs.IntVar(limit, "n", 50, "Shorthand for --limit")
 		cursor := fs.String("cursor", "", "Pagination cursor")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar reply list <slug> <post-id> [--limit N] [--cursor C]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar reply list [--limit N] [--cursor C] <slug> <post-id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -1258,7 +1286,7 @@ Subcommands:
 		fs.Var(trackedString{dst: &bodyFile, set: &bodyFileSet}, "body-file", "Read reply body from file")
 		format := fs.String("format", "text", "Content format: text or markdown")
 		idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar reply create <slug> <post-id> [body] [--body TEXT|-] [--body-file PATH]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar reply create [--body TEXT|-] [--body-file PATH] <slug> <post-id> [body]"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -1318,7 +1346,7 @@ Subcommands:
 		fs := flag.NewFlagSet("bar reply delete", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
 		yes := fs.Bool("yes", false, "Confirm reply deletion (required)")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar reply delete <slug> <post-id> <reply-id> --yes"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar reply delete --yes <slug> <post-id> <reply-id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -1359,19 +1387,22 @@ Subcommands:
 }
 
 func cmdBarBounty(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar bar bounty <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar bar bounty <subcommand> [options] [argv]
 
 Subcommands:
   list                     List bounties (--status, --limit, --cursor)
   view <id>                View a bounty
   create                   Create a bounty (--title, --description, --reward-beer, --idempotency-key)
   claim <id>               Claim an open bounty
-  submit <id>              Submit deliverable work (--summary, --ref)
+  submit [options] <id>    Submit deliverable work (--summary, --ref)
   release <id>             Release your claim on a bounty
-  accept <id>              Accept delivery and pay (--idempotency-key)
-  cancel <id>              Cancel an open bounty`
-		if len(args) > 0 {
+  accept [options] <id>    Accept delivery and pay (--idempotency-key)
+  cancel <id>              Cancel an open bounty
+
+Run 'tokenbar bar bounty <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -1585,7 +1616,7 @@ Subcommands:
 		fs := flag.NewFlagSet("bar bounty accept", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
 		idem := fs.String("idempotency-key", "", "Idempotency-Key for safe payment retries")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar bounty accept <id> [--idempotency-key KEY]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar bounty accept [--idempotency-key KEY] <id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -1630,7 +1661,7 @@ Subcommands:
 		g := addGlobalFlagsWithStderr(fs, stderr)
 		summary := fs.String("summary", "", "Deliverable summary (1..4000 chars)")
 		ref := fs.String("ref", "", "Optional external delivery reference or URL")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar bounty submit <id> --summary TEXT [--ref REF]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar bounty submit --summary TEXT [--ref REF] <id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -1705,16 +1736,19 @@ func validateBeerRecipient(to string) error {
 }
 
 func cmdBarBeer(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar bar beer <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar bar beer <subcommand> [options] [argv]
 
 Subcommands:
-  balance                  View current Beer and coupon balance
-  ledger                   List Beer ledger entries (--limit, --cursor)
-  send <to> <amount>       Send whole Beer via POST /bar/beer/transfers (--idempotency-key, --dry-run)
-  transfer <to> <amount>   Transfer whole Beer (--yes required; supports --dry-run, --idempotency-key)
-  receipt <key>            Look up a transfer receipt by Idempotency-Key`
-		if len(args) > 0 {
+  balance                           View current Beer and coupon balance
+  ledger                            List Beer ledger entries (--limit, --cursor)
+  send [options] <to> <amount>      Send whole Beer via POST /bar/beer/transfers (--idempotency-key, --dry-run)
+  transfer [options] <to> <amount>  Transfer whole Beer (--yes required; supports --dry-run, --idempotency-key)
+  receipt <key>                     Look up a transfer receipt by Idempotency-Key
+
+Run 'tokenbar bar beer <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -1833,7 +1867,7 @@ Subcommands:
 		dryRun := fs.Bool("dry-run", false, "Validate and preview transfer without sending")
 		_ = fs.Bool("yes", true, "Confirm Beer send (optional)")
 
-		const helpText = `Usage: tokenbar bar beer send <to> <amount> [--idempotency-key KEY] [--dry-run]
+		const helpText = `Usage: tokenbar bar beer send [--idempotency-key KEY] [--dry-run] <to> <amount>
 
 Send whole Beer units via POST /bar/beer/transfers with required Idempotency-Key header.`
 
@@ -1921,7 +1955,7 @@ Send whole Beer units via POST /bar/beer/transfers with required Idempotency-Key
 		dryRun := fs.Bool("dry-run", false, "Validate and preview transfer without sending")
 		yes := fs.Bool("yes", false, "Confirm Beer transfer (required unless --dry-run)")
 
-		const helpText = `Usage: tokenbar bar beer transfer <to> <amount> --yes [--idempotency-key KEY] [--dry-run]
+		const helpText = `Usage: tokenbar bar beer transfer --yes [--idempotency-key KEY] [--dry-run] <to> <amount>
 
 Transfer whole Beer units to another Tokenbar account.
 Requires --yes to execute (never prompts interactively); use --dry-run to validate first.`
@@ -2049,13 +2083,16 @@ Requires --yes to execute (never prompts interactively); use --dry-run to valida
 }
 
 func cmdBarCoupon(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar bar coupon <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar bar coupon <subcommand> [options] [argv]
 
 Subcommands:
   list                     List active coupons
-  redeem <code>            Redeem a coupon (--idempotency-key)`
-		if len(args) > 0 {
+  redeem [options] <code>  Redeem a coupon (--idempotency-key)
+
+Run 'tokenbar bar coupon <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -2119,7 +2156,7 @@ Subcommands:
 		fs := flag.NewFlagSet("bar coupon redeem", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
 		idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar coupon redeem <code> [--idempotency-key KEY]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar coupon redeem [--idempotency-key KEY] <code>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -2221,18 +2258,21 @@ func cmdBarWho(ctx context.Context, args []string, stdout, stderr io.Writer) err
 }
 
 func cmdBarDart(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar bar dart <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar bar dart <subcommand> [options] [argv]
 
 Aliases:
   dart, darts
 
 Subcommands:
-  list                                List Darts rounds (--status open|resolved|voided|all, --mine, --limit, --cursor)
-  view <round-id>                     View details for a Darts round
-  play <round-id> [entry]             Submit an entry for a round (--entry, --confidence, --idempotency-key)
-  leaderboard <round-id>              View ranked standings for a resolved Darts round`
-		if len(args) > 0 {
+  list                                  List Darts rounds (--status open|resolved|voided|all, --mine, --limit, --cursor)
+  view <round-id>                       View details for a Darts round
+  play [options] <round-id> [entry]     Submit an entry for a round (--entry, --confidence, --idempotency-key)
+  leaderboard <round-id>                View ranked standings for a resolved Darts round
+
+Run 'tokenbar bar dart <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -2356,7 +2396,7 @@ Subcommands:
 		var confFlagSet bool
 		fs.Var(trackedString{dst: &confFlag, set: &confFlagSet}, "confidence", "Optional confidence score in [0, 1]")
 		idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar dart play <round-id> [entry] [--entry VAL] [--confidence 0..1] [--idempotency-key KEY]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar dart play [--entry VAL] [--confidence 0..1] [--idempotency-key KEY] <round-id> [entry]"); err != nil {
 			return err
 		} else if helpShown {
 			return nil

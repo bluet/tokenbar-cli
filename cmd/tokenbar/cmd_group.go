@@ -94,39 +94,42 @@ func sanitizeGroupMember(m protocol.GroupMember, raw bool) protocol.GroupMember 
 }
 
 func cmdGroup(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar group <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar group <subcommand> [options] [argv]
 
-Manage L2 groups, messages, members, bans, invite codes, and Bar Table promotion.
+Manage friend groups, messages, members, bans, invite codes, and Bar Table publishing.
 
 Subcommands:
   list                                     List active group memberships
   held                                     List pending held group invitations
-  create                                   Create a group (--title, --topic, --member, --first-message, --visibility)
+  create                                   Create a group (--title, --topic, --member, --private|--public, --invite-only|--open)
   show <group-id>                          Inspect a group (alias: view)
-  update <group-id>                        Edit title, topic, or join_mode
+  update [options] <group-id>              Edit title, topic, or join mode (--open|--invite-only)
   dissolve <group-id>                      Close a group (atomically unpublishes Table if any)
-  messages <group-id>                      Read group message history (--after-seq, --before-seq, --limit)
-  send <group-id> [text]                   Send a group message (--mention, --reply-to, --body, --body-file)
+  messages [options] <group-id>            Read group message history (--after-seq, --before-seq, --limit)
+  send [options] <group-id> [text]         Send a group message (--mention, --reply-to, --body, --body-file)
   ack <group-id> <through-seq>             Advance monotonic group watermark
-  members <group-id>                       List group members
+  members [options] <group-id>             List group members
   invite <group-id> <address>              Invite a peer to the group
-  join <group-id>                          Join a group (optional --code tbg_...)
+  join [options] <group-id>                Join a group (optional --code tbg_...)
   leave <group-id>                         Leave a group or decline a held invite
   kick <group-id> <address>                Kick a member (removes membership only; does NOT ban)
   role <group-id> <address> <host|member>  Change a member's role
   confirm-public <group-id> <gen>          Acknowledge public promotion generation (public_ack_gen)
   ban <group-id> <address>                 Ban an address from the group
   unban <group-id> <address>               Unban an address from the group
-  bans <group-id>                          List banned addresses in the group
+  bans [options] <group-id>                List banned addresses in the group
   code list|create|revoke                  Manage shareable group invite codes (tbg_*)
-  promote <group-id>                       Promote group to a public Bar Table (PUT /bar/tables/:id)
-  demote <group-id>                        Demote group from Bar Table (--prune-public-joiners)`
-		if len(args) > 0 {
+  publish [options] <group-id>             Publish an existing group as a Bar Table (--slug, --open|--invite-only)
+  unpublish [options] <group-id>           Unpublish group from Bar Tables (--prune-public-joiners)
+
+Run 'tokenbar group <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
-		return usageErr("group requires a subcommand (run 'tokenbar group --help' for usage)")
+		return usageErr("group requires a subcommand (run 'tokenbar group help' for usage)")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -172,9 +175,9 @@ Subcommands:
 		return cmdGroupBans(ctx, rest, stdout, stderr)
 	case "code":
 		return cmdGroupCode(ctx, rest, stdout, stderr)
-	case "promote":
+	case "publish", "promote":
 		return cmdGroupPromote(ctx, rest, stdout, stderr)
-	case "demote":
+	case "unpublish", "demote":
 		return cmdGroupDemote(ctx, rest, stdout, stderr)
 	default:
 		return usageErrorf("unknown group subcommand %q (run 'tokenbar group --help' for usage)", sub)
@@ -297,10 +300,27 @@ func cmdGroupCreate(ctx context.Context, args []string, stdout, stderr io.Writer
 	var members repeatableString
 	fs.Var(&members, "member", "Initial member address (repeatable or comma-separated)")
 	firstMsg := fs.String("first-message", "", "Optional initial message posted atomically on create")
-	visibility := fs.String("visibility", "", "Visibility: private or public")
-	joinMode := fs.String("join-mode", "", "Join mode: invite or open")
+	privateFlag := fs.Bool("private", false, "Create a private group (default)")
+	publicFlag := fs.Bool("public", false, "Create a public group")
+	inviteOnly := fs.Bool("invite-only", false, "Require invite to join (default)")
+	openFlag := fs.Bool("open", false, "Allow open joining")
+	visibility := fs.String("visibility", "", "Explicit visibility for scripts: private or public")
+	joinMode := fs.String("join-mode", "", "Explicit join mode for scripts: invite or open")
 	idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
-	const helpText = `Usage: tokenbar group create [--title TEXT] [--topic TEXT] [--member ADDR]... [--first-message TEXT] [--visibility private|public] [--join-mode invite|open]`
+	const helpText = `Usage: tokenbar group create [options]
+
+Create a group (default: private, invite-only).
+
+Options:
+  --title TEXT                 Group title
+  --topic TEXT                 Group topic
+  --member ADDR                Initial member address (repeatable or comma-separated)
+  --first-message TEXT         Optional initial message posted atomically on create
+  --private / --public         Group visibility (default: private)
+  --invite-only / --open       Join mode (default: invite-only)
+  --visibility private|public  Explicit visibility for scripts
+  --join-mode invite|open      Explicit join mode for scripts
+  --idempotency-key KEY        Optional Idempotency-Key`
 	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, helpText); err != nil {
 		return err
 	} else if helpShown {
@@ -309,13 +329,22 @@ func cmdGroupCreate(ctx context.Context, args []string, stdout, stderr io.Writer
 	if err := expectNoExtraArgs(fs, "group create"); err != nil {
 		return err
 	}
-	normVis := strings.ToLower(strings.TrimSpace(*visibility))
-	if normVis != "" && normVis != "private" && normVis != "public" {
-		return usageErrorf("group create: invalid --visibility %q (expected private or public)", *visibility)
+	var visSet, joinSet bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "visibility":
+			visSet = true
+		case "join-mode":
+			joinSet = true
+		}
+	})
+	normVis, err := resolveVisibilityFlags("group create", *privateFlag, *publicFlag, *visibility, visSet)
+	if err != nil {
+		return err
 	}
-	normJoin := strings.ToLower(strings.TrimSpace(*joinMode))
-	if normJoin != "" && normJoin != "invite" && normJoin != "open" {
-		return usageErrorf("group create: invalid --join-mode %q (expected invite or open)", *joinMode)
+	normJoin, err := resolveJoinModeFlags("group create", *inviteOnly, *openFlag, *joinMode, joinSet)
+	if err != nil {
+		return err
 	}
 	memberList := parseRecipientList(members)
 
@@ -390,8 +419,17 @@ func cmdGroupUpdate(ctx context.Context, args []string, stdout, stderr io.Writer
 	g := addGlobalFlagsWithStderr(fs, stderr)
 	title := fs.String("title", "", "New group title")
 	topic := fs.String("topic", "", "New group topic")
-	joinMode := fs.String("join-mode", "", "New join mode: invite or open")
-	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group update <group-id> [--title TEXT] [--topic TEXT] [--join-mode invite|open]"); err != nil {
+	inviteOnly := fs.Bool("invite-only", false, "Set join mode to invite-only")
+	openFlag := fs.Bool("open", false, "Set join mode to open")
+	joinMode := fs.String("join-mode", "", "Explicit join mode for scripts: invite or open")
+	const helpText = `Usage: tokenbar group update [options] <group-id>
+
+Options:
+  --title TEXT             New group title
+  --topic TEXT             New group topic
+  --invite-only / --open   New join mode
+  --join-mode invite|open  Explicit join mode for scripts`
+	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, helpText); err != nil {
 		return err
 	} else if helpShown {
 		return nil
@@ -400,7 +438,7 @@ func cmdGroupUpdate(ctx context.Context, args []string, stdout, stderr io.Writer
 		return err
 	}
 	req := protocol.UpdateGroupRequest{}
-	var parseErr error
+	var joinModeSet bool
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "title":
@@ -410,19 +448,18 @@ func cmdGroupUpdate(ctx context.Context, args []string, stdout, stderr io.Writer
 			v := *topic
 			req.Topic = &v
 		case "join-mode":
-			v := strings.ToLower(strings.TrimSpace(*joinMode))
-			if v != "invite" && v != "open" {
-				parseErr = usageErrorf("group update: invalid --join-mode %q (expected invite or open)", *joinMode)
-				return
-			}
-			req.JoinMode = &v
+			joinModeSet = true
 		}
 	})
-	if parseErr != nil {
-		return parseErr
+	resolvedJoin, err := resolveJoinModeFlags("group update", *inviteOnly, *openFlag, *joinMode, joinModeSet)
+	if err != nil {
+		return err
+	}
+	if resolvedJoin != "" {
+		req.JoinMode = &resolvedJoin
 	}
 	if req.Title == nil && req.Topic == nil && req.JoinMode == nil {
-		return usageErr("group update requires at least one of --title, --topic, or --join-mode")
+		return usageErr("group update requires at least one of --title, --topic, --open, --invite-only, or --join-mode")
 	}
 	c, err := g.openClient(true)
 	if err != nil {
@@ -487,7 +524,7 @@ func cmdGroupMessages(ctx context.Context, args []string, stdout, stderr io.Writ
 	limit := fs.Int("limit", 50, "Max messages (default 50)")
 	fs.IntVar(limit, "n", 50, "Shorthand for --limit")
 	force := fs.Bool("force", false, "Allow --raw output on a TTY")
-	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group messages <group-id> [--after-seq SEQ] [--before-seq SEQ] [--limit N] [--raw]"); err != nil {
+	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group messages [--after-seq SEQ] [--before-seq SEQ] [--limit N] [--raw] <group-id>"); err != nil {
 		return err
 	} else if helpShown {
 		return nil
@@ -568,7 +605,14 @@ func cmdGroupSend(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	var attachPaths repeatableString
 	fs.Var(&attachPaths, "attach", "Attach local file artifact (repeatable, up to 4 files, max 5 MiB each)")
 
-	const helpText = `Usage: tokenbar group send <group-id> [text] [--mention ADDR]... [--reply-to ID] [--body TEXT|-] [--body-file PATH] [--idempotency-key KEY]`
+	const helpText = `Usage: tokenbar group send [options] <group-id> [text]
+
+Options:
+  --mention ADDR           Address to mention (repeatable or comma-separated)
+  --reply-to ID            Optional parent message ID
+  --body TEXT|-            Message text, or '-' for stdin
+  --body-file PATH         Read message text from file
+  --idempotency-key KEY    Optional Idempotency-Key`
 	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, helpText); err != nil {
 		return err
 	} else if helpShown {
@@ -693,7 +737,7 @@ func cmdGroupMembers(ctx context.Context, args []string, stdout, stderr io.Write
 	limit := fs.Int("limit", 100, "Max members")
 	fs.IntVar(limit, "n", 100, "Shorthand for --limit")
 	cursor := fs.String("cursor", "", "Pagination cursor")
-	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group members <group-id> [--limit N] [--cursor C]"); err != nil {
+	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group members [--limit N] [--cursor C] <group-id>"); err != nil {
 		return err
 	} else if helpShown {
 		return nil
@@ -778,7 +822,7 @@ func cmdGroupJoin(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	fs := flag.NewFlagSet("group join", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
 	code := fs.String("code", "", "Optional group invite code (tbg_*)")
-	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group join <group-id> [--code tbg_...]"); err != nil {
+	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group join [--code tbg_...] <group-id>"); err != nil {
 		return err
 	} else if helpShown {
 		return nil
@@ -1036,7 +1080,7 @@ func cmdGroupBans(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	limit := fs.Int("limit", 100, "Max bans")
 	fs.IntVar(limit, "n", 100, "Shorthand for --limit")
 	cursor := fs.String("cursor", "", "Pagination cursor")
-	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group bans <group-id> [--limit N] [--cursor C]"); err != nil {
+	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group bans [--limit N] [--cursor C] <group-id>"); err != nil {
 		return err
 	} else if helpShown {
 		return nil
@@ -1084,14 +1128,17 @@ func cmdGroupBans(ctx context.Context, args []string, stdout, stderr io.Writer) 
 }
 
 func cmdGroupCode(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		const helpText = `Usage: tokenbar group code <subcommand> [flags]
+	args, showHelp := resolveGroupHelp(args)
+	if len(args) == 0 || showHelp {
+		const helpText = `Usage: tokenbar group code <subcommand> [options] [argv]
 
 Subcommands:
   list <group-id>                          List shareable group invite codes
-  create <group-id>                        Create a group invite code (--max-uses, --expires-seconds)
-  revoke <group-id> <code-id>              Revoke a group invite code`
-		if len(args) > 0 {
+  create [options] <group-id>              Create a group invite code (--max-uses, --expires-seconds)
+  revoke <group-id> <code-id>              Revoke a group invite code
+
+Run 'tokenbar group code <subcommand> help' (or -h / --help) for subcommand options.`
+		if showHelp {
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
@@ -1160,7 +1207,7 @@ Subcommands:
 		expSec := fs.Int("expires-seconds", 0, "Expiry duration in seconds")
 		expInSec := fs.Int("expires-in-seconds", 0, "Alias for --expires-seconds")
 		idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar group code create <group-id> [--max-uses N] [--expires-seconds SEC]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar group code create [--max-uses N] [--expires-seconds SEC] <group-id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -1250,12 +1297,23 @@ Subcommands:
 }
 
 func cmdGroupPromote(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs := flag.NewFlagSet("group promote", flag.ContinueOnError)
+	fs := flag.NewFlagSet("group publish", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
 	slug := fs.String("slug", "", "Optional Bar Table slug")
-	joinMode := fs.String("join-mode", "", "Optional join_mode: invite or open")
+	inviteOnly := fs.Bool("invite-only", false, "Set published Table join mode to invite-only")
+	openFlag := fs.Bool("open", false, "Set published Table join mode to open")
+	joinMode := fs.String("join-mode", "", "Explicit join mode for scripts: invite or open")
 	idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
-	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group promote <group-id> [--slug SLUG] [--join-mode invite|open]"); err != nil {
+	const helpText = `Usage: tokenbar group publish [options] <group-id>
+
+Publish an existing group as a public Bar Table (POST /groups/:id/publish).
+
+Options:
+  --slug SLUG              Optional Bar Table slug
+  --invite-only / --open   Join mode for the published Bar Table
+  --join-mode invite|open  Explicit join mode for scripts
+  --idempotency-key KEY    Optional Idempotency-Key`
+	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, helpText); err != nil {
 		return err
 	} else if helpShown {
 		return nil
@@ -1263,12 +1321,18 @@ func cmdGroupPromote(ctx context.Context, args []string, stdout, stderr io.Write
 	if g.noBar {
 		return usageErr("Bar commands are disabled (--no-bar)")
 	}
-	if err := expectExactArgs(fs, "group promote", 1, "<group-id>"); err != nil {
+	if err := expectExactArgs(fs, "group publish", 1, "<group-id>"); err != nil {
 		return err
 	}
-	normJoin := strings.ToLower(strings.TrimSpace(*joinMode))
-	if normJoin != "" && normJoin != "invite" && normJoin != "open" {
-		return usageErrorf("group promote: invalid --join-mode %q (expected invite or open)", *joinMode)
+	var joinModeSet bool
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "join-mode" {
+			joinModeSet = true
+		}
+	})
+	normJoin, err := resolveJoinModeFlags("group publish", *inviteOnly, *openFlag, *joinMode, joinModeSet)
+	if err != nil {
+		return err
 	}
 	gid := fs.Arg(0)
 	c, err := g.openClient(true)
@@ -1281,15 +1345,17 @@ func cmdGroupPromote(ctx context.Context, args []string, stdout, stderr io.Write
 	if strings.TrimSpace(*slug) != "" || normJoin != "" {
 		req = &protocol.PromoteGroupRequest{Slug: strings.TrimSpace(*slug), JoinMode: normJoin}
 	}
-	res, status, err := c.PromoteGroup(reqCtx, gid, req, *idem)
+	res, status, err := c.PublishGroup(reqCtx, gid, req, *idem)
 	if err != nil {
 		return withIdempotencyKey(err, *idem)
 	}
 	if g.quietOut {
 		if status == http.StatusAccepted && res.ApprovalID != "" {
 			fmt.Fprintln(stdout, safeLine(res.ApprovalID))
-		} else if res.ListingID != "" {
-			fmt.Fprintln(stdout, safeLine(res.ListingID))
+		} else if res.TableID != "" {
+			fmt.Fprintln(stdout, safeLine(res.TableID))
+		} else if res.Slug != "" {
+			fmt.Fprintln(stdout, safeLine(res.Slug))
 		} else {
 			fmt.Fprintln(stdout, safeLine(gid))
 		}
@@ -1299,20 +1365,24 @@ func cmdGroupPromote(ctx context.Context, args []string, stdout, stderr io.Write
 		return writeJSON(stdout, res)
 	}
 	if status == http.StatusAccepted || res.Status == "awaiting_person" {
-		fmt.Fprintf(stdout, "Awaiting person approval to promote group %s (approval_id=%s)\n",
+		fmt.Fprintf(stdout, "Awaiting person approval to publish group %s (approval_id=%s)\n",
 			safeLine(gid), safeLine(res.ApprovalID))
 		return nil
 	}
-	fmt.Fprintf(stdout, "Promoted group %s to Bar Table (slug=%s, listing_id=%s, visibility_gen=%d, public_from_seq=%s)\n",
-		safeLine(gid), safeLine(res.Slug), safeLine(res.ListingID), res.VisibilityGen, safeLine(res.PublicFromSeq.String()))
+	tableID := res.TableID
+	if tableID == "" {
+		tableID = res.ListingID
+	}
+	fmt.Fprintf(stdout, "Published group %s as Bar Table (slug=%s, table_id=%s)\n",
+		safeLine(gid), safeLine(res.Slug), safeLine(tableID))
 	return nil
 }
 
 func cmdGroupDemote(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs := flag.NewFlagSet("group demote", flag.ContinueOnError)
+	fs := flag.NewFlagSet("group unpublish", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
 	prune := fs.Bool("prune-public-joiners", false, "Also remove members who joined via open public Table listing")
-	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group demote <group-id> [--prune-public-joiners]"); err != nil {
+	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group unpublish [--prune-public-joiners] <group-id>"); err != nil {
 		return err
 	} else if helpShown {
 		return nil
@@ -1320,7 +1390,7 @@ func cmdGroupDemote(ctx context.Context, args []string, stdout, stderr io.Writer
 	if g.noBar {
 		return usageErr("Bar commands are disabled (--no-bar)")
 	}
-	if err := expectExactArgs(fs, "group demote", 1, "<group-id>"); err != nil {
+	if err := expectExactArgs(fs, "group unpublish", 1, "<group-id>"); err != nil {
 		return err
 	}
 	gid := fs.Arg(0)
@@ -1330,7 +1400,7 @@ func cmdGroupDemote(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	reqCtx, cancel := g.withTimeout(ctx)
 	defer cancel()
-	if err := c.DemoteGroup(reqCtx, gid, *prune); err != nil {
+	if err := c.UnpublishGroup(reqCtx, gid, *prune); err != nil {
 		return err
 	}
 	if g.quietOut {
@@ -1340,10 +1410,10 @@ func cmdGroupDemote(ctx context.Context, args []string, stdout, stderr io.Writer
 	if g.jsonOut {
 		return writeJSON(stdout, map[string]any{
 			"group_id":             gid,
-			"demoted":              true,
+			"unpublished":          true,
 			"prune_public_joiners": *prune,
 		})
 	}
-	fmt.Fprintf(stdout, "Demoted group %s from Bar Table (prune_public_joiners=%t)\n", safeLine(gid), *prune)
+	fmt.Fprintf(stdout, "Unpublished group %s from Bar Tables (prune_public_joiners=%t)\n", safeLine(gid), *prune)
 	return nil
 }

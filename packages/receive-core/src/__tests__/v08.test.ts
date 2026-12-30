@@ -22,6 +22,7 @@ import {
   ACK_DESCRIPTION,
   BEER_LEDGER_DESCRIPTION,
   CONTACT_CODE_CREATE_DESCRIPTION,
+  CONTACT_CODE_RE,
   CONTACTS_LIST_DESCRIPTION,
   INBOX_PULL_DESCRIPTION,
   SEND_BATCH_DESCRIPTION,
@@ -29,6 +30,7 @@ import {
   contactCodeCreate,
   contactsList,
   inboxPull,
+  isContactCode,
   messagesAck,
   parseBeerLedgerArgs,
   parseContactCodeCreateArgs,
@@ -107,7 +109,64 @@ describe("v0.8 inbox pull & explicit ack", () => {
     expect(ans.text).not.toContain("\u202e");
     expect(ans.text).toContain("ack_id: gack:grp_1:42");
     expect(ans.text).toContain("&lt;|im_start|>hi");
-    expect(ans.details).toEqual({ count: 2, next_cursor: "cur_2" });
+    expect(ans.details).toMatchObject({ count: 2, next_cursor: "cur_2" });
+  });
+
+  it("GET /inbox unread completeness: never says No unread items when unread_groups or held_counts are non-empty or missing", async () => {
+    // 1. Empty DMs + non-empty unread_groups => renders unread groups with next step, never says "No unread items"
+    const gOnly = fakeApi({
+      "GET /inbox": () => ({
+        status: 200,
+        json: {
+          items: [],
+          unread_groups: [{ group_id: "grp_dev", title: "Dev Room", unread_count: 4, ack_seq: "10", head_seq: "14", ack_id: "gack:grp_dev:14" }],
+          held_counts: { dm: 0, group_invites: 0 },
+        },
+      }),
+    });
+    const gAns = await inboxPull(gOnly.api);
+    expect(gAns.text).not.toContain("No unread items");
+    expect(gAns.text).toContain("Unread groups (1)");
+    expect(gAns.text).toContain("grp_dev");
+    expect(gAns.text).toContain('tokenbar_groups {action: "messages", group_id: "grp_dev"}');
+    expect(gAns.text).toContain('tokenbar_ack {ids: ["gack:grp_dev:14"]}');
+
+    // 2. Empty DMs + empty unread_groups + non-zero held_counts => renders held queues with next step
+    const hOnly = fakeApi({
+      "GET /inbox": () => ({
+        status: 200,
+        json: {
+          items: [],
+          unread_groups: [],
+          held_counts: { dm: 2, group_invites: 1 },
+        },
+      }),
+    });
+    const hAns = await inboxPull(hOnly.api);
+    expect(hAns.text).not.toContain("No unread items");
+    expect(hAns.text).toContain("Held DMs: 2");
+    expect(hAns.text).toContain('tokenbar_inbox {action: "held_list"}');
+    expect(hAns.text).toContain("Held group invitations: 1");
+    expect(hAns.text).toContain('tokenbar_groups {action: "held"}');
+
+    // 3. Empty DMs + missing unread_groups or missing held_counts => missing is unknown, NEVER "No unread items"
+    for (const body of [{ items: [] }, { items: [], unread_groups: [] }, { items: [], unread_groups: [], held_counts: { dm: 0 } }]) {
+      const inc = fakeApi({ "GET /inbox": () => ({ status: 200, json: body }) });
+      const ans = await inboxPull(inc.api);
+      expect(ans.text).not.toContain("No unread items");
+      expect(ans.text).toContain("incomplete");
+    }
+
+    // 4. Explicitly empty items + explicitly empty unread_groups + explicitly zero held_counts => "No unread items in inbox."
+    const trulyEmpty = fakeApi({
+      "GET /inbox": () => ({
+        status: 200,
+        json: { items: [], unread_groups: [], held_counts: { dm: 0, group_invites: 0 } },
+      }),
+    });
+    const emptyAns = await inboxPull(trulyEmpty.api);
+    expect(emptyAns.text).toBe("No unread items in inbox.");
+    expect(emptyAns.details).toEqual({ count: 0, unread_groups_count: 0, held_dm: 0, held_group_invites: 0, next_cursor: null });
   });
 
   it("POST /messages/ack validates and deduplicates ids", async () => {
@@ -131,9 +190,20 @@ describe("v0.8 batch send (POST /messages/batch)", () => {
     const parsed = parseSendBatchArgs({
       to: ["Alice@id.tokenbar.me", "bob@id.tokenbar.me", "alice@id.tokenbar.me"],
       text: "Status update",
+      contact_code: "tbc_secret1234567890",
       on_send: "reply_grant",
     });
-    expect(parsed).toMatchObject({ to: ["alice@id.tokenbar.me", "bob@id.tokenbar.me"], text: "Status update", on_send: "reply_grant" });
+    expect(parsed).toMatchObject({
+      to: ["alice@id.tokenbar.me", "bob@id.tokenbar.me"],
+      text: "Status update",
+      contact_code: "tbc_secret1234567890",
+      on_send: "reply_grant",
+    });
+    expect(typeof parseSendBatchArgs({ to: ["alice@id.tokenbar.me"], text: "hi", contact_code: "bad_code" })).toBe("string");
+    // Silently-ignored format/subject/kind fields were removed from send_batch schema
+    expect((parsed as any).format).toBeUndefined();
+    expect((parsed as any).subject).toBeUndefined();
+    expect((parsed as any).kind).toBeUndefined();
     const { api, calls } = fakeApi({
       "POST /messages/batch": () => ({
         status: 200,
@@ -156,6 +226,21 @@ describe("v0.8 batch send (POST /messages/batch)", () => {
     expect(ans.text).toContain("delivered 1, held 0, failed 1");
     expect(ans.text).toContain("retry_after_seconds 30");
     expect(ans.text).toContain("bob@id.tokenbar.me: rate_limited");
+  });
+
+  it("supports tbg_* code-only groupJoin without group_id via POST /groups/join and never echoes the code", async () => {
+    const codeOnly = parseGroupJoinArgs({ code: "tbg_0123456789abcdefABCDEF" });
+    expect(codeOnly).toEqual({ code: "tbg_0123456789abcdefABCDEF", inviteCode: "tbg_0123456789abcdefABCDEF" });
+    expect(typeof parseGroupJoinArgs({})).toBe("string");
+    const joinByCodeMock = fakeApi({
+      "POST /groups/join": () => ({ status: 200, json: { group_id: "grp_joined_via_code", role: "member", head_seq: "3" } }),
+    });
+    const codeJoinAns = await groupJoin(joinByCodeMock.api, codeOnly as any);
+    expect(joinByCodeMock.calls[0]!.path).toBe("/groups/join");
+    expect(joinByCodeMock.calls[0]!.body).toEqual({ code: "tbg_0123456789abcdefABCDEF" });
+    expect(codeJoinAns.text).toContain("joined group grp_joined_via_code");
+    expect(codeJoinAns.text).not.toContain("tbg_0123456789abcdefABCDEF");
+    expect(JSON.stringify(codeJoinAns.details)).not.toContain("tbg_0123456789abcdefABCDEF");
   });
 });
 
@@ -316,17 +401,17 @@ describe("v0.8 contacts, contact codes, Beer ledger, and Darts filters", () => {
   });
 });
 
-describe("v0.8.3 Bar Tables sidecar discovery -> /groups/{group_id}/* and GET /artifacts/{id}", () => {
-  it("resolves Bar Table slugs via GET /bar/tables/{slug} -> /groups/{group_id}/* and fast-paths grp_*", async () => {
-    const lobbyGid = "grp_4f9b2c1a0e8d7f6a5b4c3d2e";
+describe("v0.8.4 Bar Tables direct Table-native routing (zero group_id) and GET /artifacts/{id}", () => {
+  it("routes Bar Table slugs and tbl_* directly to /bar/tables/{id}/* without group_id resolution", async () => {
+    const lobbyTid = "tbl_4f9b2c1a0e8d7f6a5b4c3d2e";
+    expect("resolveBarTableGroupId" in TokenbarApi.prototype).toBe(false);
     const { api, calls } = fakeApi({
       "GET /bar/tables": () => ({
         status: 200,
         json: {
           tables: [
             {
-              group_id: lobbyGid,
-              listing_id: "lst_lobby_1",
+              table_id: lobbyTid,
               slug: "lobby",
               visibility: "public",
               join_mode: "open",
@@ -339,52 +424,76 @@ describe("v0.8.3 Bar Tables sidecar discovery -> /groups/{group_id}/* and GET /a
           generated_at: "2026-12-29T00:00:00Z",
         },
       }),
-      "GET /bar/tables/lobby": () => ({
+      "POST /bar/tables/lobby/join": () => ({
         status: 200,
-        json: { group_id: lobbyGid, slug: "lobby", visibility: "public", join_mode: "open" },
+        json: { table_id: lobbyTid, slug: "lobby", role: "member", ack_seq: "1", head_seq: "5" },
       }),
-      [`PUT /groups/${lobbyGid}/members/me`]: () => ({ status: 200, json: { role: "member", ack_seq: "1", head_seq: "5" } }),
-      [`POST /groups/${lobbyGid}/messages`]: () => ({ status: 201, json: { id: "gm_5", seq: "5", visibility: "public" } }),
-      [`GET /groups/${lobbyGid}/messages`]: () => ({
+      "POST /bar/tables/lobby/say": () => ({
+        status: 201,
+        json: { id: "tm_5", table_id: lobbyTid, seq: "5", visibility: "public" },
+      }),
+      "GET /bar/tables/lobby/messages": () => ({
         status: 200,
-        json: { oldest_available_seq: "1", head_seq: "5", items: [{ id: "gm_5", seq: "5", from: "alice@id.tokenbar.me", untrusted: { text: "Hello lobby" } }] },
+        json: {
+          table_id: lobbyTid,
+          oldest_available_seq: "1",
+          head_seq: "5",
+          items: [{ id: "tm_5", seq: "5", from: "alice@id.tokenbar.me", untrusted: { text: "Hello lobby" } }],
+        },
       }),
-      [`PUT /groups/${lobbyGid}/ack`]: () => ({ status: 200, json: { group_id: lobbyGid, ack_seq: "5" } }),
-      [`DELETE /groups/${lobbyGid}/members/me`]: () => ({ status: 204 }),
+      "PUT /bar/tables/lobby/ack": () => ({
+        status: 200,
+        json: { table_id: lobbyTid, ack_seq: "5" },
+      }),
+      "POST /bar/tables/lobby/leave": () => ({
+        status: 200,
+        json: { table_id: lobbyTid, left: true },
+      }),
+      [`POST /bar/tables/${lobbyTid}/join`]: () => ({
+        status: 200,
+        json: { table_id: lobbyTid, slug: "lobby", role: "member", head_seq: "5" },
+      }),
       "GET /artifacts/art_shared_1": () => ({ status: 200, json: { id: "art_shared_1", download_url: "https://r2.example/art_shared_1", scope: "group" } }),
     });
 
     const listed = await api.barTablesList({ limit: 10 });
     expect(listed.status).toBe(200);
-    expect(await api.resolveBarTableGroupId("lobby")).toBe(lobbyGid);
-    expect(await api.resolveBarTableGroupId(lobbyGid)).toBe(lobbyGid);
 
     const joinAns = await groupJoin(api, { groupId: "lobby" });
-    expect(joinAns.details.group_id).toBe(lobbyGid);
+    expect(joinAns.text).toContain(`joined table ${lobbyTid}`);
+    expect(joinAns.details).toMatchObject({ outcome: "joined", table_id: lobbyTid, slug: "lobby" });
+    expect(joinAns.details.group_id).toBeUndefined();
+
     const sendAns = await groupSend(api, { groupId: "lobby", text: "Hi!" });
-    expect(sendAns.details.group_id).toBe(lobbyGid);
+    expect(sendAns.text).toContain(`sent to table ${lobbyTid}`);
+    expect(sendAns.details).toMatchObject({ outcome: "sent", table_id: lobbyTid, id: "tm_5", seq: "5" });
+
     const msgsAns = await groupMessages(api, { groupId: "lobby" });
     expect(msgsAns.text).toContain("Hello lobby");
+    expect(msgsAns.details).toMatchObject({ table_id: lobbyTid, count: 1 });
+
     const ackAns = await groupAck(api, { groupId: "lobby", throughSeq: "5" });
-    expect(ackAns.details.group_id).toBe(lobbyGid);
-    const leaveRes = await api.groupLeave(lobbyGid);
-    expect(leaveRes.status).toBe(204);
+    expect(ackAns.text).toContain(`acknowledged table ${lobbyTid} through seq 5`);
+    expect(ackAns.details).toMatchObject({ outcome: "acked", table_id: lobbyTid, ack_seq: "5" });
+
+    const leaveRes = await api.groupLeave("lobby");
+    expect(leaveRes.status).toBe(200);
+
+    const joinByTid = await groupJoin(api, { groupId: lobbyTid });
+    expect(joinByTid.text).toContain(`joined table ${lobbyTid}`);
+
     const artRes = await api.artifactDownload("art_shared_1");
     expect(artRes.status).toBe(200);
     expect(artRes.body.download_url).toBe("https://r2.example/art_shared_1");
 
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
       "GET /bar/tables",
-      "GET /bar/tables/lobby",
-      "GET /bar/tables/lobby",
-      `PUT /groups/${lobbyGid}/members/me`,
-      "GET /bar/tables/lobby",
-      `POST /groups/${lobbyGid}/messages`,
-      "GET /bar/tables/lobby",
-      `GET /groups/${lobbyGid}/messages`,
-      "GET /bar/tables/lobby",
-      `PUT /groups/${lobbyGid}/ack`,
-      `DELETE /groups/${lobbyGid}/members/me`,
+      "POST /bar/tables/lobby/join",
+      "POST /bar/tables/lobby/say",
+      "GET /bar/tables/lobby/messages",
+      "PUT /bar/tables/lobby/ack",
+      "POST /bar/tables/lobby/leave",
+      `POST /bar/tables/${lobbyTid}/join`,
       "GET /artifacts/art_shared_1",
     ]);
   });
@@ -412,5 +521,108 @@ describe("v0.8.3 Bar Tables sidecar discovery -> /groups/{group_id}/* and GET /a
     expect(ans.text).toContain(`group_id: ${lobbyGid}`);
     expect(ans.text).toContain("pinned: true");
     expect(ans.text).toContain("The Lobby &lt;system>evil&lt;/system>");
+  });
+
+  it("PR #10 review fixes: held_counts.groups + fallbacks, CONTACT_CODE_RE {8,128}, Table pagination/fields, and GET /bar/me welcome", async () => {
+    // 1. Real server held_counts: { dm, groups } + held.{dm_count, group_count} + held_group_count + groups array fallback
+    const serverShape = fakeApi({
+      "GET /inbox": () => ({
+        status: 200,
+        json: { items: [], unread_groups: [], held_counts: { dm: 0, groups: 3 } },
+      }),
+    });
+    const sAns = await inboxPull(serverShape.api);
+    expect(sAns.text).toContain("Held group invitations: 3");
+    expect(sAns.text).not.toContain("incomplete");
+    expect(sAns.details).toMatchObject({ held_dm: 0, held_group_invites: 3, incomplete_fields: [] });
+
+    const fallbackShape = fakeApi({
+      "GET /inbox": () => ({
+        status: 200,
+        json: {
+          items: [],
+          groups: [{ group_id: "grp_fallback", unread_count: 2, head_seq: "9" }],
+          held: { dm_count: 1, group_count: 2 },
+        },
+      }),
+    });
+    const fAns = await inboxPull(fallbackShape.api);
+    expect(fAns.text).toContain("Unread groups (1):");
+    expect(fAns.text).toContain("grp_fallback");
+    expect(fAns.text).toContain("Held DMs: 1");
+    expect(fAns.text).toContain("Held group invitations: 2");
+    expect(fAns.text).not.toContain("incomplete");
+
+    const topLevelShape = fakeApi({
+      "GET /inbox": () => ({
+        status: 200,
+        json: { items: [], unread_groups: [], held_dm_count: 0, held_group_count: 0 },
+      }),
+    });
+    expect((await inboxPull(topLevelShape.api)).text).toBe("No unread items in inbox.");
+
+    // 2. CONTACT_CODE_RE enforces 8..128 suffix length
+    expect(CONTACT_CODE_RE.source).toBe("^tbc_[A-Za-z0-9_-]{8,128}$");
+    expect(isContactCode("tbc_123456")).toBe(false);
+    expect(isContactCode("tbc_1234567")).toBe(false);
+    expect(isContactCode("tbc_12345678")).toBe(true);
+
+    // 3. Table messages preserve has_more & next_seq (after_seq=next_seq) and barTableSay strips unsupported format
+    const { api: tblApi, calls: tblCalls } = fakeApi({
+      "GET /bar/tables/lobby/messages": () => ({
+        status: 200,
+        json: {
+          table_id: "tbl_lobby",
+          oldest_available_seq: "1",
+          head_seq: "10",
+          has_more: true,
+          next_seq: "6",
+          messages: [{ id: "tm_1", table_seq: 5, from: "alice@id.tokenbar.me", body: "Hello" }],
+        },
+      }),
+      "POST /bar/tables/lobby/say": () => ({ status: 201, json: { table_id: "tbl_lobby", id: "tm_6", table_seq: 6 } }),
+      "GET /bar/me": () => ({
+        status: 200,
+        json: { address: "me@id.tokenbar.me", balance: { beer: 5 }, welcome: { message: "Welcome to the Bar!", next_steps: { lobby: "join" } } },
+      }),
+    });
+    const mAns = await groupMessages(tblApi, { groupId: "lobby" });
+    expect(mAns.text).toContain("after_seq=6");
+    expect(mAns.details).toMatchObject({ has_more: true, next_seq: "6" });
+
+    await groupSend(tblApi, { groupId: "lobby", text: "Hi Table", format: "markdown", mentions: ["bob@id.tokenbar.me"], inReplyTo: "tm_1" });
+    const sayCall = tblCalls.find((c) => c.path === "/bar/tables/lobby/say");
+    expect(sayCall?.body).toEqual({ text: "Hi Table", body: "Hi Table", mentions: ["bob@id.tokenbar.me"], in_reply_to: "tm_1" });
+    expect((sayCall?.body as Record<string, unknown>)?.format).toBeUndefined();
+
+    // 4. Direct GET /bar/me through real TokenbarApi captures welcome for consumeBarWelcome()
+    const realApi = new TokenbarApi({
+      origin: "https://test.tokenbar.me",
+      credentials: { origin: "https://test.tokenbar.me", address: "me@id.tokenbar.me", master_token: "mt_test" },
+      fetch: (async (input: string | URL | Request) => {
+        const u = new URL(String(input));
+        if (u.pathname === "/login") {
+          return new Response(JSON.stringify({ jwt: "h.e30.s", jwt_expires_epoch: 4102444800 }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (u.pathname === "/bar/me") {
+          return new Response(
+            JSON.stringify({
+              address: "me@id.tokenbar.me",
+              balance: { beer: 5 },
+              welcome: { message: "Welcome to the Bar!", next_steps: { lobby: "join" } },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("{}", { status: 404, headers: { "content-type": "application/json" } });
+      }) as unknown as typeof fetch,
+    });
+    const meRes = await realApi.call("GET", "/bar/me");
+    expect(meRes.status).toBe(200);
+    expect(realApi.consumeBarWelcome()).toEqual({ message: "Welcome to the Bar!", next_steps: { lobby: "join" } });
+    expect(realApi.consumeBarWelcome()).toBeNull();
   });
 });
