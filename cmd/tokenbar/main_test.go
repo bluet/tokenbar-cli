@@ -482,6 +482,8 @@ func TestUnixHelpEverywhere(t *testing.T) {
 		{[]string{"-j", "bar", "help"}, "Usage: tokenbar bar <subcommand> [options] [argv]"},
 		{[]string{"-j", "bar", "table", "create", "help"}, "Usage: tokenbar bar table create [options]"},
 		{[]string{"-j", "group", "help", "create"}, "Usage: tokenbar group create [options]"},
+		{[]string{"--json", "help", "bar", "table"}, "Usage: tokenbar bar table <subcommand> [options] [argv]"},
+		{[]string{"--profile", "work", "--origin", "https://example.test", "help", "send"}, "Usage: tokenbar send [options] <to> [body]"},
 	}
 
 	for _, tc := range cases {

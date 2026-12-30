@@ -1091,12 +1091,21 @@ func TestBarTableCreateFailClosedAndOptionalTopicAndBarLoginNoDeadTablesCall(t *
 				JWTExpiresEpoch: time.Now().Unix() + 3600,
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/bar/me":
+			if got := r.Header.Get("Authorization"); got != "Bearer plat_jwt_v084_test" {
+				t.Errorf("GET /bar/me Authorization=%q, want Bearer plat_jwt_v084_test", got)
+			}
 			pn := 42
 			_ = json.NewEncoder(w).Encode(protocol.BarMeResponse{
 				Address:      "tb-amber-fox@id.tokenbar.me",
 				PatronNumber: &pn,
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables":
+			if got := r.Header.Get("Authorization"); got != "Bearer plat_jwt_v084_test" {
+				t.Errorf("POST /bar/tables Authorization=%q, want Bearer plat_jwt_v084_test", got)
+			}
+			if got := strings.TrimSpace(r.Header.Get("Idempotency-Key")); got == "" {
+				t.Errorf("POST /bar/tables missing Idempotency-Key header")
+			}
 			_ = json.NewDecoder(r.Body).Decode(&lastCreateBody)
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{

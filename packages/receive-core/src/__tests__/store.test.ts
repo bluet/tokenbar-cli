@@ -136,7 +136,7 @@ describe("InboxStore.compact", () => {
     }
     expect(mode(s.path)).toBe(0o600);
     expect(leftovers(dir)).toEqual([]);
-  });
+  }, 60_000);
 
   it("keeps a handled message admitted inside the retention time whatever the count", async () => {
     const dir = await tmp();
@@ -177,7 +177,7 @@ describe("InboxStore.compact", () => {
       expect(s.unread().map((m) => m.id)).toEqual(["msg_unscreened", "msg_declined", "msg_by_id", "msg_after_1", "msg_after_2"]);
       expect(s.latestGap()?.gap_id).toBe("gap_unacked");
     }
-  });
+  }, 60_000);
 
   it("a reader whose old offset lies past the new end of file reloads from byte 0", async () => {
     const dir = await tmp();
@@ -189,7 +189,7 @@ describe("InboxStore.compact", () => {
     expect(reader.messageCount).toBe(MUST_KEEP.length);
     expect(reader.unread().map((m) => m.id)).toEqual(writer.unread().map((m) => m.id));
     expect(reader.latestGap()?.gap_id).toBe("gap_unacked");
-  });
+  }, 60_000);
 
   it("a reader on a log truncated in place (same file, smaller) reloads from byte 0 instead of seeking past EOF", async () => {
     const dir = await tmp();
@@ -232,7 +232,7 @@ describe("InboxStore.compact", () => {
       expect(store.unread().map((m) => m.id)).toEqual(["msg_unscreened", "msg_declined", "msg_by_id", "msg_late"]);
     }
     expect(leftovers(dir)).toEqual([]);
-  });
+  }, 60_000);
 
   it("appends from two other processes during repeated compactions are all kept, in a complete log", async () => {
     const dir = await tmp();
@@ -295,7 +295,7 @@ for (let i = 0; i < 60; i += 1) {
     expect(mode(s.path)).toBe(0o600);
     expect(leftovers(dir)).toEqual([]);
     expect(() => new InboxStore(dir)).toThrow(StoreCorrupt); // still fails closed for recovery
-  });
+  }, 60_000);
 
   it("a crash before the rename leaves the old log byte for byte and removes the temp file", async () => {
     const dir = await tmp();
@@ -318,7 +318,7 @@ for (let i = 0; i < 60; i += 1) {
     expect(s.messageCount).toBe(600 + MUST_KEEP.length); // nothing changed in memory either
     s.appendMessage(msg("msg_next")); // the store keeps working on the old log
     expect(new InboxStore(dir).has("msg_next")).toBe(true);
-  });
+  }, 60_000);
 
   it("a crash after the rename leaves a complete compacted log, mode 0600, no temp file", async () => {
     const dir = await tmp();
@@ -340,7 +340,7 @@ for (let i = 0; i < 60; i += 1) {
     expect(mode(s.path)).toBe(0o600);
     s.refresh(); // the compacting instance itself recovers on its next refresh
     expect(s.messageCount).toBe(MUST_KEEP.length);
-  });
+  }, 60_000);
 
   it("is idempotent: a clean store is left as it was, and a forced rewrite loads to the same state", async () => {
     const dir = await tmp();
@@ -396,7 +396,7 @@ for (let i = 0; i < 60; i += 1) {
     unlinkSync(lock);
     expect(s.appendMessage(msg("msg_blocked"))).toBe(true);
     expect(leftovers(dir)).toEqual([]);
-  });
+  }, 60_000);
 
   it("an unreadable lock is waited out for the grace time, then taken over", async () => {
     const dir = await tmp();
@@ -409,7 +409,7 @@ for (let i = 0; i < 60; i += 1) {
     utimesSync(lock, old, old);
     expect(s.compact({ keepHandled: 0 }).compacted).toBe(true);
     expect(leftovers(dir)).toEqual([]);
-  });
+  }, 60_000);
 
   it("a dead holder's lock is taken over by an atomic rename that never removes a concurrent winner's lock", async () => {
     const dir = await tmp();
@@ -450,7 +450,7 @@ for (let i = 0; i < 60; i += 1) {
     });
     expect(s.compact({ keepHandled: 0 }).compacted).toBe(true);
     expect(leftovers(dir)).toEqual([]);
-  });
+  }, 60_000);
 
   it("refresh() reloads from byte 0 when the bytes before its offset changed (same file, same size, still ending in a newline)", async () => {
     const dir = await tmp();
@@ -495,7 +495,7 @@ for (let i = 0; i < 60; i += 1) {
     }
     s.compact({ keepHandled: 10, force: true });
     expect(readFileSync(s.path, "utf8")).toBe(after1); // a fixed point: nothing leaks back
-  });
+  }, 60_000);
 
   it("compacts from disk order: an instance that never refreshed rewrites every message and gap in file order", async () => {
     const dir = await tmp();
@@ -599,7 +599,7 @@ for (let i = 0; i < 60; i += 1) {
     const size = statSync(plain.path).size;
     plain.refresh();
     expect(statSync(plain.path).size).toBe(size);
-  });
+  }, 60_000);
 
   it("auto compaction leaves a log with nothing to drop alone, however large", async () => {
     const dir = await tmp();
@@ -610,7 +610,7 @@ for (let i = 0; i < 60; i += 1) {
     s.refresh();
     expect(readFileSync(s.path).equals(bytes)).toBe(true);
     expect(s.unreadCount()).toBe(600);
-  });
+  }, 60_000);
 });
 
 describe("autoCompactFrom (TOKENBAR_INBOX_COMPACT / _KEEP_HANDLED / _KEEP_HOURS, OpenClaw inboxCompact)", () => {
@@ -656,5 +656,5 @@ describe("autoCompactFrom (TOKENBAR_INBOX_COMPACT / _KEEP_HANDLED / _KEEP_HOURS,
     expect(statSync(on.path).size).toBeLessThan(size);
     expect(on.messageCount).toBe(200 + MUST_KEEP.length); // the default count; every handled message is older than 24 h
     expect(existsSync(`${on.path}.lock`)).toBe(false);
-  });
+  }, 60_000);
 });

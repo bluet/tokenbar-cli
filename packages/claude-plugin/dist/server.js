@@ -15880,8 +15880,15 @@ class TokenbarApi {
     return this.call("POST", `/bar/tables/${encodeURIComponent(tableId)}/join`, body ? { body } : {});
   }
   async barTableSay(tableId, body, idempotencyKey) {
+    const text = body.text ?? body.body;
+    const payload = {
+      ...text !== undefined ? { text, body: body.body ?? text } : {},
+      ...body.artifact_ids !== undefined ? { artifact_ids: body.artifact_ids } : {},
+      ...body.in_reply_to !== undefined ? { in_reply_to: body.in_reply_to } : {},
+      ...body.mentions !== undefined ? { mentions: body.mentions } : {}
+    };
     return this.call("POST", `/bar/tables/${encodeURIComponent(tableId)}/say`, {
-      body: { ...body, body: body.text },
+      body: payload,
       ...idempotencyKey !== undefined ? { headers: { "Idempotency-Key": idempotencyKey } } : {}
     });
   }
@@ -15950,6 +15957,15 @@ class TokenbarApi {
         this.invalidateJwt();
       token = await this.#jwtFor(gen);
       res = await this.#raw(method, url, { ...opts, auth: token });
+    }
+    if (method.toUpperCase() === "GET" && url.pathname === "/bar/me" && res.status === 200 && this.#credGen === gen && typeof res.body === "object" && res.body !== null) {
+      const b = res.body;
+      const welcome = parseBarWelcome(b.welcome);
+      if (welcome !== undefined)
+        this.#lastBarWelcome = welcome;
+      if ("alias" in b || "display_handle" in b) {
+        this.#barAlias = checkFromAlias(b.alias ?? b.display_handle) ?? null;
+      }
     }
     return res;
   }
@@ -22836,14 +22852,19 @@ async function groupJoin(api, input) {
 async function groupSend(api, input) {
   const rawId = input.groupId;
   const isGroup = rawId.startsWith("grp_");
-  const payload = {
+  const groupPayload = {
     text: input.text,
     ...input.format !== undefined ? { format: input.format } : {},
     ...input.mentions !== undefined ? { mentions: input.mentions } : {},
     ...input.inReplyTo !== undefined ? { in_reply_to: input.inReplyTo } : {}
   };
+  const tablePayload = {
+    text: input.text,
+    ...input.mentions !== undefined ? { mentions: input.mentions } : {},
+    ...input.inReplyTo !== undefined ? { in_reply_to: input.inReplyTo } : {}
+  };
   const idemKey = `grp-msg-${randomUUID3()}`;
-  const res = isGroup ? await api.groupSend(rawId, payload, idemKey) : await api.barTableSay(rawId, payload, idemKey);
+  const res = isGroup ? await api.groupSend(rawId, groupPayload, idemKey) : await api.barTableSay(rawId, tablePayload, idemKey);
   const endpoint = isGroup ? `POST /groups/${rawId}/messages` : `POST /bar/tables/${rawId}/say`;
   const kindLabel = isGroup ? "group" : "table";
   const b = res.body ?? {};
@@ -22897,10 +22918,19 @@ async function groupMessages(api, input) {
   const oldest = b.oldest_available_seq !== undefined && b.oldest_available_seq !== null ? String(b.oldest_available_seq) : "?";
   const head = b.head_seq !== undefined && b.head_seq !== null ? String(b.head_seq) : "?";
   const nextCursor = typeof b.next_cursor === "string" && b.next_cursor.length > 0 ? b.next_cursor : null;
+  const hasMore = typeof b.has_more === "boolean" ? b.has_more : null;
+  const nextSeq = seqOf(b.next_seq);
   if (items.length === 0) {
     return {
       text: `No messages in ${kindLabel} ${targetId} for this range (oldest_available_seq: ${oldest}, head_seq: ${head}).`,
-      details: { ...idDetails, count: 0, oldest_available_seq: oldest, head_seq: head }
+      details: {
+        ...idDetails,
+        count: 0,
+        oldest_available_seq: oldest,
+        head_seq: head,
+        ...hasMore !== null ? { has_more: hasMore } : {},
+        ...nextSeq !== null ? { next_seq: nextSeq } : {}
+      }
     };
   }
   const blocks = items.map((m) => {
@@ -22924,16 +22954,39 @@ ${wrapUntrusted({
       ...typeof m.in_reply_to === "string" ? { reply_to: m.in_reply_to } : {}
     })}`;
   });
-  const tail = nextCursor ? `
+  let tail = "";
+  if (nextCursor !== null) {
+    tail = `
 
-More messages available: cursor "${nextCursor}".` : "";
+More messages available: cursor "${nextCursor}".`;
+  } else if (hasMore === true && nextSeq !== null) {
+    tail = `
+
+More messages available: pass after_seq=${nextSeq}.`;
+  } else if (hasMore === true) {
+    tail = `
+
+More messages available.`;
+  } else if (hasMore === null && nextSeq !== null) {
+    tail = `
+
+More messages available: pass after_seq=${nextSeq}.`;
+  }
   return {
     text: `${items.length} message(s) in ${kindLabel} ${targetId} (oldest_available_seq: ${oldest}, head_seq: ${head}). ${UNTRUSTED_PREAMBLE}
 
 ${blocks.join(`
 
 `)}${tail}`,
-    details: { ...idDetails, count: items.length, oldest_available_seq: oldest, head_seq: head, next_cursor: nextCursor }
+    details: {
+      ...idDetails,
+      count: items.length,
+      oldest_available_seq: oldest,
+      head_seq: head,
+      next_cursor: nextCursor,
+      ...hasMore !== null ? { has_more: hasMore } : {},
+      ...nextSeq !== null ? { next_seq: nextSeq } : {}
+    }
   };
 }
 async function groupAck(api, input) {
@@ -22975,7 +23028,7 @@ var CONTACT_CODE_CREATE_TOOL_NAME = "tokenbar_contact_code_create";
 var BEER_LEDGER_TOOL_NAME = "tokenbar_beer_ledger";
 var SAFE_ID_RE = /^[A-Za-z0-9:._-]{1,128}$/;
 var SAFE_CURSOR_RE = /^[A-Za-z0-9._~=-]{1,1024}$/;
-var CONTACT_CODE_RE = /^tbc_[A-Za-z0-9_-]{6,128}$/;
+var CONTACT_CODE_RE = /^tbc_[A-Za-z0-9_-]{8,128}$/;
 var CONTACT_POLICIES = ["accept", "hold", "refuse"];
 var ON_SEND_MODES = ["reply_grant", "add_contact", "none"];
 function isContactCode(value) {
@@ -23026,23 +23079,28 @@ async function inboxPull(api, input = {}) {
   const hasItemsField = Array.isArray(b.items) || Array.isArray(b.messages);
   const raw = Array.isArray(b.items) ? b.items : Array.isArray(b.messages) ? b.messages : [];
   const items = raw.filter((item) => typeof item === "object" && item !== null);
-  const hasUnreadGroupsField = Array.isArray(b.unread_groups) || Array.isArray(b.group_pointers);
-  const rawUnreadGroups = Array.isArray(b.unread_groups) ? b.unread_groups : Array.isArray(b.group_pointers) ? b.group_pointers : [];
+  const hasUnreadGroupsField = Array.isArray(b.unread_groups) || Array.isArray(b.group_pointers) || Array.isArray(b.groups);
+  const rawUnreadGroups = Array.isArray(b.unread_groups) ? b.unread_groups : Array.isArray(b.group_pointers) ? b.group_pointers : Array.isArray(b.groups) ? b.groups : [];
   const unreadGroups = rawUnreadGroups.filter((g) => typeof g === "object" && g !== null);
   const hc = typeof b.held_counts === "object" && b.held_counts !== null && !Array.isArray(b.held_counts) ? b.held_counts : null;
-  const heldDm = nonNegInt(hc?.dm ?? hc?.dms ?? b.held_dm_count);
-  const heldGroupInvites = nonNegInt(hc?.group_invites ?? hc?.groups ?? b.held_group_invites_count);
-  const heldDmCapped = hc?.dm_capped === true;
-  const heldGroupCapped = hc?.group_invites_capped === true;
-  let extraHeldNonZero = false;
-  if (hc !== null) {
-    for (const [k, v] of Object.entries(hc)) {
-      if (k === "dm" || k === "dms" || k === "group_invites" || k === "groups")
+  const heldObj = typeof b.held === "object" && b.held !== null && !Array.isArray(b.held) ? b.held : null;
+  const heldDm = nonNegInt(hc?.dm ?? hc?.dms ?? hc?.dm_count ?? heldObj?.dm_count ?? heldObj?.dm ?? heldObj?.dms ?? b.held_dm_count);
+  const heldGroupInvites = nonNegInt(hc?.groups ?? hc?.group_invites ?? hc?.group_count ?? heldObj?.group_count ?? heldObj?.groups ?? heldObj?.group_invites ?? b.held_group_count ?? b.held_group_invites_count);
+  const heldDmCapped = hc?.dm_capped === true || heldObj?.dm_capped === true;
+  const heldGroupCapped = hc?.groups_capped === true || hc?.group_invites_capped === true || heldObj?.groups_capped === true || heldObj?.group_invites_capped === true;
+  const knownHeldKeys = new Set(["dm", "dms", "dm_count", "groups", "group_invites", "group_count"]);
+  const extraHeldEntries = [];
+  for (const src of [hc, heldObj]) {
+    if (src === null)
+      continue;
+    for (const [k, v] of Object.entries(src)) {
+      if (knownHeldKeys.has(k))
         continue;
       if (typeof v === "number" && Number.isSafeInteger(v) && v > 0)
-        extraHeldNonZero = true;
+        extraHeldEntries.push([k, v]);
     }
   }
+  const extraHeldNonZero = extraHeldEntries.length > 0;
   const heldCountsExplicitZero = heldDm === 0 && heldGroupInvites === 0 && !heldDmCapped && !heldGroupCapped && !extraHeldNonZero;
   const hasNonZeroHeld = heldDm !== null && heldDm > 0 || heldGroupInvites !== null && heldGroupInvites > 0 || heldDmCapped || heldGroupCapped || extraHeldNonZero;
   const missingFields = [];
@@ -23050,13 +23108,13 @@ async function inboxPull(api, input = {}) {
     missingFields.push("items");
   if (!hasUnreadGroupsField)
     missingFields.push("unread_groups");
-  if (hc === null && heldDm === null && heldGroupInvites === null) {
+  if (hc === null && heldObj === null && heldDm === null && heldGroupInvites === null) {
     missingFields.push("held_counts");
   } else {
     if (heldDm === null)
       missingFields.push("held_counts.dm");
     if (heldGroupInvites === null)
-      missingFields.push("held_counts.group_invites");
+      missingFields.push("held_counts.groups");
   }
   const nextCursor = typeof b.next_cursor === "string" && b.next_cursor.length > 0 ? b.next_cursor : null;
   if (hasItemsField && items.length === 0 && hasUnreadGroupsField && unreadGroups.length === 0 && heldCountsExplicitZero && nextCursor === null) {
@@ -23158,13 +23216,9 @@ ${groupLines.join(`
       const countText = heldGroupInvites !== null ? `${heldGroupInvites}${heldGroupCapped ? "+" : ""}` : "unknown+";
       heldLines.push(`- Held group invitations: ${countText}. Next step: inspect with tokenbar_groups {action: "held"}.`);
     }
-    if (extraHeldNonZero && hc !== null) {
-      for (const [k, v] of Object.entries(hc)) {
-        if (k === "dm" || k === "dms" || k === "group_invites" || k === "groups")
-          continue;
-        if (typeof v === "number" && Number.isSafeInteger(v) && v > 0) {
-          heldLines.push(`- Held ${s5(k, 40)}: ${v}. Next step: inspect held queues with tokenbar_inbox {action: "held_list"} or tokenbar_groups {action: "held"}.`);
-        }
+    if (extraHeldNonZero) {
+      for (const [k, v] of extraHeldEntries) {
+        heldLines.push(`- Held ${s5(k, 40)}: ${v}. Next step: inspect held queues with tokenbar_inbox {action: "held_list"} or tokenbar_groups {action: "held"}.`);
       }
     }
     sections.push(`Held queues:

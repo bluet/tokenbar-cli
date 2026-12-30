@@ -536,14 +536,19 @@ export async function groupJoin(api: TokenbarApi, input: GroupJoinInput): Promis
 export async function groupSend(api: TokenbarApi, input: GroupSendInput): Promise<GroupAnswer> {
   const rawId = input.groupId;
   const isGroup = rawId.startsWith("grp_");
-  const payload = {
+  const groupPayload = {
     text: input.text,
     ...(input.format !== undefined ? { format: input.format } : {}),
     ...(input.mentions !== undefined ? { mentions: input.mentions } : {}),
     ...(input.inReplyTo !== undefined ? { in_reply_to: input.inReplyTo } : {}),
   };
+  const tablePayload = {
+    text: input.text,
+    ...(input.mentions !== undefined ? { mentions: input.mentions } : {}),
+    ...(input.inReplyTo !== undefined ? { in_reply_to: input.inReplyTo } : {}),
+  };
   const idemKey = `grp-msg-${randomUUID()}`;
-  const res = isGroup ? await api.groupSend(rawId, payload, idemKey) : await api.barTableSay(rawId, payload, idemKey);
+  const res = isGroup ? await api.groupSend(rawId, groupPayload, idemKey) : await api.barTableSay(rawId, tablePayload, idemKey);
   const endpoint = isGroup ? `POST /groups/${rawId}/messages` : `POST /bar/tables/${rawId}/say`;
   const kindLabel = isGroup ? "group" : "table";
   const b = res.body ?? {};
@@ -604,10 +609,19 @@ export async function groupMessages(api: TokenbarApi, input: GroupMessagesInput)
   const oldest = b.oldest_available_seq !== undefined && b.oldest_available_seq !== null ? String(b.oldest_available_seq) : "?";
   const head = b.head_seq !== undefined && b.head_seq !== null ? String(b.head_seq) : "?";
   const nextCursor = typeof b.next_cursor === "string" && b.next_cursor.length > 0 ? b.next_cursor : null;
+  const hasMore = typeof b.has_more === "boolean" ? b.has_more : null;
+  const nextSeq = seqOf(b.next_seq);
   if (items.length === 0) {
     return {
       text: `No messages in ${kindLabel} ${targetId} for this range (oldest_available_seq: ${oldest}, head_seq: ${head}).`,
-      details: { ...idDetails, count: 0, oldest_available_seq: oldest, head_seq: head },
+      details: {
+        ...idDetails,
+        count: 0,
+        oldest_available_seq: oldest,
+        head_seq: head,
+        ...(hasMore !== null ? { has_more: hasMore } : {}),
+        ...(nextSeq !== null ? { next_seq: nextSeq } : {}),
+      },
     };
   }
   const blocks = items.map((m: any) => {
@@ -630,10 +644,27 @@ export async function groupMessages(api: TokenbarApi, input: GroupMessagesInput)
       ...(typeof m.in_reply_to === "string" ? { reply_to: m.in_reply_to } : {}),
     })}`;
   });
-  const tail = nextCursor ? `\n\nMore messages available: cursor "${nextCursor}".` : "";
+  let tail = "";
+  if (nextCursor !== null) {
+    tail = `\n\nMore messages available: cursor "${nextCursor}".`;
+  } else if (hasMore === true && nextSeq !== null) {
+    tail = `\n\nMore messages available: pass after_seq=${nextSeq}.`;
+  } else if (hasMore === true) {
+    tail = "\n\nMore messages available.";
+  } else if (hasMore === null && nextSeq !== null) {
+    tail = `\n\nMore messages available: pass after_seq=${nextSeq}.`;
+  }
   return {
     text: `${items.length} message(s) in ${kindLabel} ${targetId} (oldest_available_seq: ${oldest}, head_seq: ${head}). ${UNTRUSTED_PREAMBLE}\n\n${blocks.join("\n\n")}${tail}`,
-    details: { ...idDetails, count: items.length, oldest_available_seq: oldest, head_seq: head, next_cursor: nextCursor },
+    details: {
+      ...idDetails,
+      count: items.length,
+      oldest_available_seq: oldest,
+      head_seq: head,
+      next_cursor: nextCursor,
+      ...(hasMore !== null ? { has_more: hasMore } : {}),
+      ...(nextSeq !== null ? { next_seq: nextSeq } : {}),
+    },
   };
 }
 

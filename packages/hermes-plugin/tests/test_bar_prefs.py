@@ -237,8 +237,8 @@ def test_both_run_in_either_approval_mode_on_the_bar_origin_with_the_bar_jwt(mon
     assert out == "saved: discoverable false.\n" + text_mod.bar_prefs_text({"discoverable": False})
     assert asyncio.run(tools_mod.tokenbar_bar_prefs_get({})) == text_mod.bar_prefs_text({"discoverable": False})
     assert sent == [
-        {"path": "PATCH /bar/me/bar-preferences", "host": "api.example.test", "auth": "Bearer h.e30.s", "body": {"discoverable": False}},
-        {"path": "GET /bar/me/bar-preferences", "host": "api.example.test", "auth": "Bearer h.e30.s", "body": None}]
+        {"path": "PATCH /bar/me/bar-preferences", "host": "test.tokenbar.me", "auth": "Bearer h.e30.s", "body": {"discoverable": False}},
+        {"path": "GET /bar/me/bar-preferences", "host": "test.tokenbar.me", "auth": "Bearer h.e30.s", "body": None}]
     assert [r.getMessage() for r in caplog.records if "bar_prefs_set" in r.getMessage()] == [
         "[tokenbar] bar_prefs_set outcome=saved discoverable=false"]
 

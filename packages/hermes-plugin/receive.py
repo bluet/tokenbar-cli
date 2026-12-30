@@ -72,7 +72,7 @@ CONTACT_CODE_RE = re.compile(r"^tbc_[A-Za-z0-9_-]{8,128}$")
 
 
 def is_contact_code(value: Any) -> bool:
-    return isinstance(value, str) and bool(CONTACT_CODE_RE.match(value))
+    return isinstance(value, str) and bool(CONTACT_CODE_RE.fullmatch(value.strip()))
 
 
 def invite_created_prompt(created: dict, origin: str, issuer: str) -> str:
@@ -2782,9 +2782,14 @@ class TokenbarApi:
     async def bar_table_say(self, table_id: str, body: dict[str, Any], *, idempotency_key: Optional[str] = None) -> ApiResponse:
         """v0.8.4 post a message to a Bar Table by slug or table_id (POST /bar/tables/:id/say)."""
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
-        payload = dict(body)
-        if "text" in payload and "body" not in payload:
-            payload["body"] = payload["text"]
+        payload: dict[str, Any] = {}
+        text = body.get("text") if body.get("text") is not None else body.get("body")
+        if text is not None:
+            payload["text"] = text
+            payload["body"] = body.get("body") if body.get("body") is not None else text
+        for k in ("artifact_ids", "in_reply_to", "mentions"):
+            if body.get(k) is not None:
+                payload[k] = body[k]
         return await self.call("POST", f"/bar/tables/{quote(table_id, safe='')}/say", body=payload, headers=headers)
 
     async def bar_table_messages(self, table_id: str, *, after_seq: Optional[str] = None,
@@ -2881,6 +2886,13 @@ class TokenbarApi:
             if self._jwt == sent:
                 self.invalidate_jwt()
             res = await self._send(method, url, body=body, query=query, headers=headers, auth=await self._jwt_for(gen))
+        if (method.upper() == "GET" and urlsplit(url).path == "/bar/me" and res.status == 200
+                and gen == self._cred_gen and isinstance(res.body, dict)):
+            welcome = parse_bar_welcome(res.body.get("welcome"))
+            if welcome is not None:
+                self._last_bar_welcome = welcome
+            if "alias" in res.body or "display_handle" in res.body:
+                self.bar_alias = check_from_alias(res.body.get("alias") if "alias" in res.body else res.body.get("display_handle"))
         return res
 
     async def all_held(self, *, max_pages: int = 200) -> list[dict]:

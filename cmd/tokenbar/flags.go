@@ -820,10 +820,9 @@ func isGroupCommandWithoutLeaf(cmd string, tail []string) bool {
 	}
 }
 
-// peelLeadingGlobalFlags lifts global flags passed before the subcommand so subcommand FlagSets parse them uniformly.
-// Lifted flags are inserted AFTER subcommand selector words (and after group/leaf -h/--help),
-// BEFORE trailing explicit flags (so trailing flags win), and BEFORE any literal "--" terminator.
-func peelLeadingGlobalFlags(args []string) (cmd string, rest []string, ok bool) {
+// splitLeadingGlobalFlags peels leading global options (like --json, --profile, --origin) from args,
+// returning the lifted flags and the remaining arguments starting at the first non-global token.
+func splitLeadingGlobalFlags(args []string) (lifted []string, rest []string) {
 	valueFlags := map[string]bool{
 		"profile":     true,
 		"p":           true,
@@ -844,7 +843,6 @@ func peelLeadingGlobalFlags(args []string) (cmd string, rest []string, ok bool) 
 		"allow-origin-override": true,
 	}
 
-	var lifted []string
 	i := 0
 	for i < len(args) {
 		arg := args[i]
@@ -874,11 +872,19 @@ func peelLeadingGlobalFlags(args []string) (cmd string, rest []string, ok bool) 
 		}
 		break
 	}
-	if i >= len(args) {
+	return lifted, args[i:]
+}
+
+// peelLeadingGlobalFlags lifts global flags passed before the subcommand so subcommand FlagSets parse them uniformly.
+// Lifted flags are inserted AFTER subcommand selector words (and after group/leaf -h/--help),
+// BEFORE trailing explicit flags (so trailing flags win), and BEFORE any literal "--" terminator.
+func peelLeadingGlobalFlags(args []string) (cmd string, rest []string, ok bool) {
+	lifted, rem := splitLeadingGlobalFlags(args)
+	if len(rem) == 0 {
 		return "", nil, false
 	}
-	cmd = args[i]
-	tail := args[i+1:]
+	cmd = rem[0]
+	tail := rem[1:]
 	if len(lifted) == 0 {
 		rest = make([]string, len(tail))
 		copy(rest, tail)

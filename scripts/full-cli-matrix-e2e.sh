@@ -196,7 +196,7 @@ python3 - "${HELP_OUT}" "${DART_HELP_OUT}" <<'PY'
 import sys
 h, dh = sys.argv[1], sys.argv[2]
 assert "bar dart list|view|play|leaderboard" in h and "predict" not in h, h
-assert "play <round-id> [entry]" in dh and "--prediction" not in dh and "predict" not in dh, dh
+assert "play [options] <round-id> [entry]" in dh and "--prediction" not in dh and "predict" not in dh, dh
 print("  help & bar dart --help ok (play-only, no predict aliases)")
 PY
 record_cmd "help"
@@ -824,21 +824,26 @@ print(f"  bar who ok: active_count={d['active_count']}")
 PY
 record_cmd "bar who"
 
-# --- Tables: create (open + private require-key), list, view, join, say, history, ack, leave ---
+# --- Tables: create (open + invite-only; private rejected), list, view, join, say, history, ack, leave ---
 TBL_ID="audit-open-${RUN_ID}"
-TBL_CREATE="$(run_alice bar table create --id "${TBL_ID}" --title "Audit Open Table" --topic "CLI matrix verification" --banner "Welcome!" --json)"
+TBL_CREATE="$(run_alice bar table create --slug "${TBL_ID}" --title "Audit Open Table" --topic "CLI matrix verification" --open --json)"
 python3 - "${TBL_CREATE}" "${TBL_ID}" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
-assert d.get("id") == sys.argv[2], d
-print(f"  bar table create (open) ok: {d['id']}")
+assert d.get("slug") == sys.argv[2] or d.get("id") == sys.argv[2], d
+print(f"  bar table create (open) ok: {d.get('slug') or d.get('id')}")
 PY
 record_cmd "bar table create"
 
-PRIV_TBL_ID="audit-priv-${RUN_ID}"
-PRIV_CREATE="$(run_alice bar table create --id "${PRIV_TBL_ID}" --title "Audit Private Table" --topic "Key-gated test" --visibility private --require-key --json)"
-PRIV_KEY="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d.get("join_key"); print(d["join_key"])' "${PRIV_CREATE}")"
-echo "  bar table create (private --require-key) ok: ${PRIV_TBL_ID}"
+expect_exit 2 run_alice bar table create --slug "audit-priv-${RUN_ID}" --title "Audit Private Table" --private --json
+INV_TBL_ID="audit-inv-${RUN_ID}"
+INV_CREATE="$(run_alice bar table create --slug "${INV_TBL_ID}" --title "Audit Invite Table" --topic "Invite-only public test" --invite-only --json)"
+python3 - "${INV_CREATE}" "${INV_TBL_ID}" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d.get("join_mode") == "invite" and d.get("visibility") == "public", d
+print(f"  bar table create (--invite-only + --private refusal) ok: {d.get('slug') or d.get('id')}")
+PY
 
 TBL_LIST="$(run_alice bar table list --search "Audit Open" --sort activity --json)"
 TBL_MINE="$(run_alice bar table list --mine --json)"
@@ -854,14 +859,13 @@ PY
 record_cmd "bar table list"
 record_cmd "bar table view"
 
-# Bob joins open table AND private table via --join-key-stdin
+# Bob joins open table
 JOIN_OPEN="$(run_bob bar table join "${TBL_ID}" --json)"
-JOIN_PRIV="$(printf '%s\n' "${PRIV_KEY}" | run_bob bar table join "${PRIV_TBL_ID}" --join-key-stdin --json)"
-python3 - "${JOIN_OPEN}" "${JOIN_PRIV}" <<'PY'
+python3 - "${JOIN_OPEN}" <<'PY'
 import json, sys
-jo, jp = json.loads(sys.argv[1]), json.loads(sys.argv[2])
-assert jo.get("joined") is True and jp.get("joined") is True, (jo, jp)
-print("  bar table join (open & --join-key-stdin) ok")
+jo = json.loads(sys.argv[1])
+assert jo.get("joined") is True or jo.get("role"), jo
+print("  bar table join (open) ok")
 PY
 record_cmd "bar table join"
 

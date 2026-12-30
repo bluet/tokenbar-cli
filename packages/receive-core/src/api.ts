@@ -635,11 +635,24 @@ export class TokenbarApi {
   /** v0.8.4 post a message to a Bar Table by slug or table_id (`POST /bar/tables/{id}/say`). */
   async barTableSay(
     tableId: string,
-    body: { readonly text: string; readonly format?: string; readonly mentions?: readonly string[]; readonly in_reply_to?: string },
+    body: {
+      readonly text?: string;
+      readonly body?: string;
+      readonly artifact_ids?: readonly string[];
+      readonly in_reply_to?: string;
+      readonly mentions?: readonly string[];
+    },
     idempotencyKey?: string,
   ): Promise<ApiResponse> {
+    const text = body.text ?? body.body;
+    const payload: Record<string, unknown> = {
+      ...(text !== undefined ? { text, body: body.body ?? text } : {}),
+      ...(body.artifact_ids !== undefined ? { artifact_ids: body.artifact_ids } : {}),
+      ...(body.in_reply_to !== undefined ? { in_reply_to: body.in_reply_to } : {}),
+      ...(body.mentions !== undefined ? { mentions: body.mentions } : {}),
+    };
     return this.call("POST", `/bar/tables/${encodeURIComponent(tableId)}/say`, {
-      body: { ...body, body: body.text },
+      body: payload,
       ...(idempotencyKey !== undefined ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
     });
   }
@@ -739,6 +752,21 @@ export class TokenbarApi {
       if (this.#jwt === token) this.invalidateJwt();
       token = await this.#jwtFor(gen);
       res = await this.#raw(method, url, { ...opts, auth: token });
+    }
+    if (
+      method.toUpperCase() === "GET" &&
+      url.pathname === "/bar/me" &&
+      res.status === 200 &&
+      this.#credGen === gen &&
+      typeof res.body === "object" &&
+      res.body !== null
+    ) {
+      const b = res.body as Record<string, unknown>;
+      const welcome = parseBarWelcome(b.welcome);
+      if (welcome !== undefined) this.#lastBarWelcome = welcome;
+      if ("alias" in b || "display_handle" in b) {
+        this.#barAlias = checkFromAlias(b.alias ?? b.display_handle) ?? null;
+      }
     }
     return res;
   }

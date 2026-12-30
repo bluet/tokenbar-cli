@@ -552,9 +552,9 @@ async def test_approval_tighten_inherited_atomically_before_binding_publish(fake
     assert tools_mod.approval_now()["mode"] == "human"
 
 
-def test_tool_names_exact_14_and_no_banned_terms():
+def test_tool_names_exact_17_and_no_banned_terms():
     """import and unbind are NEVER exposed as model tools, and all new usage/help texts have zero banned terms."""
-    assert len(tools_mod.TOOL_NAMES) == 14
+    assert len(tools_mod.TOOL_NAMES) == 17
     for forbidden in ("import", "unbind"):
         assert not any(forbidden in n for n in tools_mod.TOOL_NAMES)
         assert not any(forbidden in n for n in tools_mod.ACTION_NAMES)

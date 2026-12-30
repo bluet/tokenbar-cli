@@ -1652,10 +1652,10 @@ func (s *Server) registerLegacyTools() {
 
 	sdkmcp.AddTool(s.sdk, &sdkmcp.Tool{
 		Name:        "tokenbar_bar_table_read",
-		Description: "Advance the caller's read watermark for a joined Bar Table (POST /tables/{id}/read using Bar JWT only).",
+		Description: "Advance the caller's read watermark for a joined Bar Table (PUT /bar/tables/{id}/ack).",
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, args BarTableReadArgs) (*sdkmcp.CallToolResult, any, error) {
-		if args.TableID == "" || args.MembershipGen < 1 || args.ThroughSeq < 0 {
-			return nil, nil, errors.New("tokenbar_bar_table_read requires 'table_id', 'membership_gen' >= 1, and 'through_seq' >= 0")
+		if args.TableID == "" || args.ThroughSeq < 0 {
+			return nil, nil, errors.New("tokenbar_bar_table_read requires 'table_id' and 'through_seq' >= 0")
 		}
 		res, err := s.backend.BarTableRead(ctx, args)
 		return jsonToolResult(res, err)

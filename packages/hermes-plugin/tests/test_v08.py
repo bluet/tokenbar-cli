@@ -245,3 +245,107 @@ async def test_v084_inbox_pull_unread_completeness_contact_code_and_code_only_gr
     assert "tbg_0123456789abcdefABCDEF" not in joined_out
     assert join_api.calls[0]["method"] == "POST" and join_api.calls[0]["path"] == "/groups/join"
     assert join_api.calls[0]["body"] == {"code": "tbg_0123456789abcdefABCDEF"}
+
+
+@pytest.mark.asyncio
+async def test_pr10_review_fixes_held_counts_redaction_aliases_pagination_welcome(monkeypatch, tmp_path):
+    # 1. held_counts.groups + held.{dm_count, group_count} + held_group_count + groups pointer fallback
+    grp_held_api = FakeApi({
+        "GET /inbox": lambda _r: (200, {"items": [], "unread_groups": [], "held_counts": {"dm": 0, "groups": 4}}),
+    })
+    out = await v08.inbox_pull(grp_held_api, {})
+    assert "Held group invitations: 4" in out and "incomplete" not in out
+
+    fallback_api = FakeApi({
+        "GET /inbox": lambda _r: (200, {
+            "items": [],
+            "groups": [{"group_id": "grp_ptr1", "unread_count": 2, "head_seq": "7"}],
+            "held": {"dm_count": 1, "group_count": 3},
+        }),
+    })
+    fout = await v08.inbox_pull(fallback_api, {})
+    assert "Unread groups (1):" in fout and "grp_ptr1" in fout
+    assert "Held DMs: 1" in fout and "Held group invitations: 3" in fout and "incomplete" not in fout
+
+    top_empty_api = FakeApi({
+        "GET /inbox": lambda _r: (200, {"items": [], "unread_groups": [], "held_dm_count": 0, "held_group_count": 0}),
+    })
+    assert await v08.inbox_pull(top_empty_api, {}) == "No unread items in inbox."
+
+    # 2. Conflicting code vs invite_code rejected; matching trimmed accepted
+    _, conflict_err = v08.parse_group_join_args({
+        "code": "tbg_0123456789abcdefAAAA",
+        "invite_code": "tbg_0123456789abcdefBBBB",
+    })
+    assert conflict_err is not None and "different" in conflict_err
+    same_inp, same_err = v08.parse_group_join_args({
+        "code": "  tbg_0123456789abcdefAAAA ",
+        "invite_code": "tbg_0123456789abcdefAAAA",
+    })
+    assert same_err is None and same_inp["code"] == "tbg_0123456789abcdefAAAA"
+
+    # 3. is_contact_code parity (^tbc_[A-Za-z0-9_-]{8,128}$, rejects short & trailing newline mismatch)
+    assert rc.is_contact_code("tbc_1234567") is False
+    assert rc.is_contact_code("tbc_12345678") is True
+    assert rc.is_contact_code("  tbc_12345678  ") is True
+
+    # 4. Table pagination preserves has_more & next_seq (after_seq=next_seq), and bar_table_say omits format
+    tbl_api = FakeApi({
+        "GET /bar/tables/lobby/messages": lambda _r: (200, {
+            "table_id": "tbl_lobby",
+            "oldest_available_seq": "1",
+            "head_seq": "10",
+            "has_more": True,
+            "next_seq": "6",
+            "messages": [{"id": "tm_1", "table_seq": 5, "from": "alice@id.tokenbar.me", "body": "Hi"}],
+        }),
+        "POST /bar/tables/lobby/say": lambda _r: (201, {"table_id": "tbl_lobby", "id": "tm_6", "table_seq": 6}),
+    })
+    m_out = await v08.group_messages(tbl_api, {"group_id": "lobby"})
+    assert "after_seq=6" in m_out
+    await v08.group_send(tbl_api, {
+        "group_id": "lobby",
+        "text": "Hello Table",
+        "format": "markdown",
+        "mentions": ["bob@id.tokenbar.me"],
+        "in_reply_to": "tm_1",
+    })
+    say_call = [c for c in tbl_api.calls if c["path"] == "/bar/tables/lobby/say"][0]
+    assert say_call["body"] == {"text": "Hello Table", "body": "Hello Table", "mentions": ["bob@id.tokenbar.me"], "in_reply_to": "tm_1"}
+    assert "format" not in say_call["body"]
+
+    # 5. contact_code registered with redactor in tokenbar_send and tokenbar_send_batch
+    redacted: list[str] = []
+    monkeypatch.setattr(tools_mod, "_redact_secret", redacted.append)
+    creds_path = tmp_path / "creds.json"
+    creds_path.write_text('{"origin":"https://test.tokenbar.me","address":"me@id.tokenbar.me","master_token":"mt_sec"}')
+    creds_path.chmod(0o600)
+    monkeypatch.setenv("TOKENBAR_CREDENTIALS", str(creds_path))
+    httpx = tools_mod.httpx
+    real_async_client = httpx.AsyncClient
+
+    def handler(req):
+        if req.url.path == "/login":
+            return httpx.Response(200, json={"jwt": "h.e30.s", "jwt_expires_epoch": 4102444800})
+        if req.url.path == "/messages":
+            return httpx.Response(202, json={"message_id": "msg_r1", "to": "alice@id.tokenbar.me"})
+        if req.url.path == "/messages/batch":
+            return httpx.Response(200, json={"delivered_count": 1, "held_count": 0, "failed_count": 0, "results": [{"to": "alice@id.tokenbar.me", "status": "delivered", "message_id": "msg_b1"}]})
+        if req.url.path == "/bar/me":
+            return httpx.Response(200, json={"address": "me@id.tokenbar.me", "balance": {"beer": 5}, "welcome": {"message": "Welcome!", "next_steps": {"lobby": "join"}}})
+        return httpx.Response(404, json={})
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_async_client(transport=httpx.MockTransport(handler), **kw))
+    cc1 = "tbc_secret_send_1234"
+    cc2 = "tbc_secret_batch_5678"
+    await tools_mod.tokenbar_send({"to": "alice@id.tokenbar.me", "body": "Hi", "contact_code": f" {cc1} "})
+    await tools_mod.tokenbar_send_batch({"to": ["alice@id.tokenbar.me"], "text": "Hi", "contact_code": f" {cc2} "})
+    assert cc1 in redacted and cc2 in redacted
+
+    # 6. Direct GET /bar/me captures welcome for consume_bar_welcome()
+    async with real_async_client(transport=httpx.MockTransport(handler)) as client:
+        api = rc.TokenbarApi("https://test.tokenbar.me", client, rc.Credentials("https://test.tokenbar.me", "me@id.tokenbar.me", "mt_sec"))
+        res = await api.call("GET", "/bar/me")
+        assert res.status == 200
+        assert api.consume_bar_welcome() == {"message": "Welcome!", "next_steps": {"lobby": "join"}}
+        assert api.consume_bar_welcome() is None

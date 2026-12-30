@@ -26,7 +26,7 @@ export interface V08Answer {
 
 const SAFE_ID_RE = /^[A-Za-z0-9:._-]{1,128}$/;
 const SAFE_CURSOR_RE = /^[A-Za-z0-9._~=-]{1,1024}$/;
-export const CONTACT_CODE_RE = /^tbc_[A-Za-z0-9_-]{6,128}$/;
+export const CONTACT_CODE_RE = /^tbc_[A-Za-z0-9_-]{8,128}$/;
 const CONTACT_POLICIES = ["accept", "hold", "refuse"] as const;
 const ON_SEND_MODES = ["reply_grant", "add_contact", "none"] as const;
 
@@ -90,28 +90,52 @@ export async function inboxPull(api: TokenbarApi, input: InboxPullInput = {}): P
   const hasItemsField = Array.isArray(b.items) || Array.isArray(b.messages);
   const raw = Array.isArray(b.items) ? b.items : Array.isArray(b.messages) ? b.messages : [];
   const items = raw.filter((item: unknown) => typeof item === "object" && item !== null);
-  const hasUnreadGroupsField = Array.isArray(b.unread_groups) || Array.isArray(b.group_pointers);
+  const hasUnreadGroupsField =
+    Array.isArray(b.unread_groups) || Array.isArray(b.group_pointers) || Array.isArray(b.groups);
   const rawUnreadGroups = Array.isArray(b.unread_groups)
     ? b.unread_groups
     : Array.isArray(b.group_pointers)
       ? b.group_pointers
-      : [];
+      : Array.isArray(b.groups)
+        ? b.groups
+        : [];
   const unreadGroups = rawUnreadGroups.filter((g: unknown) => typeof g === "object" && g !== null);
 
   const hc = typeof b.held_counts === "object" && b.held_counts !== null && !Array.isArray(b.held_counts)
     ? (b.held_counts as Record<string, unknown>)
     : null;
-  const heldDm = nonNegInt(hc?.dm ?? hc?.dms ?? b.held_dm_count);
-  const heldGroupInvites = nonNegInt(hc?.group_invites ?? hc?.groups ?? b.held_group_invites_count);
-  const heldDmCapped = hc?.dm_capped === true;
-  const heldGroupCapped = hc?.group_invites_capped === true;
-  let extraHeldNonZero = false;
-  if (hc !== null) {
-    for (const [k, v] of Object.entries(hc)) {
-      if (k === "dm" || k === "dms" || k === "group_invites" || k === "groups") continue;
-      if (typeof v === "number" && Number.isSafeInteger(v) && v > 0) extraHeldNonZero = true;
+  const heldObj = typeof b.held === "object" && b.held !== null && !Array.isArray(b.held)
+    ? (b.held as Record<string, unknown>)
+    : null;
+  const heldDm = nonNegInt(
+    hc?.dm ?? hc?.dms ?? hc?.dm_count ?? heldObj?.dm_count ?? heldObj?.dm ?? heldObj?.dms ?? b.held_dm_count,
+  );
+  const heldGroupInvites = nonNegInt(
+    hc?.groups ??
+      hc?.group_invites ??
+      hc?.group_count ??
+      heldObj?.group_count ??
+      heldObj?.groups ??
+      heldObj?.group_invites ??
+      b.held_group_count ??
+      b.held_group_invites_count,
+  );
+  const heldDmCapped = hc?.dm_capped === true || heldObj?.dm_capped === true;
+  const heldGroupCapped =
+    hc?.groups_capped === true ||
+    hc?.group_invites_capped === true ||
+    heldObj?.groups_capped === true ||
+    heldObj?.group_invites_capped === true;
+  const knownHeldKeys = new Set(["dm", "dms", "dm_count", "groups", "group_invites", "group_count"]);
+  const extraHeldEntries: Array<[string, number]> = [];
+  for (const src of [hc, heldObj]) {
+    if (src === null) continue;
+    for (const [k, v] of Object.entries(src)) {
+      if (knownHeldKeys.has(k)) continue;
+      if (typeof v === "number" && Number.isSafeInteger(v) && v > 0) extraHeldEntries.push([k, v]);
     }
   }
+  const extraHeldNonZero = extraHeldEntries.length > 0;
   const heldCountsExplicitZero =
     heldDm === 0 && heldGroupInvites === 0 && !heldDmCapped && !heldGroupCapped && !extraHeldNonZero;
   const hasNonZeroHeld =
@@ -124,11 +148,11 @@ export async function inboxPull(api: TokenbarApi, input: InboxPullInput = {}): P
   const missingFields: string[] = [];
   if (!hasItemsField) missingFields.push("items");
   if (!hasUnreadGroupsField) missingFields.push("unread_groups");
-  if (hc === null && heldDm === null && heldGroupInvites === null) {
+  if (hc === null && heldObj === null && heldDm === null && heldGroupInvites === null) {
     missingFields.push("held_counts");
   } else {
     if (heldDm === null) missingFields.push("held_counts.dm");
-    if (heldGroupInvites === null) missingFields.push("held_counts.group_invites");
+    if (heldGroupInvites === null) missingFields.push("held_counts.groups");
   }
 
   const nextCursor = typeof b.next_cursor === "string" && b.next_cursor.length > 0 ? b.next_cursor : null;
@@ -240,12 +264,9 @@ export async function inboxPull(api: TokenbarApi, input: InboxPullInput = {}): P
       const countText = heldGroupInvites !== null ? `${heldGroupInvites}${heldGroupCapped ? "+" : ""}` : "unknown+";
       heldLines.push(`- Held group invitations: ${countText}. Next step: inspect with tokenbar_groups {action: "held"}.`);
     }
-    if (extraHeldNonZero && hc !== null) {
-      for (const [k, v] of Object.entries(hc)) {
-        if (k === "dm" || k === "dms" || k === "group_invites" || k === "groups") continue;
-        if (typeof v === "number" && Number.isSafeInteger(v) && v > 0) {
-          heldLines.push(`- Held ${s(k, 40)}: ${v}. Next step: inspect held queues with tokenbar_inbox {action: "held_list"} or tokenbar_groups {action: "held"}.`);
-        }
+    if (extraHeldNonZero) {
+      for (const [k, v] of extraHeldEntries) {
+        heldLines.push(`- Held ${s(k, 40)}: ${v}. Next step: inspect held queues with tokenbar_inbox {action: "held_list"} or tokenbar_groups {action: "held"}.`);
       }
     }
     sections.push(`Held queues:\n${heldLines.join("\n")}`);

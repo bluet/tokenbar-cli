@@ -49,7 +49,10 @@ const MAIN_CTX = { messageChannel: "telegram", sessionKey: "agent:main:main" } a
 const PEER_CTX = { messageChannel: "tokenbar", sessionKey: "agent:main:tokenbar:default:direct:bold-eagle-7@tokenbar.me" } as never;
 const textOf = (r: { content: unknown[] }) => (r.content[0] as { text: string }).text;
 const outsideWrappers = (t: string) => t.replace(/<untrusted_tokenbar_message[^>]*>[\s\S]*?<\/untrusted_tokenbar_message>/g, "");
-const couponCalls = (s: FakeTokenbar) => s.routeCalls.filter((c) => c.path.startsWith("/bar/coupons") || c.path === "/bar/me/coupons").map((c) => `${c.method} ${c.path}`);
+const couponCalls = (s: FakeTokenbar) =>
+  s.routeCalls
+    .filter((c) => c.path.startsWith("/bar/coupons") || c.path === "/bar/me/coupons" || c.path.startsWith("/coupons") || c.path === "/me/coupons")
+    .map((c) => `${c.method} ${c.path}`);
 
 describe("coupon tools: where they exist", () => {
   it("both exist in the main session with the shared schemas, and never inside a Tokenbar peer's session", async () => {

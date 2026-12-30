@@ -871,7 +871,17 @@ func WrapUntrustedBarMe(m BarMeResponse) string {
 // Always renders pure Bar Table identity (slug + table_id) and NEVER exposes group_id.
 func WrapUntrustedTable(t BarTableCard) string {
 	slug := t.ResolvedSlug()
+	if strings.HasPrefix(slug, "grp_") {
+		slug = ""
+	}
 	tableID := t.ResolvedTableID()
+	if strings.HasPrefix(tableID, "grp_") {
+		tableID = ""
+	}
+	rawTableID := t.TableID
+	if strings.HasPrefix(rawTableID, "grp_") {
+		rawTableID = ""
+	}
 	attrs := []string{
 		`kind="table"`,
 	}
@@ -880,8 +890,8 @@ func WrapUntrustedTable(t BarTableCard) string {
 	}
 	if tableID != "" && tableID != slug {
 		attrs = append(attrs, fmt.Sprintf(`table_id="%s"`, Attr(tableID)))
-	} else if t.TableID != "" {
-		attrs = append(attrs, fmt.Sprintf(`table_id="%s"`, Attr(t.TableID)))
+	} else if rawTableID != "" {
+		attrs = append(attrs, fmt.Sprintf(`table_id="%s"`, Attr(rawTableID)))
 	}
 	idVal := slug
 	if idVal == "" {

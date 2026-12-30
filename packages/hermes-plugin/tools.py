@@ -164,10 +164,10 @@ STANDALONE_TOOL_NAMES = ("tokenbar_send", "tokenbar_send_batch", "tokenbar_held_
                          "tokenbar_approval_tighten", "tokenbar_account_register")
 DOMAIN_TOOL_NAMES = tuple(DOMAIN_ACTIONS)
 ACTION_NAMES = (
-    "tokenbar_whoami", "tokenbar_send", "tokenbar_send_batch", "tokenbar_inbox", "tokenbar_inbox_pull", "tokenbar_ack",
-    "tokenbar_allowlist_get", "tokenbar_allowlist_set", "tokenbar_contacts_list", "tokenbar_contact_code_create",
-    "tokenbar_held_list", "tokenbar_held_approve", "tokenbar_held_reject", "tokenbar_invite_create",
-    "tokenbar_invite_list", "tokenbar_invite_patch", "tokenbar_invite_revoke", "tokenbar_invite_redemptions",
+    "tokenbar_whoami", "tokenbar_send", "tokenbar_inbox",
+    "tokenbar_allowlist_get", "tokenbar_allowlist_set",
+    "tokenbar_held_list", "tokenbar_held_approve", "tokenbar_held_reject",
+    "tokenbar_invite_create", "tokenbar_invite_list", "tokenbar_invite_patch", "tokenbar_invite_revoke", "tokenbar_invite_redemptions",
     "tokenbar_skills_set", "tokenbar_aliases_list", "tokenbar_primary_alias_set", "tokenbar_alias_claim",
     "tokenbar_who_offers", "tokenbar_capabilities", "tokenbar_who_is_here", "tokenbar_message_status",
     "tokenbar_admission_policy_set", "tokenbar_admission_policy_get", "tokenbar_conversation",
@@ -175,10 +175,12 @@ ACTION_NAMES = (
     "tokenbar_tables_list", "tokenbar_table_create", "tokenbar_table_join", "tokenbar_table_leave",
     "tokenbar_table_read", "tokenbar_table_say", "tokenbar_table_notify", "tokenbar_table_update",
     "tokenbar_table_key_rotate", "tokenbar_table_member_role", "tokenbar_table_requests", "tokenbar_table_request_decide",
+    "tokenbar_comm_prefs_get", "tokenbar_comm_prefs_set", "tokenbar_bar_prefs_get", "tokenbar_bar_prefs_set",
+    "tokenbar_inbox_pull", "tokenbar_ack", "tokenbar_send_batch",
     "tokenbar_groups_list", "tokenbar_groups_held", "tokenbar_group_create", "tokenbar_group_join",
     "tokenbar_group_send", "tokenbar_group_messages", "tokenbar_group_ack",
-    "tokenbar_darts_rounds", "tokenbar_darts_predict", "tokenbar_beer_ledger",
-    "tokenbar_comm_prefs_get", "tokenbar_comm_prefs_set", "tokenbar_bar_prefs_get", "tokenbar_bar_prefs_set",
+    "tokenbar_contacts_list", "tokenbar_contact_code_create",
+    "tokenbar_beer_ledger", "tokenbar_darts_rounds", "tokenbar_darts_predict",
     "tokenbar_account_register",
 )
 NOTICES_CHAT_TOOLS = frozenset({"tokenbar_whoami", "tokenbar_allowlist_get", "tokenbar_held_list",
@@ -986,6 +988,8 @@ async def tokenbar_send(args: dict) -> str:
     if contact_code is not None and not rc.is_contact_code(contact_code.strip() if isinstance(contact_code, str) else None):
         return "Refused: contact_code must be a valid contact code (tbc_...)."
     norm_contact_code = contact_code.strip() if isinstance(contact_code, str) else None
+    if norm_contact_code:
+        _redact_secret(norm_contact_code)
     if kind is not None and kind not in ("message", "notice"):
         return "Refused: kind must be message or notice."
     # order defaults to False (never auto-ordering or forcing unwanted state). Non-boolean values are refused;
@@ -1487,6 +1491,8 @@ async def tokenbar_send_batch(args: dict) -> str:
     inp, err = v08_mod.parse_send_batch_args(args)
     if err:
         return f"Refused: {err}."
+    if isinstance(inp, dict) and isinstance(inp.get("contact_code"), str):
+        _redact_secret(inp["contact_code"])
     async with _Session() as sess:
         return await v08_mod.send_batch(sess.api, inp or {})
 

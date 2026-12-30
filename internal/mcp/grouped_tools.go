@@ -98,7 +98,7 @@ type TablesToolArgs struct {
 	Title          string         `json:"title,omitempty" jsonschema:"For create: Table title (1..120 chars)."`
 	Topic          string         `json:"topic,omitempty" jsonschema:"For create: Table topic (1..500 chars)."`
 	JoinMode       string         `json:"join_mode,omitempty" jsonschema:"For create: open or invite (default open)."`
-	Visibility     string         `json:"visibility,omitempty" jsonschema:"For create: public or private (default public)."`
+	Visibility     string         `json:"visibility,omitempty" jsonschema:"For create: public only (Bar Tables are always public; use private groups for private conversations)."`
 	JoinPolicy     string         `json:"join_policy,omitempty" jsonschema:"For create: open, approval, or closed (default open)."`
 	RequireKey     bool           `json:"require_key,omitempty" jsonschema:"For create: require a one-time join key."`
 	Banner         *string        `json:"banner,omitempty" jsonschema:"For create: optional Table banner (<= 2000 chars)."`

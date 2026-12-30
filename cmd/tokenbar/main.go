@@ -59,15 +59,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = cmdVersion(rest, stdout, stderr)
 	case "help", "-h", "--help":
 		if cmd == "help" {
+			leading, helpTail := splitLeadingGlobalFlags(rest)
 			var targets []string
-			for _, a := range rest {
+			for _, a := range helpTail {
 				if a == "--" || strings.HasPrefix(a, "-") {
 					break
 				}
 				targets = append(targets, a)
 			}
 			if len(targets) > 0 && targets[0] != "help" {
-				forwarded := make([]string, 0, len(targets)+1)
+				forwarded := make([]string, 0, len(leading)+len(targets)+1)
+				forwarded = append(forwarded, leading...)
 				forwarded = append(forwarded, targets...)
 				forwarded = append(forwarded, "--help")
 				return run(forwarded, stdin, stdout, stderr)

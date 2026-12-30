@@ -115,31 +115,64 @@ async def inbox_pull(api: TokenbarApi, inp: dict[str, Any]) -> str:
     raw = b.get("items") if isinstance(b.get("items"), list) else (b.get("messages") if isinstance(b.get("messages"), list) else [])
     items = [item for item in raw if isinstance(item, dict)]
 
-    has_unread_groups_field = isinstance(b.get("unread_groups"), list) or isinstance(b.get("group_pointers"), list)
+    has_unread_groups_field = (
+        isinstance(b.get("unread_groups"), list)
+        or isinstance(b.get("group_pointers"), list)
+        or isinstance(b.get("groups"), list)
+    )
     raw_unread_groups = (
         b.get("unread_groups") if isinstance(b.get("unread_groups"), list)
-        else (b.get("group_pointers") if isinstance(b.get("group_pointers"), list) else [])
+        else (
+            b.get("group_pointers") if isinstance(b.get("group_pointers"), list)
+            else (b.get("groups") if isinstance(b.get("groups"), list) else [])
+        )
     )
     unread_groups = [g for g in raw_unread_groups if isinstance(g, dict)]
 
     hc = b.get("held_counts") if isinstance(b.get("held_counts"), dict) else None
-    held_dm = _non_neg_int(
-        hc.get("dm") if hc and "dm" in hc else (hc.get("dms") if hc and "dms" in hc else b.get("held_dm_count"))
+    held_obj = b.get("held") if isinstance(b.get("held"), dict) else None
+
+    def _first_present(sources: list[Any]) -> Any:
+        for val in sources:
+            if val is not None:
+                return val
+        return None
+
+    held_dm = _non_neg_int(_first_present([
+        hc.get("dm") if hc else None,
+        hc.get("dms") if hc else None,
+        hc.get("dm_count") if hc else None,
+        held_obj.get("dm_count") if held_obj else None,
+        held_obj.get("dm") if held_obj else None,
+        held_obj.get("dms") if held_obj else None,
+        b.get("held_dm_count"),
+    ]))
+    held_group_invites = _non_neg_int(_first_present([
+        hc.get("groups") if hc else None,
+        hc.get("group_invites") if hc else None,
+        hc.get("group_count") if hc else None,
+        held_obj.get("group_count") if held_obj else None,
+        held_obj.get("groups") if held_obj else None,
+        held_obj.get("group_invites") if held_obj else None,
+        b.get("held_group_count"),
+        b.get("held_group_invites_count"),
+    ]))
+    held_dm_capped = bool((hc and hc.get("dm_capped") is True) or (held_obj and held_obj.get("dm_capped") is True))
+    held_group_capped = bool(
+        (hc and (hc.get("groups_capped") is True or hc.get("group_invites_capped") is True))
+        or (held_obj and (held_obj.get("groups_capped") is True or held_obj.get("group_invites_capped") is True))
     )
-    held_group_invites = _non_neg_int(
-        hc.get("group_invites") if hc and "group_invites" in hc else (
-            hc.get("groups") if hc and "groups" in hc else b.get("held_group_invites_count")
-        )
-    )
-    held_dm_capped = bool(hc and hc.get("dm_capped") is True)
-    held_group_capped = bool(hc and hc.get("group_invites_capped") is True)
-    extra_held_non_zero = False
-    if hc is not None:
-        for k, v in hc.items():
-            if k in ("dm", "dms", "group_invites", "groups"):
+    known_held_keys = {"dm", "dms", "dm_count", "groups", "group_invites", "group_count"}
+    extra_held_entries: list[tuple[str, int]] = []
+    for src in (hc, held_obj):
+        if src is None:
+            continue
+        for k, v in src.items():
+            if k in known_held_keys:
                 continue
             if _is_int(v) and v > 0:
-                extra_held_non_zero = True
+                extra_held_entries.append((k, v))
+    extra_held_non_zero = bool(extra_held_entries)
 
     held_counts_explicit_zero = (
         held_dm == 0
@@ -161,13 +194,13 @@ async def inbox_pull(api: TokenbarApi, inp: dict[str, Any]) -> str:
         missing_fields.append("items")
     if not has_unread_groups_field:
         missing_fields.append("unread_groups")
-    if hc is None and held_dm is None and held_group_invites is None:
+    if hc is None and held_obj is None and held_dm is None and held_group_invites is None:
         missing_fields.append("held_counts")
     else:
         if held_dm is None:
             missing_fields.append("held_counts.dm")
         if held_group_invites is None:
-            missing_fields.append("held_counts.group_invites")
+            missing_fields.append("held_counts.groups")
 
     next_cursor = b.get("next_cursor") if isinstance(b.get("next_cursor"), str) and b.get("next_cursor") else None
     if (
@@ -274,14 +307,11 @@ async def inbox_pull(api: TokenbarApi, inp: dict[str, Any]) -> str:
         if (held_group_invites is not None and held_group_invites > 0) or held_group_capped:
             count_text = f"{held_group_invites}{'+' if held_group_capped else ''}" if held_group_invites is not None else "unknown+"
             held_lines.append(f'- Held group invitations: {count_text}. Next step: inspect with tokenbar_groups {{action: "held"}}.')
-        if extra_held_non_zero and hc is not None:
-            for k, v in hc.items():
-                if k in ("dm", "dms", "group_invites", "groups"):
-                    continue
-                if _is_int(v) and v > 0:
-                    held_lines.append(
-                        f'- Held {_s(k, 40)}: {v}. Next step: inspect held queues with tokenbar_inbox {{action: "held_list"}} or tokenbar_groups {{action: "held"}}.'
-                    )
+        if extra_held_non_zero:
+            for k, v in extra_held_entries:
+                held_lines.append(
+                    f'- Held {_s(k, 40)}: {v}. Next step: inspect held queues with tokenbar_inbox {{action: "held_list"}} or tokenbar_groups {{action: "held"}}.'
+                )
         sections.append("Held queues:\n" + "\n".join(held_lines))
 
     if missing_fields:
@@ -526,11 +556,23 @@ def parse_group_join_args(args: dict) -> tuple[Optional[dict[str, Any]], Optiona
         if gid is None:
             return None, "group_id must be 1-64 letters, digits, underscores or hyphens"
         out["group_id"] = gid
-    raw_code = args.get("code") if args.get("code") is not None else args.get("invite_code")
-    if raw_code is not None:
-        code = raw_code.strip() if isinstance(raw_code, str) else ""
-        if not GROUP_CODE_RE.match(code):
-            return None, "code/invite_code must be a valid group invite code (tbg_...)"
+    raw_code = args.get("code")
+    raw_invite_code = args.get("invite_code")
+    has_code = raw_code is not None and (not isinstance(raw_code, str) or raw_code.strip() != "")
+    has_invite_code = raw_invite_code is not None and (not isinstance(raw_invite_code, str) or raw_invite_code.strip() != "")
+    code: Optional[str] = None
+    if has_code:
+        if not isinstance(raw_code, str) or not GROUP_CODE_RE.fullmatch(raw_code.strip()):
+            return None, "code must be a valid group invite code (tbg_...)"
+        code = raw_code.strip()
+    if has_invite_code:
+        if not isinstance(raw_invite_code, str) or not GROUP_CODE_RE.fullmatch(raw_invite_code.strip()):
+            return None, "invite_code must be a valid group invite code (tbg_...)"
+        trimmed = raw_invite_code.strip()
+        if code is not None and code != trimmed:
+            return None, "pass either code or invite_code, not both with different values"
+        code = trimmed
+    if code is not None:
         out["code"] = code
         out["invite_code"] = code
     if "group_id" not in out and "code" not in out:
@@ -619,7 +661,8 @@ async def group_send(api: TokenbarApi, inp: dict[str, Any]) -> str:
         endpoint = f"POST /groups/{raw_id}/messages"
         kind_label = "group"
     else:
-        res = await api.bar_table_say(raw_id, payload, idempotency_key=idem)
+        table_payload = {k: v for k, v in payload.items() if k in ("text", "body", "artifact_ids", "in_reply_to", "mentions")}
+        res = await api.bar_table_say(raw_id, table_payload, idempotency_key=idem)
         endpoint = f"POST /bar/tables/{raw_id}/say"
         kind_label = "table"
     b = res.body if isinstance(res.body, dict) else {}
@@ -680,6 +723,8 @@ async def group_messages(api: TokenbarApi, inp: dict[str, Any]) -> str:
     oldest = str(b["oldest_available_seq"]) if b.get("oldest_available_seq") is not None else "?"
     head = str(b["head_seq"]) if b.get("head_seq") is not None else "?"
     next_cursor = b.get("next_cursor") if isinstance(b.get("next_cursor"), str) and b.get("next_cursor") else None
+    has_more = b.get("has_more") if isinstance(b.get("has_more"), bool) else None
+    next_seq = _seq_of(b.get("next_seq"))
     if not items:
         return f"No messages in {kind_label} {target_id} for this range (oldest_available_seq: {oldest}, head_seq: {head})."
     blocks: list[str] = []
@@ -710,7 +755,16 @@ async def group_messages(api: TokenbarApi, inp: dict[str, Any]) -> str:
                 table_id=target_id,
             )
         )
-    tail = f'\n\nMore messages available: cursor "{next_cursor}".' if next_cursor else ""
+    if next_cursor is not None:
+        tail = f'\n\nMore messages available: cursor "{next_cursor}".'
+    elif has_more is True and next_seq is not None:
+        tail = f"\n\nMore messages available: pass after_seq={next_seq}."
+    elif has_more is True:
+        tail = "\n\nMore messages available."
+    elif has_more is None and next_seq is not None:
+        tail = f"\n\nMore messages available: pass after_seq={next_seq}."
+    else:
+        tail = ""
     return f"{len(items)} message(s) in {kind_label} {target_id} (oldest_available_seq: {oldest}, head_seq: {head}). {UNTRUSTED_PREAMBLE}\n\n" + "\n\n".join(blocks) + tail
 
 

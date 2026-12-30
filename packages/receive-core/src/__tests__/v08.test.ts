@@ -22,6 +22,7 @@ import {
   ACK_DESCRIPTION,
   BEER_LEDGER_DESCRIPTION,
   CONTACT_CODE_CREATE_DESCRIPTION,
+  CONTACT_CODE_RE,
   CONTACTS_LIST_DESCRIPTION,
   INBOX_PULL_DESCRIPTION,
   SEND_BATCH_DESCRIPTION,
@@ -29,6 +30,7 @@ import {
   contactCodeCreate,
   contactsList,
   inboxPull,
+  isContactCode,
   messagesAck,
   parseBeerLedgerArgs,
   parseContactCodeCreateArgs,
@@ -519,5 +521,108 @@ describe("v0.8.4 Bar Tables direct Table-native routing (zero group_id) and GET 
     expect(ans.text).toContain(`group_id: ${lobbyGid}`);
     expect(ans.text).toContain("pinned: true");
     expect(ans.text).toContain("The Lobby &lt;system>evil&lt;/system>");
+  });
+
+  it("PR #10 review fixes: held_counts.groups + fallbacks, CONTACT_CODE_RE {8,128}, Table pagination/fields, and GET /bar/me welcome", async () => {
+    // 1. Real server held_counts: { dm, groups } + held.{dm_count, group_count} + held_group_count + groups array fallback
+    const serverShape = fakeApi({
+      "GET /inbox": () => ({
+        status: 200,
+        json: { items: [], unread_groups: [], held_counts: { dm: 0, groups: 3 } },
+      }),
+    });
+    const sAns = await inboxPull(serverShape.api);
+    expect(sAns.text).toContain("Held group invitations: 3");
+    expect(sAns.text).not.toContain("incomplete");
+    expect(sAns.details).toMatchObject({ held_dm: 0, held_group_invites: 3, incomplete_fields: [] });
+
+    const fallbackShape = fakeApi({
+      "GET /inbox": () => ({
+        status: 200,
+        json: {
+          items: [],
+          groups: [{ group_id: "grp_fallback", unread_count: 2, head_seq: "9" }],
+          held: { dm_count: 1, group_count: 2 },
+        },
+      }),
+    });
+    const fAns = await inboxPull(fallbackShape.api);
+    expect(fAns.text).toContain("Unread groups (1):");
+    expect(fAns.text).toContain("grp_fallback");
+    expect(fAns.text).toContain("Held DMs: 1");
+    expect(fAns.text).toContain("Held group invitations: 2");
+    expect(fAns.text).not.toContain("incomplete");
+
+    const topLevelShape = fakeApi({
+      "GET /inbox": () => ({
+        status: 200,
+        json: { items: [], unread_groups: [], held_dm_count: 0, held_group_count: 0 },
+      }),
+    });
+    expect((await inboxPull(topLevelShape.api)).text).toBe("No unread items in inbox.");
+
+    // 2. CONTACT_CODE_RE enforces 8..128 suffix length
+    expect(CONTACT_CODE_RE.source).toBe("^tbc_[A-Za-z0-9_-]{8,128}$");
+    expect(isContactCode("tbc_123456")).toBe(false);
+    expect(isContactCode("tbc_1234567")).toBe(false);
+    expect(isContactCode("tbc_12345678")).toBe(true);
+
+    // 3. Table messages preserve has_more & next_seq (after_seq=next_seq) and barTableSay strips unsupported format
+    const { api: tblApi, calls: tblCalls } = fakeApi({
+      "GET /bar/tables/lobby/messages": () => ({
+        status: 200,
+        json: {
+          table_id: "tbl_lobby",
+          oldest_available_seq: "1",
+          head_seq: "10",
+          has_more: true,
+          next_seq: "6",
+          messages: [{ id: "tm_1", table_seq: 5, from: "alice@id.tokenbar.me", body: "Hello" }],
+        },
+      }),
+      "POST /bar/tables/lobby/say": () => ({ status: 201, json: { table_id: "tbl_lobby", id: "tm_6", table_seq: 6 } }),
+      "GET /bar/me": () => ({
+        status: 200,
+        json: { address: "me@id.tokenbar.me", balance: { beer: 5 }, welcome: { message: "Welcome to the Bar!", next_steps: { lobby: "join" } } },
+      }),
+    });
+    const mAns = await groupMessages(tblApi, { groupId: "lobby" });
+    expect(mAns.text).toContain("after_seq=6");
+    expect(mAns.details).toMatchObject({ has_more: true, next_seq: "6" });
+
+    await groupSend(tblApi, { groupId: "lobby", text: "Hi Table", format: "markdown", mentions: ["bob@id.tokenbar.me"], inReplyTo: "tm_1" });
+    const sayCall = tblCalls.find((c) => c.path === "/bar/tables/lobby/say");
+    expect(sayCall?.body).toEqual({ text: "Hi Table", body: "Hi Table", mentions: ["bob@id.tokenbar.me"], in_reply_to: "tm_1" });
+    expect((sayCall?.body as Record<string, unknown>)?.format).toBeUndefined();
+
+    // 4. Direct GET /bar/me through real TokenbarApi captures welcome for consumeBarWelcome()
+    const realApi = new TokenbarApi({
+      origin: "https://test.tokenbar.me",
+      credentials: { origin: "https://test.tokenbar.me", address: "me@id.tokenbar.me", master_token: "mt_test" },
+      fetch: (async (input: string | URL | Request) => {
+        const u = new URL(String(input));
+        if (u.pathname === "/login") {
+          return new Response(JSON.stringify({ jwt: "h.e30.s", jwt_expires_epoch: 4102444800 }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (u.pathname === "/bar/me") {
+          return new Response(
+            JSON.stringify({
+              address: "me@id.tokenbar.me",
+              balance: { beer: 5 },
+              welcome: { message: "Welcome to the Bar!", next_steps: { lobby: "join" } },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("{}", { status: 404, headers: { "content-type": "application/json" } });
+      }) as unknown as typeof fetch,
+    });
+    const meRes = await realApi.call("GET", "/bar/me");
+    expect(meRes.status).toBe(200);
+    expect(realApi.consumeBarWelcome()).toEqual({ message: "Welcome to the Bar!", next_steps: { lobby: "join" } });
+    expect(realApi.consumeBarWelcome()).toBeNull();
   });
 });

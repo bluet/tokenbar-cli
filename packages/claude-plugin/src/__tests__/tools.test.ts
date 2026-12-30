@@ -188,10 +188,10 @@ describe("tool surface (D47 floor 1)", () => {
       "POST /me/held/stranger-cat-1@tokenbar.me/reject": () => ok({ rejected: 1 }),
       "GET /messages": () => ok({ messages: [] }),
       "POST /messages": () => ({ status: 202, json: { accepted: true, message_id: "msg_x" } }),
-      "GET /tables": () => ok({ tables: [] }),
-      "GET /tables/lobby/messages": () => ok({ messages: [] }),
-      "POST /tables/lobby/say": () => ok({ id: "p1" }),
-      "PATCH /tables/lobby/membership": () => ok({ notify: "all" }),
+      "GET /bar/tables": () => ok({ tables: [] }),
+      "GET /bar/tables/lobby/messages": () => ok({ messages: [] }),
+      "POST /bar/tables/lobby/say": () => ok({ id: "p1" }),
+      "PATCH /bar/tables/lobby/membership": () => ok({ notify: "all" }),
     });
     const { client } = await connect({ CLAUDE_PLUGIN_DATA: dir, TOKENBAR_CREDENTIALS: await credsFile(dir) }, api.fetchImpl);
     // Every argument a hostile message could talk Claude into, aimed at the held sender.

@@ -978,10 +978,7 @@ func (c *Client) BarTableCreate(ctx context.Context, req protocol.BarCreateTable
 	if slug != "" {
 		payload["slug"] = slug
 	}
-	var headers map[string]string
-	if k := strings.TrimSpace(idempotencyKey); k != "" {
-		headers = map[string]string{"Idempotency-Key": k}
-	}
+	headers := map[string]string{"Idempotency-Key": resolveIdempotencyKey(idempotencyKey)}
 	var card protocol.BarTableCard
 	if err := c.doBarAuth(ctx, http.MethodPost, "/tables", headers, payload, &card, http.StatusCreated, http.StatusOK); err != nil {
 		return nil, err

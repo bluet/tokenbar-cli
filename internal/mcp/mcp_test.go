@@ -877,7 +877,7 @@ func runAll44ToolsRoundTrip(t *testing.T, mcpSrv *mcp.Server, ackedIDs *[]string
 
 	if r, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
 		Name:      "tokenbar_bar_table_read",
-		Arguments: map[string]any{"table_id": "table-calm-owl-1a2b", "membership_gen": 1, "through_seq": 6},
+		Arguments: map[string]any{"table_id": "table-calm-owl-1a2b", "through_seq": 6},
 	}); err != nil || r.IsError || !strings.Contains(firstText(t, r), `"read_seq": 6`) {
 		t.Fatalf("tokenbar_bar_table_read failed: res=%+v err=%v", r, err)
 	}

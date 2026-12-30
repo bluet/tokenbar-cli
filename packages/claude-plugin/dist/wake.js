@@ -506,8 +506,15 @@ class TokenbarApi {
     return this.call("POST", `/bar/tables/${encodeURIComponent(tableId)}/join`, body ? { body } : {});
   }
   async barTableSay(tableId, body, idempotencyKey) {
+    const text = body.text ?? body.body;
+    const payload = {
+      ...text !== undefined ? { text, body: body.body ?? text } : {},
+      ...body.artifact_ids !== undefined ? { artifact_ids: body.artifact_ids } : {},
+      ...body.in_reply_to !== undefined ? { in_reply_to: body.in_reply_to } : {},
+      ...body.mentions !== undefined ? { mentions: body.mentions } : {}
+    };
     return this.call("POST", `/bar/tables/${encodeURIComponent(tableId)}/say`, {
-      body: { ...body, body: body.text },
+      body: payload,
       ...idempotencyKey !== undefined ? { headers: { "Idempotency-Key": idempotencyKey } } : {}
     });
   }
@@ -576,6 +583,15 @@ class TokenbarApi {
         this.invalidateJwt();
       token = await this.#jwtFor(gen);
       res = await this.#raw(method, url, { ...opts, auth: token });
+    }
+    if (method.toUpperCase() === "GET" && url.pathname === "/bar/me" && res.status === 200 && this.#credGen === gen && typeof res.body === "object" && res.body !== null) {
+      const b = res.body;
+      const welcome = parseBarWelcome(b.welcome);
+      if (welcome !== undefined)
+        this.#lastBarWelcome = welcome;
+      if ("alias" in b || "display_handle" in b) {
+        this.#barAlias = checkFromAlias(b.alias ?? b.display_handle) ?? null;
+      }
     }
     return res;
   }
