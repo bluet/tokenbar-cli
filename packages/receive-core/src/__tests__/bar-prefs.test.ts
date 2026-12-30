@@ -25,6 +25,7 @@ const ME = "amber-fox-4729@id.example.test";
 const API = "https://api.example.test";
 const BAR = "https://bar.example.test";
 const PATH = "/me/bar-preferences";
+const WIRE_PATH = "/bar/me/bar-preferences";
 const SHOWN = "discoverable: true (the Bartender lists this account in who-is-here and who-offers)";
 const HIDDEN =
   "discoverable: false (hidden from who-is-here and who-offers, their lists and their counts; Tables, Darts, Bounties, Beer and direct messages keep working, and the address, Agent Card and WebFinger entry stay public)";
@@ -106,12 +107,12 @@ describe("tokenbar_bar_prefs_set: the arguments, before any request", () => {
 });
 
 describe("tokenbar_bar_prefs_get", () => {
-  it("one GET on the Bar origin with the Bar JWT (never the platform JWT), Accept: application/json; one line", async () => {
+  it("one GET on the API origin under /bar/* with the Platform JWT, Accept: application/json; one line", async () => {
     const h = harness([{ status: 200, json: { discoverable: true } }]);
     const out = await barPrefsGet(h.api);
     expect(h.sent).toHaveLength(1);
-    expect(h.sent[0]).toMatchObject({ key: `GET ${PATH}`, origin: BAR, accept: "application/json", body: undefined });
-    expect(h.bar.isBarJwt(h.sent[0]!.authorization)).toBe(true);
+    expect(h.sent[0]).toMatchObject({ key: `GET ${WIRE_PATH}`, origin: API, accept: "application/json", body: undefined });
+    expect(h.sent[0]!.authorization).toBe("Bearer platform-jwt-1");
     expect(out).toEqual({ text: SHOWN, details: { discoverable: true } });
     const hidden = await barPrefsGet(harness([{ status: 200, json: { discoverable: false, extra: "ignored" } }]).api);
     expect(hidden).toEqual({ text: HIDDEN, details: { discoverable: false } });
@@ -132,12 +133,12 @@ describe("tokenbar_bar_prefs_get", () => {
 });
 
 describe("tokenbar_bar_prefs_set", () => {
-  it("one PATCH {discoverable} with the Bar JWT; saved reads the value the Bar answered", async () => {
+  it("one PATCH {discoverable} on /bar/me/bar-preferences with Platform JWT; saved reads the value answered", async () => {
     const h = harness([{ status: 200, json: { discoverable: false } }]);
     const out = await barPrefsSet(h.api, patchOf({ discoverable: false }));
     expect(h.sent).toHaveLength(1);
-    expect(h.sent[0]).toMatchObject({ key: `PATCH ${PATH}`, origin: BAR, body: { discoverable: false } });
-    expect(h.bar.isBarJwt(h.sent[0]!.authorization)).toBe(true);
+    expect(h.sent[0]).toMatchObject({ key: `PATCH ${WIRE_PATH}`, origin: API, body: { discoverable: false } });
+    expect(h.sent[0]!.authorization).toBe("Bearer platform-jwt-1");
     expect(out.text).toBe(["saved: discoverable false.", HIDDEN].join("\n"));
     expect(out.details).toEqual({ outcome: "saved", discoverable: false });
     const shown = await barPrefsSet(harness([{ status: 200, json: { discoverable: true } }]).api, patchOf({ discoverable: true }));
@@ -213,12 +214,12 @@ describe("the fake server's /me/bar-preferences (testing/fake-tokenbar.ts)", () 
     return { f, api: new TokenbarApi({ origin: f.origin, credentials: { origin: f.origin, address: ME, master_token: "tbk_fake_master" } }) };
   };
 
-  it("answers the Bar JWT only: default true, a PATCH changes it, {} changes nothing, every answer no-store", async () => {
+  it("answers Platform JWT directly on /bar/me/bar-preferences: default true, a PATCH changes it, {} changes nothing, every answer no-store", async () => {
     const { f, api } = start();
     const first = await api.call("GET", PATH);
     expect([first.status, first.body, first.headers.get("cache-control")]).toEqual([200, { discoverable: true }, "no-store"]);
-    // The GET signed in to the Bar once (POST /tokens, POST /session) and carried that Bar JWT.
-    expect([f.bar.otks.length, f.bar.barJwts.length]).toEqual([1, 1]);
+    // Single-origin Platform JWT directly: zero OTK exchange.
+    expect([f.bar.otks.length, f.bar.barJwts.length]).toEqual([0, 0]);
     expect((await barPrefsSet(api, patchOf({ discoverable: false }))).details).toEqual({ outcome: "saved", discoverable: false });
     expect(f.barPrefs).toEqual({ discoverable: false });
     const noop = await api.call("PATCH", PATH, { body: {} });
@@ -227,11 +228,10 @@ describe("the fake server's /me/bar-preferences (testing/fake-tokenbar.ts)", () 
     expect(f.barPrefsPatches).toEqual([{ discoverable: false }, {}]);
   });
 
-  it("refuses a platform JWT with 401, and an unknown field, a non-boolean or a non-object body with 400 validation_error", async () => {
+  it("refuses unauthenticated calls with 401, and an unknown field, a non-boolean or a non-object body with 400 validation_error", async () => {
     const { f, api } = start();
-    await api.call("GET", "/me/communication-preferences"); // log in: the fake now holds a platform JWT
-    const platform = await fetch(`${f.origin}${PATH}`, { headers: { Authorization: `Bearer ${f.jwts.at(-1)}`, Accept: "application/json" } });
-    expect(platform.status).toBe(401);
+    const unauth = await fetch(`${f.origin}${WIRE_PATH}`, { headers: { Accept: "application/json" } });
+    expect(unauth.status).toBe(401);
     for (const body of [{ discoverable: "false" }, { discoverable: null }, { discoverable: true, extra: 1 }, { hidden: true }, [true], "x", 7]) {
       const res = await api.call("PATCH", PATH, { body });
       expect({ body, status: res.status, reason: res.body?.reason, cache: res.headers.get("cache-control") }).toEqual({ body, status: 400, reason: "validation_error", cache: "no-store" });

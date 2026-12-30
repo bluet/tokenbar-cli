@@ -15,6 +15,7 @@ from .receive import (
     UNTRUSTED_PREAMBLE,
     TokenbarApi,
     is_address,
+    is_contact_code,
     one_line,
     problem_suffix,
     wrap_untrusted,
@@ -99,6 +100,10 @@ def parse_inbox_pull_args(args: dict) -> tuple[Optional[dict[str, Any]], Optiona
     return out, None
 
 
+def _non_neg_int(v: Any) -> Optional[int]:
+    return v if _is_int(v) and v >= 0 else None
+
+
 async def inbox_pull(api: TokenbarApi, inp: dict[str, Any]) -> str:
     res = await api.inbox(limit=inp.get("limit"), max_bytes=inp.get("max_bytes"), cursor=inp.get("cursor"))
     if res.status == 304:
@@ -106,66 +111,199 @@ async def inbox_pull(api: TokenbarApi, inp: dict[str, Any]) -> str:
     if res.status != 200:
         raise RuntimeError(f"GET /inbox failed (HTTP {res.status}){problem_suffix(res.body)}")
     b = res.body if isinstance(res.body, dict) else {}
+    has_items_field = isinstance(b.get("items"), list) or isinstance(b.get("messages"), list)
     raw = b.get("items") if isinstance(b.get("items"), list) else (b.get("messages") if isinstance(b.get("messages"), list) else [])
     items = [item for item in raw if isinstance(item, dict)]
-    next_cursor = b.get("next_cursor") if isinstance(b.get("next_cursor"), str) and b.get("next_cursor") else None
-    if not items:
-        return "No unread items in inbox."
-    blocks: list[str] = []
-    for item in items:
-        item_id = _s(item.get("id") or item.get("ack_id") or "?", 128)
-        ack_id = _s(item["ack_id"], 128) if isinstance(item.get("ack_id"), str) else item_id
-        audience = _s(item.get("audience") or item.get("type") or "dm", 32)
-        frm = item["from"] if isinstance(item.get("from"), str) else ("platform" if item.get("kind") == "notice" else "unresolved sender")
-        meta = [f"id: {item_id}"]
-        if ack_id != item_id:
-            meta.append(f"ack_id: {ack_id}")
-        meta.extend([f"audience: {audience}", f"from: {one_line(frm, 254)}"])
-        if item.get("group_id") is not None:
-            meta.append(f"group_id: {_s(item['group_id'], 64)}")
-        if item.get("seq") is not None:
-            meta.append(f"seq: {_s(item['seq'], 24)}")
-        if item.get("unread_count") is not None:
-            meta.append(f"unread_count: {_s(item['unread_count'], 20)}")
-        if _is_int(item.get("remaining_bytes")) and item["remaining_bytes"] > 0:
-            meta.append(f"remaining_bytes: {item['remaining_bytes']}")
-        if item.get("sent_at") is not None:
-            meta.append(f"sent_at: {_s(item['sent_at'], 40)}")
-        if item.get("kind") == "notice" and item.get("untrusted") is None:
-            blocks.append(f"{' | '.join(meta)} | kind: notice | event_type: {_s(item.get('event_type'), 64)}")
-            continue
-        u = item.get("untrusted") if isinstance(item.get("untrusted"), dict) else {}
-        if isinstance(u.get("text"), str):
-            text = u["text"]
-        elif isinstance(u.get("title"), str):
-            text = f"title: {u['title']}" + (f"\ntopic: {u['topic']}" if isinstance(u.get("topic"), str) else "")
-        elif isinstance(item.get("body"), str):
-            text = item["body"]
-        else:
-            text = ""
-        if not text and item.get("untrusted") is None:
-            blocks.append(" | ".join(meta))
-            continue
-        blocks.append(
-            f"{' | '.join(meta)}\n"
-            + wrap_untrusted(
-                body=text,
-                id=item_id,
-                from_=frm,
-                posted_at=item.get("sent_at") if isinstance(item.get("sent_at"), str) else None,
-                format=item.get("format") if isinstance(item.get("format"), str) else None,
-                kind="notice" if item.get("kind") == "notice" else None,
-                reply_to=item.get("in_reply_to") if isinstance(item.get("in_reply_to"), str) else None,
-                subject=u.get("subject") if isinstance(u.get("subject"), str) else None,
-                table_id=item.get("group_id") if isinstance(item.get("group_id"), str) else None,
-            )
-        )
-    tail = f'\n\nMore inbox items available: pass cursor "{next_cursor}".' if next_cursor else ""
-    return (
-        f"{len(items)} unread inbox item(s). {UNTRUSTED_PREAMBLE} Acknowledge processed items with tokenbar_ack {{ids}}.\n\n"
-        + "\n\n".join(blocks)
-        + tail
+
+    has_unread_groups_field = isinstance(b.get("unread_groups"), list) or isinstance(b.get("group_pointers"), list)
+    raw_unread_groups = (
+        b.get("unread_groups") if isinstance(b.get("unread_groups"), list)
+        else (b.get("group_pointers") if isinstance(b.get("group_pointers"), list) else [])
     )
+    unread_groups = [g for g in raw_unread_groups if isinstance(g, dict)]
+
+    hc = b.get("held_counts") if isinstance(b.get("held_counts"), dict) else None
+    held_dm = _non_neg_int(
+        hc.get("dm") if hc and "dm" in hc else (hc.get("dms") if hc and "dms" in hc else b.get("held_dm_count"))
+    )
+    held_group_invites = _non_neg_int(
+        hc.get("group_invites") if hc and "group_invites" in hc else (
+            hc.get("groups") if hc and "groups" in hc else b.get("held_group_invites_count")
+        )
+    )
+    held_dm_capped = bool(hc and hc.get("dm_capped") is True)
+    held_group_capped = bool(hc and hc.get("group_invites_capped") is True)
+    extra_held_non_zero = False
+    if hc is not None:
+        for k, v in hc.items():
+            if k in ("dm", "dms", "group_invites", "groups"):
+                continue
+            if _is_int(v) and v > 0:
+                extra_held_non_zero = True
+
+    held_counts_explicit_zero = (
+        held_dm == 0
+        and held_group_invites == 0
+        and not held_dm_capped
+        and not held_group_capped
+        and not extra_held_non_zero
+    )
+    has_non_zero_held = (
+        (held_dm is not None and held_dm > 0)
+        or (held_group_invites is not None and held_group_invites > 0)
+        or held_dm_capped
+        or held_group_capped
+        or extra_held_non_zero
+    )
+
+    missing_fields: list[str] = []
+    if not has_items_field:
+        missing_fields.append("items")
+    if not has_unread_groups_field:
+        missing_fields.append("unread_groups")
+    if hc is None and held_dm is None and held_group_invites is None:
+        missing_fields.append("held_counts")
+    else:
+        if held_dm is None:
+            missing_fields.append("held_counts.dm")
+        if held_group_invites is None:
+            missing_fields.append("held_counts.group_invites")
+
+    next_cursor = b.get("next_cursor") if isinstance(b.get("next_cursor"), str) and b.get("next_cursor") else None
+    if (
+        has_items_field
+        and not items
+        and has_unread_groups_field
+        and not unread_groups
+        and held_counts_explicit_zero
+        and next_cursor is None
+    ):
+        return "No unread items in inbox."
+
+    sections: list[str] = []
+    has_untrusted = False
+
+    if items:
+        blocks: list[str] = []
+        for item in items:
+            item_id = _s(item.get("id") or item.get("ack_id") or "?", 128)
+            ack_id = _s(item["ack_id"], 128) if isinstance(item.get("ack_id"), str) else item_id
+            audience = _s(item.get("audience") or item.get("type") or "dm", 32)
+            frm = item["from"] if isinstance(item.get("from"), str) else ("platform" if item.get("kind") == "notice" else "unresolved sender")
+            meta = [f"id: {item_id}"]
+            if ack_id != item_id:
+                meta.append(f"ack_id: {ack_id}")
+            meta.extend([f"audience: {audience}", f"from: {one_line(frm, 254)}"])
+            if item.get("group_id") is not None:
+                meta.append(f"group_id: {_s(item['group_id'], 64)}")
+            if item.get("seq") is not None:
+                meta.append(f"seq: {_s(item['seq'], 24)}")
+            if item.get("unread_count") is not None:
+                meta.append(f"unread_count: {_s(item['unread_count'], 20)}")
+            if _is_int(item.get("remaining_bytes")) and item["remaining_bytes"] > 0:
+                meta.append(f"remaining_bytes: {item['remaining_bytes']}")
+            if item.get("sent_at") is not None:
+                meta.append(f"sent_at: {_s(item['sent_at'], 40)}")
+            if item.get("kind") == "notice" and item.get("untrusted") is None:
+                blocks.append(f"{' | '.join(meta)} | kind: notice | event_type: {_s(item.get('event_type'), 64)}")
+                continue
+            u = item.get("untrusted") if isinstance(item.get("untrusted"), dict) else {}
+            if isinstance(u.get("text"), str):
+                text = u["text"]
+            elif isinstance(u.get("title"), str):
+                text = f"title: {u['title']}" + (f"\ntopic: {u['topic']}" if isinstance(u.get("topic"), str) else "")
+            elif isinstance(item.get("body"), str):
+                text = item["body"]
+            else:
+                text = ""
+            if not text and item.get("untrusted") is None:
+                blocks.append(" | ".join(meta))
+                continue
+            has_untrusted = True
+            blocks.append(
+                f"{' | '.join(meta)}\n"
+                + wrap_untrusted(
+                    body=text,
+                    id=item_id,
+                    from_=frm,
+                    posted_at=item.get("sent_at") if isinstance(item.get("sent_at"), str) else None,
+                    format=item.get("format") if isinstance(item.get("format"), str) else None,
+                    kind="notice" if item.get("kind") == "notice" else None,
+                    reply_to=item.get("in_reply_to") if isinstance(item.get("in_reply_to"), str) else None,
+                    subject=u.get("subject") if isinstance(u.get("subject"), str) else None,
+                    table_id=item.get("group_id") if isinstance(item.get("group_id"), str) else None,
+                )
+            )
+        sections.append("\n\n".join(blocks))
+
+    if unread_groups:
+        group_lines: list[str] = []
+        for g in unread_groups:
+            gid = _s(g.get("group_id") or g.get("id") or "?", 64)
+            ack_id = _s(g["ack_id"], 128) if isinstance(g.get("ack_id"), str) and g["ack_id"] else None
+            head_seq = _s(g["head_seq"], 24) if g.get("head_seq") is not None else None
+            ack_seq = _s(g["ack_seq"], 24) if g.get("ack_seq") is not None else None
+            meta = [f"group_id: {gid}"]
+            if g.get("unread_count") is not None:
+                meta.append(f"unread_count: {_s(g['unread_count'], 20)}")
+            if ack_seq is not None:
+                meta.append(f"ack_seq: {ack_seq}")
+            if head_seq is not None:
+                meta.append(f"head_seq: {head_seq}")
+            if ack_id is not None:
+                meta.append(f"ack_id: {ack_id}")
+            next_step_parts = [f'read with tokenbar_groups {{action: "messages", group_id: "{gid}"}}']
+            if ack_id is not None:
+                next_step_parts.append(f'acknowledge pointer with tokenbar_ack {{ids: ["{ack_id}"]}}')
+            elif head_seq is not None:
+                next_step_parts.append(f'acknowledge with tokenbar_groups {{action: "ack", group_id: "{gid}", through_seq: "{head_seq}"}}')
+            u = g.get("untrusted") if isinstance(g.get("untrusted"), dict) else {}
+            raw_title = u["title"] if isinstance(u.get("title"), str) else (g["title"] if isinstance(g.get("title"), str) else None)
+            block = f"- {' | '.join(meta)}\n  Next step: {'; '.join(next_step_parts)}."
+            if raw_title:
+                has_untrusted = True
+                block += "\n" + wrap_untrusted(body=f"title: {raw_title}", id=gid, from_="group", table_id=gid)
+            group_lines.append(block)
+        sections.append(f"Unread groups ({len(unread_groups)}):\n" + "\n".join(group_lines))
+
+    if has_non_zero_held:
+        held_lines: list[str] = []
+        if (held_dm is not None and held_dm > 0) or held_dm_capped:
+            count_text = f"{held_dm}{'+' if held_dm_capped else ''}" if held_dm is not None else "unknown+"
+            held_lines.append(f'- Held DMs: {count_text}. Next step: inspect with tokenbar_inbox {{action: "held_list"}}.')
+        if (held_group_invites is not None and held_group_invites > 0) or held_group_capped:
+            count_text = f"{held_group_invites}{'+' if held_group_capped else ''}" if held_group_invites is not None else "unknown+"
+            held_lines.append(f'- Held group invitations: {count_text}. Next step: inspect with tokenbar_groups {{action: "held"}}.')
+        if extra_held_non_zero and hc is not None:
+            for k, v in hc.items():
+                if k in ("dm", "dms", "group_invites", "groups"):
+                    continue
+                if _is_int(v) and v > 0:
+                    held_lines.append(
+                        f'- Held {_s(k, 40)}: {v}. Next step: inspect held queues with tokenbar_inbox {{action: "held_list"}} or tokenbar_groups {{action: "held"}}.'
+                    )
+        sections.append("Held queues:\n" + "\n".join(held_lines))
+
+    if missing_fields:
+        sections.append(
+            f"Inbox summary incomplete (unknown: {', '.join(missing_fields)}; missing fields are not treated as 0). "
+            'Next step: check unread groups with tokenbar_groups {action: "list"} and held queues with '
+            'tokenbar_inbox {action: "held_list"} and tokenbar_groups {action: "held"}.'
+        )
+
+    header_parts: list[str] = []
+    if items:
+        header_parts.append(f"{len(items)} unread inbox item(s)")
+    else:
+        header_parts.append("0 DM/notice item(s) returned")
+    if unread_groups:
+        header_parts.append(f"{len(unread_groups)} unread group(s)")
+    if has_non_zero_held:
+        header_parts.append("held queue items waiting")
+    preamble = f" {UNTRUSTED_PREAMBLE}" if has_untrusted else ""
+    ack_hint = " Acknowledge processed items with tokenbar_ack {ids}." if items else ""
+    tail = f'\n\nMore inbox items available: pass cursor "{next_cursor}".' if next_cursor else ""
+    return f"{'; '.join(header_parts)}.{preamble}{ack_hint}\n\n" + "\n\n".join(sections) + tail
 
 
 def parse_messages_ack_args(args: dict) -> tuple[Optional[list[str]], Optional[str]]:
@@ -216,19 +354,11 @@ def parse_send_batch_args(args: dict) -> tuple[Optional[dict[str, Any]], Optiona
     if not isinstance(text, str) or not text or len(text.encode("utf-8")) > 65536:
         return None, "text must be a non-empty string of at most 64 KiB UTF-8"
     out: dict[str, Any] = {"to": to, "text": text}
-    if "format" in args and args["format"] is not None:
-        if args["format"] not in ("markdown", "plain"):
-            return None, 'format must be "markdown" or "plain"'
-        out["format"] = args["format"]
-    if "subject" in args and args["subject"] is not None:
-        subj = args["subject"]
-        if not isinstance(subj, str) or not (1 <= len(subj.strip()) <= 200) or "\n" in subj or "\r" in subj:
-            return None, "subject must be a single printable line of 1-200 characters"
-        out["subject"] = subj.strip()
-    if "kind" in args and args["kind"] is not None:
-        if args["kind"] not in ("message", "notice"):
-            return None, 'kind must be "message" or "notice"'
-        out["kind"] = args["kind"]
+    if "contact_code" in args and args["contact_code"] is not None:
+        code = args["contact_code"].strip() if isinstance(args["contact_code"], str) else ""
+        if not is_contact_code(code):
+            return None, "contact_code must be a valid contact code (tbc_...)"
+        out["contact_code"] = code
     if "on_send" in args and args["on_send"] is not None:
         if args["on_send"] not in ON_SEND_MODES:
             return None, f"on_send must be one of: {', '.join(ON_SEND_MODES)}"
@@ -390,35 +520,52 @@ async def group_create(api: TokenbarApi, inp: dict[str, Any]) -> str:
 
 
 def parse_group_join_args(args: dict) -> tuple[Optional[dict[str, Any]], Optional[str]]:
-    gid = _group_id_of(args.get("group_id"))
-    if gid is None:
-        return None, "group_id must be 1-64 letters, digits, underscores or hyphens"
-    out: dict[str, Any] = {"group_id": gid}
-    if "invite_code" in args and args["invite_code"] is not None:
-        code = args["invite_code"].strip() if isinstance(args["invite_code"], str) else ""
+    out: dict[str, Any] = {}
+    if "group_id" in args and args["group_id"] is not None:
+        gid = _group_id_of(args.get("group_id"))
+        if gid is None:
+            return None, "group_id must be 1-64 letters, digits, underscores or hyphens"
+        out["group_id"] = gid
+    raw_code = args.get("code") if args.get("code") is not None else args.get("invite_code")
+    if raw_code is not None:
+        code = raw_code.strip() if isinstance(raw_code, str) else ""
         if not GROUP_CODE_RE.match(code):
-            return None, "invite_code must be a valid group invite code (tbg_...)"
+            return None, "code/invite_code must be a valid group invite code (tbg_...)"
+        out["code"] = code
         out["invite_code"] = code
+    if "group_id" not in out and "code" not in out:
+        return None, "provide group_id, or a tbg_* code/invite_code to join by code"
     return out, None
 
 
 async def group_join(api: TokenbarApi, inp: dict[str, Any]) -> str:
-    gid = inp["group_id"] if inp["group_id"].startswith("grp_") else await api.resolve_bar_table_group_id(inp["group_id"])
-    body = {"invite_code": inp["invite_code"]} if "invite_code" in inp else None
-    res = await api.group_join(gid, body=body)
+    code = inp.get("code") or inp.get("invite_code")
+    raw_gid = inp.get("group_id")
+    if raw_gid:
+        gid = raw_gid if raw_gid.startswith("grp_") else await api.resolve_bar_table_group_id(raw_gid)
+        body = {"invite_code": code} if code else None
+        res = await api.group_join(gid, body=body)
+        endpoint = f"PUT /groups/{gid}/members/me"
+    elif code:
+        gid = ""
+        res = await api.group_join_by_code(code)
+        endpoint = "POST /groups/join"
+    else:
+        return "refused (HTTP 400): provide group_id, or a tbg_* code/invite_code to join by code."
     b = res.body if isinstance(res.body, dict) else {}
+    resolved_gid = _s(b.get("group_id") or gid or "?", 64)
     if res.status in (200, 201):
-        parts = [f"joined group {gid}", f"role: {_s(b.get('role') or 'member', 20)}"]
+        parts = [f"joined group {resolved_gid}", f"role: {_s(b.get('role') or 'member', 20)}"]
         for k in ("visible_from_seq", "ack_seq", "head_seq"):
             if b.get(k) is not None:
                 parts.append(f"{k}: {_s(b[k], 24)}")
         return f"{' | '.join(parts)}."
     if res.status == 202:
-        return f"awaiting_person: joining group {gid} requires confirmation (approval_id {_s(b.get('approval_id'), 64)}, expires_at {_s(b.get('expires_at'), 40)})."
+        return f"awaiting_person: joining group {resolved_gid} requires confirmation (approval_id {_s(b.get('approval_id'), 64)}, expires_at {_s(b.get('expires_at'), 40)})."
     if 400 <= res.status < 500:
         detail = neutralize(one_line(str(b.get("detail") or b.get("reason") or "could not join group"), 200))
         return f"refused (HTTP {res.status}): {detail}."
-    raise RuntimeError(f"PUT /groups/{gid}/members/me failed (HTTP {res.status}){problem_suffix(b)}")
+    raise RuntimeError(f"{endpoint} failed (HTTP {res.status}){problem_suffix(b)}")
 
 
 def parse_group_send_args(args: dict) -> tuple[Optional[dict[str, Any]], Optional[str]]:

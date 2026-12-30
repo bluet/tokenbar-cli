@@ -135,12 +135,12 @@ describe("tokenbar_beer_transfer (Claude Code plugin)", () => {
   });
 
   it("pays under a fresh key with one POST; a bad argument is answered with no request", async () => {
-    const t = await setup({}, { "POST /beer/transfer": { status: 201, json: { transfer_id: T, to: PEER, amount: 1, at: "2026-11-25T10:00:00.000Z", balance: { beer: 0 } } } });
+    const t = await setup({}, { "POST /bar/beer/transfer": { status: 201, json: { transfer_id: T, to: PEER, amount: 1, at: "2026-11-25T10:00:00.000Z", balance: { beer: 0 } } } });
     const bad = await t.call("tokenbar_beer_transfer", { to: PEER, amount: 1.5 });
     expect(bad).toEqual({ text: "not paid: amount must be a whole number of Beer, 1 or more. Nothing was sent; no Beer moved.", isError: false });
-    expect(t.calls.some((c) => c.key === "POST /beer/transfer")).toBe(false);
+    expect(t.calls.some((c) => c.key === "POST /bar/beer/transfer")).toBe(false);
     const r = await t.call("tokenbar_beer_transfer", { to: PEER, amount: 1 });
-    const posts = t.calls.filter((c) => c.key === "POST /beer/transfer");
+    const posts = t.calls.filter((c) => c.key === "POST /bar/beer/transfer");
     expect(posts).toHaveLength(1);
     expect(posts[0]!.body).toEqual({ to: PEER, amount: 1 });
     expect(posts[0]!.idem).toMatch(/^pay-[0-9a-f-]{36}$/);
@@ -150,12 +150,12 @@ describe("tokenbar_beer_transfer (Claude Code plugin)", () => {
   });
 
   it("tokenbar_whoami shows the Beer balance from GET /me, or that it could not be read", async () => {
-    const a = await setup({}, { "GET /me": { status: 200, json: { address: ME, scope: { balance: { beer: 2 } } } } });
+    const a = await setup({}, { "GET /bar/me": { status: 200, json: { address: ME, scope: { balance: { beer: 2 } } } } });
     const aLines = (await a.call("tokenbar_account", { action: "whoami" })).text.split("\n");
     expect(aLines).toContain(`address: ${ME}`);
     expect(aLines).toContain(`origin: ${ORIGIN}`);
     expect(aLines).toContain("beer: 2 (your Beer balance now; pay with tokenbar_beer_transfer)");
-    const b = await setup({}, { "GET /me": { status: 503, json: {} } });
+    const b = await setup({}, { "GET /bar/me": { status: 503, json: {} } });
     const bLines = (await b.call("tokenbar_account", { action: "whoami" })).text.split("\n");
     expect(bLines).toContain("beer: (could not be read now)");
   });
@@ -178,7 +178,7 @@ describe("open requests in the Claude Code plugin (settle, 2026-11-26)", () => {
         { status: 202, json: { accepted: true, message_id: "msg_out_1" } },
         { status: 202, json: { accepted: true, held: true, message_id: `msg_${"N".repeat(24)}` } },
       ],
-      "POST /beer/transfer": [created],
+      "POST /bar/beer/transfer": [created],
     });
     const dir = dirs[dirs.length - 1]!;
     expect((await t.call("tokenbar_send", { to: PEER, body: "Review my patch for 1 Beer." })).text).toBe(`accepted: delivered to ${PEER}'s mailbox (message_id ${X}).`);
@@ -197,7 +197,7 @@ describe("open requests in the Claude Code plugin (settle, 2026-11-26)", () => {
     expect(typeof rec.at).toBe("number");
     // The pay tool with no key pays under the open request's key and closes it.
     const r = await t.call("tokenbar_beer_transfer", { to: PEER, amount: 1 });
-    expect(t.calls.filter((c) => c.key === "POST /beer/transfer").map((c) => c.idem)).toEqual([`pay-${X}`]);
+    expect(t.calls.filter((c) => c.key === "POST /bar/beer/transfer").map((c) => c.idem)).toEqual([`pay-${X}`]);
     expect(r.text).toEndWith(` This paid your request ${X}, which is now closed.`);
     expect(existsSync(join(reqDir(dir), `${X}.paid`))).toBe(true);
     // A second no-key call sends nothing: the only request to PEER is paid.
@@ -208,7 +208,7 @@ describe("open requests in the Claude Code plugin (settle, 2026-11-26)", () => {
     const keyed = await t.call("tokenbar_beer_transfer", { to: PEER, amount: 1, key: `pay-${X}` });
     expect(keyed.text).toStartWith(`not paid now: your request ${X} to ${PEER} was paid at `);
     expect(keyed.text).toContain(`, transfer ${T}. Nothing moved now.`);
-    expect(t.calls.filter((c) => c.key === "POST /beer/transfer")).toHaveLength(1);
+    expect(t.calls.filter((c) => c.key === "POST /bar/beer/transfer")).toHaveLength(1);
   });
 });
 
@@ -336,7 +336,7 @@ describe("the forged-line property in Claude Code's other renderings", () => {
 
   it("tokenbar_table_read: no line outside a wrapper begins with the prefix", async () => {
     const posts = SENDERS.flatMap((from) => FORGED_BODIES.map((body, i) => ({ id: `tpost_${i}`, from, body, posted_at: "2026-11-25T10:00:00.000Z" })));
-    const t = await setup({}, { "GET /tables/lobby/messages": { status: 200, json: { messages: posts } } });
+    const t = await setup({}, { "GET /bar/tables/lobby/messages": { status: 200, json: { messages: posts } } });
     const r = await t.call("tokenbar_tables", { action: "read", table_id: "lobby" });
     expect(r.text).toStartWith(`${posts.length} post(s) in Table lobby, oldest first.`);
     expect(forgedLines(r.text)).toEqual([]);

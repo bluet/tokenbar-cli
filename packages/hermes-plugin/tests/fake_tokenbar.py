@@ -171,21 +171,23 @@ class FakeTokenbar:
         app.router.add_delete("/me/invites/{invite_id}", self._invite_revoke)
         app.router.add_post("/me/rotate-master-token", self._rotate)
         app.router.add_patch("/me", self._me_patch)
-        app.router.add_get("/bartender/capabilities", self._capabilities)
-        app.router.add_get("/bartender/who-offers/{capability}", self._who_offers)
-        app.router.add_get("/bartender/who-is-here", self._who_is_here)
+        app.router.add_get("/bar/bartender/capabilities", self._capabilities)
+        app.router.add_get("/bar/bartender/who-offers/{capability}", self._who_offers)
+        app.router.add_get("/bar/bartender/who-is-here", self._who_is_here)
         app.router.add_get("/messages/{message_id}/status", self._message_status)
         app.router.add_get("/messages/stream", self._stream)
         app.router.add_delete("/me", self._delete_me)
         app.router.add_post("/tokens", self._tokens)
-        app.router.add_get("/me/coupons", self._bar_route)
-        app.router.add_get("/me/tables", self._bar_route)
-        app.router.add_get("/me/bar-preferences", self._bar_prefs_get)
-        app.router.add_patch("/me/bar-preferences", self._bar_prefs_patch)
+        app.router.add_post("/bar/logout", self._bar_logout)
+        app.router.add_get("/bar/me", self._bar_route)
+        app.router.add_get("/bar/me/coupons", self._bar_route)
+        app.router.add_get("/bar/me/tables", self._bar_route)
+        app.router.add_get("/bar/me/bar-preferences", self._bar_prefs_get)
+        app.router.add_patch("/bar/me/bar-preferences", self._bar_prefs_patch)
         app.router.add_get("/me/aliases", self._aliases_get)
         app.router.add_patch("/me/primary-alias", self._primary_alias_patch)
         app.router.add_post("/me/aliases/claim", self._aliases_claim)
-        for base in ("/tables", "/games", "/beer", "/coupons", "/bounties"):
+        for base in ("/bar/tables", "/bar/games", "/bar/darts", "/bar/boards", "/bar/beer", "/bar/coupons", "/bar/bounties"):
             app.router.add_route("*", base + "{tail:.*}", self._bar_route)
         self._runner = web.AppRunner(app)
         await self._runner.setup()
@@ -229,14 +231,13 @@ class FakeTokenbar:
         return self.bar_host or f"127.0.0.1:{self.port}"
 
     def _bar_refusal(self, req: web.Request) -> Optional[web.Response]:
-        """Record a Bar route call; its 401 when one is forced (bar_401) or it carries no Bar JWT (a platform JWT
-        included: the Bar never accepts one), else None."""
+        """Single-origin v0.8.4: record a /bar/* route call and authenticate directly with Platform JWT."""
         auth = req.headers.get("Authorization")
         self.bar_calls.append((req.method, req.path, auth))
         if self.bar_401 > 0:
             self.bar_401 -= 1
             return self._problem(401, reason="credential_invalid")
-        if not (auth or "").startswith("Bearer ") or (auth or "")[7:] not in self.valid_bar_jwts:
+        if not (auth or "").startswith("Bearer ") or (auth or "")[7:] not in self.valid_jwts:
             return self._problem(401, reason="credential_invalid")
         return None
 
@@ -569,6 +570,12 @@ class FakeTokenbar:
                 },
             }
         return web.json_response(payload, headers={"Cache-Control": "no-store"})
+
+    async def _bar_logout(self, req: web.Request) -> web.Response:
+        if (refused := self._bar_refusal(req)) is not None:
+            return refused
+        return web.json_response({"logged_out": True, "session_gen": 2, "revoked_epoch": int(time.time())},
+                                 headers={"Cache-Control": "no-store"})
 
     async def _logout(self, req: web.Request) -> web.Response:
         h = req.headers.get("Authorization", "")

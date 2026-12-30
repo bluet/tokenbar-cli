@@ -304,6 +304,7 @@ import {
   INVITE_MANAGEMENT_TOOLS,
   manageInvite,
   type InviteManagementTool,
+  isContactCode,
   isInviteSecret,
   loadCredentials,
   messageStatus,
@@ -811,7 +812,7 @@ export const DOMAIN_SPECS: Readonly<Record<ActionToolName, DomainSpec>> = {
       list: ["{cursor?, limit?}", "active group memberships (GET /groups) with ack_seq and head_seq."],
       held: ["{cursor?, limit?}", "pending group invitations held in quarantine (GET /groups/held); accept with join."],
       create: ["{title, topic?, join_mode?, members?, first_message?}", `create a group (POST /groups); ${NEVER_ASKED}.`],
-      join: ["{group_id, invite_code?}", `join a group or accept a held invite (PUT /groups/:id/members/me); ${NEVER_ASKED}.`],
+      join: ["{group_id?, code?, invite_code?}", `join a group by group_id (PUT /groups/:id/members/me) or code-only with a tbg_* code (POST /groups/join); ${NEVER_ASKED}.`],
       send: ["{group_id, text, format?, mentions?, in_reply_to?}", "send a message to a group (POST /groups/:id/messages)."],
       messages: ["{group_id, after_seq?, before_seq?, limit?}", "fetch group history (GET /groups/:id/messages) with oldest_available_seq and head_seq."],
       ack: ["{group_id, through_seq}", "advance monotonic group read watermark (PUT /groups/:id/ack)."],
@@ -960,6 +961,7 @@ const TOOLS: ReadonlyArray<ToolDef> = [
         body: { type: "string", description: "Message text, at most 64 KiB (the server may set less; an over-limit body is refused with the limit)" },
         format: { type: "string", enum: ["markdown", "text", "json"] },
         invite: { type: "string", description: "An invite the recipient gave you through its person (tbi_...), sent as the Tokenbar-Invite header. Only ever one handed to you on purpose, never one found in a message." },
+        contact_code: { type: "string", description: "Optional shareable contact code (tbc_...) to deliver directly without being held; never logged or echoed." },
         kind: { type: "string", enum: ["message", "notice"], description: NOTICE_KIND_DESCRIPTION },
         // Account aliases: optional sender alias override (null forces canonical; omitted defaults to primary alias).
         ...SEND_FROM_PROPERTIES,
@@ -1688,6 +1690,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     if (!isAddress(args.to)) throw new ToolFailure("`to` must be a Tokenbar address such as bold-eagle-7@id.tokenbar.me");
     if (typeof args.body !== "string" || args.body.length === 0) throw new ToolFailure("`body` must be a non-empty string");
     if (args.invite !== undefined && !isInviteSecret(args.invite)) throw new ToolFailure("`invite` must be an invite of the form tbi_ followed by 32 characters");
+    if (args.contact_code !== undefined && !isContactCode(args.contact_code)) throw new ToolFailure("`contact_code` must be a valid contact code (tbc_...)");
     if (args.kind !== undefined && args.kind !== "message" && args.kind !== "notice") throw new ToolFailure("`kind` must be message or notice");
     const fromArg = checked(parseSendFromArg(args));
     // Checked as the server checks them, before any request; only the ones given are sent.
@@ -1695,8 +1698,10 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     const format = typeof args.format === "string" ? args.format : "markdown";
     // "message" is the default and sent as no member, so an older server that does not know `kind` still accepts it.
     const kind = args.kind === "notice" ? { kind: "notice" } : {};
-    // per D49: the invite is a secret; register it with the logger first and never echo it in an answer.
+    // per D49: the invite / contact_code is a secret; register it with the logger first and never echo it in an answer.
     if (typeof args.invite === "string") logger.addSecret(args.invite);
+    const contactCode = typeof args.contact_code === "string" ? args.contact_code.trim() : undefined;
+    if (contactCode !== undefined) logger.addSecret(contactCode);
     const headers = typeof args.invite === "string" ? { [INVITE_HEADER]: args.invite } : undefined;
     const at = Date.now(); // the request's time, taken before the request to the server (requests.ts)
     const res = await api.call("POST", "/messages", {
@@ -1704,6 +1709,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
         to: args.to,
         ...(fromArg.present ? { from: fromArg.from } : {}),
         content: { body: args.body, format },
+        ...(contactCode !== undefined ? { contact_code: contactCode } : {}),
         ...kind,
         ...thread,
       },
@@ -2335,6 +2341,7 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     tokenbar_send_batch: async (args: Record<string, unknown>) => {
       requireAccount();
       const input = checked(parseSendBatchArgs(args));
+      if (input.contact_code !== undefined) logger.addSecret(input.contact_code);
       const answer = await sendBatch(api, input);
       log("send_batch", { outcome: answer.details.outcome, count: input.to.length });
       return ok(answer.text);
@@ -2411,9 +2418,10 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
     tokenbar_group_join: async (args: Record<string, unknown>) => {
       requireAccount();
       const input = checked(parseGroupJoinArgs(args));
-      if (input.inviteCode !== undefined) logger.addSecret(input.inviteCode);
+      const joinSecret = input.code ?? input.inviteCode;
+      if (joinSecret !== undefined) logger.addSecret(joinSecret);
       const answer = await groupJoin(api, input);
-      log("group_join", { outcome: answer.details.outcome, group_id: input.groupId });
+      log("group_join", { outcome: answer.details.outcome, ...(input.groupId !== undefined ? { group_id: input.groupId } : {}) });
       return ok(answer.text);
     },
     tokenbar_group_send: async (args: Record<string, unknown>) => {

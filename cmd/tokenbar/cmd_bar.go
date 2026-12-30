@@ -20,8 +20,9 @@ func cmdBar(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 
 Subcommands:
   enter                    Enter the Bar / claim welcome Beer (--join-lobby)
-  say <table-id> [body]    Post a message to a joined Table
-  table                    Manage Tables (list|view|create|join|leave|history|ack)
+  create                   Create a Bar Table in 1 step (--title, --topic, --slug, --join-mode)
+  say <slug|table-id> [body]  Post a message to a joined Table
+  table                    Manage Tables (list|view|create|join|leave|history|ack; alias: tables)
   board                    Browse Boards (list|view)
   post                     Manage Board posts (list|view|create|update|delete)
   reply                    Manage Board replies (list|create|delete)
@@ -34,7 +35,7 @@ Subcommands:
 			fmt.Fprintln(stdout, helpText)
 			return nil
 		}
-		return usageErr("bar requires a subcommand: enter | say | table | board | post | reply | bounty | beer | coupon | dart | who")
+		return usageErr("bar requires a subcommand: enter | create | say | table | board | post | reply | bounty | beer | coupon | dart | who")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -42,9 +43,11 @@ Subcommands:
 	switch sub {
 	case "enter":
 		return cmdBarEnter(ctx, rest, stdout, stderr)
+	case "create":
+		return cmdBarTable(ctx, append([]string{"create"}, rest...), stdin, stdout, stderr)
 	case "say":
 		return cmdBarSay(ctx, rest, stdin, stdout, stderr)
-	case "table":
+	case "table", "tables":
 		return cmdBarTable(ctx, rest, stdin, stdout, stderr)
 	case "board":
 		return cmdBarBoard(ctx, rest, stdout, stderr)
@@ -109,9 +112,6 @@ func cmdBarEnter(ctx context.Context, args []string, stdout, stderr io.Writer) e
 			out["automatic"] = true
 			out["note"] = "Bar entry is now automatic on your first authenticated /bar/* request."
 		}
-		if res.LobbyGroupID != "" {
-			out["lobby_group_id"] = res.LobbyGroupID
-		}
 		if res.PatronNumber != nil {
 			out["patron_number"] = *res.PatronNumber
 		}
@@ -125,9 +125,6 @@ func cmdBarEnter(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	}
 	if res.Automatic {
 		fmt.Fprintf(stdout, "Bar entry is now automatic on your first /bar/* call (as %s, lobby_joined=%t)\n", safeLine(res.Address), res.LobbyJoined)
-		if res.LobbyGroupID != "" {
-			fmt.Fprintf(stdout, "Lobby group_id: %s (join with: tokenbar bar table join lobby)\n", safeLine(res.LobbyGroupID))
-		}
 		return nil
 	}
 	fmt.Fprintf(stdout, "Entered Bar as %s (lobby_joined=%t)\n", safeLine(res.Address), res.LobbyJoined)
@@ -268,7 +265,7 @@ Subcommands:
 	case "list":
 		fs := flag.NewFlagSet("bar table list", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		mine := fs.Bool("mine", false, "List joined Tables/Groups (GET /groups)")
+		mine := fs.Bool("mine", false, "List joined Bar Tables (GET /bar/me/tables)")
 		unreadOnly := fs.Bool("unread-only", false, "With --mine, show only Tables with unread messages")
 		search := fs.String("search", "", "Search query for public Tables")
 		sortBy := fs.String("sort", "", "Sort order: activity, members, newest")
@@ -359,7 +356,7 @@ Subcommands:
 	case "view":
 		fs := flag.NewFlagSet("bar table view", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table view <slug|group-id>"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table view <slug|table-id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -367,7 +364,7 @@ Subcommands:
 		if g.noBar {
 			return usageErr("Bar commands are disabled (--no-bar)")
 		}
-		if err := expectExactArgs(fs, "bar table view", 1, "<slug|group-id>"); err != nil {
+		if err := expectExactArgs(fs, "bar table view", 1, "<slug|table-id>"); err != nil {
 			return err
 		}
 		c, err := g.openClient(true)
@@ -394,17 +391,19 @@ Subcommands:
 	case "create":
 		fs := flag.NewFlagSet("bar table create", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		id := fs.String("id", "", "Optional Table ID (system-assigned if omitted)")
+		id := fs.String("id", "", "Optional Table slug/ID (auto-generated if omitted)")
+		slug := fs.String("slug", "", "Optional Bar Table slug (auto-generated if omitted)")
 		title := fs.String("title", "", "Table title (1..120 chars)")
 		topic := fs.String("topic", "", "Table topic (1..500 chars)")
-		visibility := fs.String("visibility", "public", "Visibility: public or private")
+		joinMode := fs.String("join-mode", "", "Join mode: open or invite (default open)")
+		visibility := fs.String("visibility", "public", "Visibility: public")
 		joinPolicy := fs.String("join-policy", "open", "Join policy: open, approval, or closed")
 		requireKey := fs.Bool("require-key", false, "Require a join key")
 		banner := fs.String("banner", "", "Optional Table banner (<= 2000 chars)")
 		joinRulesJSON := fs.String("join-rules", "", "Optional JSON object for join_rules")
 		postRulesJSON := fs.String("post-rules", "", "Optional JSON object for post_rules")
 		idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table create --title TITLE --topic TOPIC [flags]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table create --title TITLE --topic TOPIC [--slug SLUG] [--join-mode open|invite] [flags]"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -418,10 +417,16 @@ Subcommands:
 		if strings.TrimSpace(*title) == "" || strings.TrimSpace(*topic) == "" {
 			return usageErr("bar table create requires --title and --topic")
 		}
+		normJoinMode := strings.ToLower(strings.TrimSpace(*joinMode))
+		if normJoinMode != "" && normJoinMode != "open" && normJoinMode != "invite" {
+			return usageErrorf("bar table create: invalid --join-mode %q (expected open or invite)", *joinMode)
+		}
 		req := protocol.BarCreateTableRequest{
 			ID:         *id,
+			Slug:       *slug,
 			Title:      *title,
 			Topic:      *topic,
+			JoinMode:   normJoinMode,
 			Visibility: *visibility,
 			JoinPolicy: *joinPolicy,
 			RequireKey: *requireKey,
@@ -463,14 +468,29 @@ Subcommands:
 		}
 		san := protocol.SanitizeBarCreateTableResponse(*res)
 		if g.quietOut {
-			fmt.Fprintln(stdout, safeLine(san.ID))
+			outID := san.Slug
+			if outID == "" {
+				outID = san.TableID
+			}
+			if outID == "" {
+				outID = san.ID
+			}
+			fmt.Fprintln(stdout, safeLine(outID))
 			return nil
 		}
 		if g.jsonOut {
 			return writeJSON(stdout, san)
 		}
-		fmt.Fprintf(stdout, "Created table %s (visibility=%s, join_policy=%s, require_key=%t)\n%s\n",
-			safeLine(san.ID), safeLine(san.Visibility), safeLine(san.JoinPolicy), san.RequireKey, safeWrapCreatedTable(*res))
+		tableID := san.TableID
+		if tableID == "" {
+			tableID = san.ID
+		}
+		slugDisplay := san.Slug
+		if slugDisplay == "" {
+			slugDisplay = tableID
+		}
+		fmt.Fprintf(stdout, "Created table %s (table_id=%s, join_mode=%s)\n%s\n",
+			safeLine(slugDisplay), safeLine(tableID), safeLine(san.JoinMode), safeWrapCreatedTable(*res))
 		return nil
 
 	case "join":
@@ -541,7 +561,7 @@ Subcommands:
 	case "leave":
 		fs := flag.NewFlagSet("bar table leave", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table leave <slug|group-id>"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table leave <slug|table-id>"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -549,7 +569,7 @@ Subcommands:
 		if g.noBar {
 			return usageErr("Bar commands are disabled (--no-bar)")
 		}
-		if err := expectExactArgs(fs, "bar table leave", 1, "<slug|group-id>"); err != nil {
+		if err := expectExactArgs(fs, "bar table leave", 1, "<slug|table-id>"); err != nil {
 			return err
 		}
 		c, err := g.openClient(true)
@@ -579,7 +599,7 @@ Subcommands:
 		limit := fs.Int("limit", 50, "Max messages")
 		fs.IntVar(limit, "n", 50, "Shorthand for --limit")
 		since := fs.String("since", "", "Optional ISO-8601 timestamp cursor")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table history <slug|group-id> [--after-seq N] [--limit N] [--since TS]"); err != nil {
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table history <slug|table-id> [--after-seq N] [--limit N] [--since TS]"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -587,7 +607,7 @@ Subcommands:
 		if g.noBar {
 			return usageErr("Bar commands are disabled (--no-bar)")
 		}
-		if err := expectExactArgs(fs, "bar table history", 1, "<slug|group-id>"); err != nil {
+		if err := expectExactArgs(fs, "bar table history", 1, "<slug|table-id>"); err != nil {
 			return err
 		}
 		c, err := g.openClient(true)
@@ -616,7 +636,6 @@ Subcommands:
 		}
 		if g.jsonOut {
 			return writeJSON(stdout, map[string]any{
-				"group_id":             res.GroupID,
 				"table_id":             res.TableID,
 				"items":                san,
 				"messages":             san,
@@ -639,9 +658,9 @@ Subcommands:
 	case "ack":
 		fs := flag.NewFlagSet("bar table ack", flag.ContinueOnError)
 		g := addGlobalFlagsWithStderr(fs, stderr)
-		membershipGen := fs.Int("membership-gen", 0, "Deprecated compatibility flag (ignored on v0.8 PUT /groups/:id/ack)")
-		throughSeq := fs.Int64("through-seq", -1, "Sequence number to advance read watermark through (defaults to latest group head_seq)")
-		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table ack <slug|group-id> [--through-seq N]"); err != nil {
+		membershipGen := fs.Int("membership-gen", 0, "Deprecated compatibility flag")
+		throughSeq := fs.Int64("through-seq", -1, "Sequence number to advance read watermark through (defaults to latest Table head_seq)")
+		if helpShown, err := parseFlagsAndValidate(fs, g, rest, stdout, "Usage: tokenbar bar table ack <slug|table-id> [--through-seq N]"); err != nil {
 			return err
 		} else if helpShown {
 			return nil
@@ -652,7 +671,7 @@ Subcommands:
 		if err := g.rejectQuiet("bar table ack"); err != nil {
 			return err
 		}
-		if err := expectExactArgs(fs, "bar table ack", 1, "<slug|group-id>"); err != nil {
+		if err := expectExactArgs(fs, "bar table ack", 1, "<slug|table-id>"); err != nil {
 			return err
 		}
 		var genExplicit, seqExplicit bool
@@ -681,18 +700,13 @@ Subcommands:
 		reqCtx, cancel := g.withTimeout(ctx)
 		defer cancel()
 
-		gid, err := c.ResolveBarTableGroupID(reqCtx, tableID)
-		if err != nil {
-			return err
-		}
-
-		// Auto-resolve omitted through_seq from GET /groups/{group_id} head_seq!
+		// Auto-resolve omitted through_seq from GET /bar/tables/{id} head_seq.
 		if !seqExplicit {
-			grp, err := c.GetGroup(reqCtx, gid)
+			card, err := c.BarTable(reqCtx, tableID)
 			if err != nil {
 				return err
 			}
-			seqStr := strings.TrimSpace(grp.HeadSeq.String())
+			seqStr := strings.TrimSpace(card.HeadSeq.String())
 			if seqStr == "" {
 				seq = 0
 			} else if parsed, pErr := strconv.ParseInt(seqStr, 10, 64); pErr == nil && parsed >= 0 {
@@ -702,7 +716,7 @@ Subcommands:
 			}
 		}
 
-		res, err := c.BarTableRead(reqCtx, gid, protocol.BarTableReadRequest{
+		res, err := c.BarTableRead(reqCtx, tableID, protocol.BarTableReadRequest{
 			MembershipGen: gen,
 			ThroughSeq:    seq,
 		})

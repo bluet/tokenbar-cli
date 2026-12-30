@@ -635,15 +635,16 @@ func (r GroupCodesResponse) AllCodes() []GroupCode {
 	return r.Codes
 }
 
-// PromoteGroupRequest is the optional payload for PUT /bar/tables/{group_id}.
+// PromoteGroupRequest is the optional payload for POST /groups/{group_id}/publish.
 type PromoteGroupRequest struct {
 	Slug     string `json:"slug,omitempty"`
 	JoinMode string `json:"join_mode,omitempty"`
 }
 
-// PromoteGroupResponse is the 200/201/202 payload from PUT /bar/tables/{group_id}.
+// PromoteGroupResponse is the 200/201/202 payload from POST /groups/{group_id}/publish.
 type PromoteGroupResponse struct {
 	GroupID       string    `json:"group_id,omitempty"`
+	TableID       string    `json:"table_id,omitempty"`
 	ListingID     string    `json:"listing_id,omitempty"`
 	Slug          string    `json:"slug,omitempty"`
 	Visibility    string    `json:"visibility,omitempty"`

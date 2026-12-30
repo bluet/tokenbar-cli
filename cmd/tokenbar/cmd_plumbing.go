@@ -988,7 +988,7 @@ _tokenbar() {
     'send:Send direct message or batch'
     'inbox:Read unified inbox or ack messages'
     'ack:Atomically acknowledge DM, mention, or group pointer IDs'
-    'group:Manage L2 groups, members, bans, codes, and Bar Table promotion'
+    'group:Manage friend groups, members, bans, codes, and Bar Table publishing'
     'contact:Manage peer contact policies and contact codes'
     'approval:Inspect pending person-approval requests'
     'message:View or ack messages'

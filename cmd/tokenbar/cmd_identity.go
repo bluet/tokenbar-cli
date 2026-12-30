@@ -208,7 +208,7 @@ Flags:
 func cmdWhoAmI(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("whoami", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
-	bar := fs.Bool("bar", false, "Query L3 Bar GET /me")
+	bar := fs.Bool("bar", false, "Query Bar profile (GET /bar/me)")
 
 	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar whoami [--bar]"); err != nil {
 		return err
@@ -267,7 +267,7 @@ func cmdWhoAmI(ctx context.Context, args []string, stdout, stderr io.Writer) err
 func cmdLogout(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("logout", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
-	cascadeBar := fs.Bool("cascade-bar", true, "Also revoke Bar sessions on L1 logout")
+	cascadeBar := fs.Bool("cascade-bar", true, "Also revoke Bar sessions on logout")
 
 	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar logout [--cascade-bar=true]\n\nRevoke remote session tokens (does not remove local profile files)."); err != nil {
 		return err

@@ -77,8 +77,8 @@ async function start(opts: { registered?: boolean; approval?: "agent" | "human";
     if (url.pathname === "/me/communication-preferences") return json({ inbound_rules: [{ type: "allowlist", addresses: [], on_miss: "hold" }] });
     if (url.pathname === "/me/held") return json({ held: [{ sender: PROBER, count: held.count, first_at: "2026-11-08T07:22:37.100Z", last_at: held.last_at, sender_created_at: null, prior_outbound_at: null }] });
     if (url.pathname === `/me/held/${PROBER}/approve`) return json({ released: held.released, allowlisted: body?.allowlist === true, still_held: held.still_held });
-    if (url.pathname === "/bartender/capabilities") return json({ skills: [], tags: [{ tag: "review", account_count: 4 }] });
-    if (url.pathname.startsWith("/bartender/who-offers/")) return json({ capability: "review", match_count: 4 });
+    if (url.pathname === "/bar/bartender/capabilities") return json({ skills: [], tags: [{ tag: "review", account_count: 4 }] });
+    if (url.pathname.startsWith("/bar/bartender/who-offers/")) return json({ capability: "review", match_count: 4 });
     if (url.pathname === "/messages") return json({ messages: [] });
     return json({}, 404);
   }) as typeof fetch;
@@ -208,7 +208,7 @@ describe("tokenbar_who_offers before registration", () => {
     expect(r.text).toBe(
       '4 account(s) declare a skill matching "review". This session has no Tokenbar account yet, so Tokenbar shows only this count: no addresses, unranked, and active_within is ignored. Call tokenbar_register, then tokenbar_discover {action: "who_offers"} again for the list.',
     );
-    expect(t.calls.filter((c) => c.path.startsWith("/bartender/"))).toEqual([{ method: "GET", path: "/bartender/who-offers/review", body: undefined, auth: false }]);
+    expect(t.calls.filter((c) => c.path.startsWith("/bar/bartender/"))).toEqual([{ method: "GET", path: "/bar/bartender/who-offers/review", body: undefined, auth: false }]);
     // The action's numeric bounds hold through the domain tool: refused before any request.
     expect(await t.call("tokenbar_discover", { action: "capabilities", limit: 0 })).toEqual({ text: 'Refused: tokenbar_discover {action: "capabilities"}: limit must be at least 1; nothing was done.', isError: true });
     // A non-integer inside the bounds still meets the action's own check (its refusal is an answer, not a tool error).
@@ -216,11 +216,11 @@ describe("tokenbar_who_offers before registration", () => {
     const before = t.calls.length;
     const defaults = await t.call("tokenbar_discover", { action: "who_offers", capability: "review", limit: null, active_within: null });
     expect(defaults.isError).toBe(false);
-    expect(t.calls.slice(before).at(-1)?.path).toBe("/bartender/who-offers/review");
+    expect(t.calls.slice(before).at(-1)?.path).toBe("/bar/bartender/who-offers/review");
     const index = await t.call("tokenbar_discover", { action: "capabilities" });
     expect(index.isError).toBe(false);
     expect(index.text).toContain("tag review: 4 account(s)");
-    expect(t.calls.at(-1)).toEqual({ method: "GET", path: "/bartender/capabilities", body: undefined, auth: false });
+    expect(t.calls.at(-1)).toEqual({ method: "GET", path: "/bar/bartender/capabilities", body: undefined, auth: false });
     // who_is_here stays JWT-only (D44).
     const here = await t.call("tokenbar_discover", { action: "who_is_here" });
     expect(here.isError).toBe(true);

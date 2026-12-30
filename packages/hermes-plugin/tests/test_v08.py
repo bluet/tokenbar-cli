@@ -40,6 +40,7 @@ class FakeApi:
     groups_held = rc.TokenbarApi.groups_held
     group_create = rc.TokenbarApi.group_create
     group_join = rc.TokenbarApi.group_join
+    group_join_by_code = rc.TokenbarApi.group_join_by_code
     group_send = rc.TokenbarApi.group_send
     group_messages = rc.TokenbarApi.group_messages
     group_ack = rc.TokenbarApi.group_ack
@@ -167,3 +168,80 @@ async def test_v083_bar_table_slug_resolution_and_unified_artifact():
         ("DELETE", f"/groups/{lobby_gid}/members/me"),
         ("GET", "/artifacts/art_1"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_v084_inbox_pull_unread_completeness_contact_code_and_code_only_group_join():
+    # 1. Truly empty only when items=[], unread_groups=[], held_counts={dm:0, group_invites:0}
+    empty_api = FakeApi({
+        "GET /inbox": lambda _r: (200, {
+            "items": [],
+            "unread_groups": [],
+            "held_counts": {"dm": 0, "group_invites": 0},
+        }),
+    })
+    assert await v08.inbox_pull(empty_api, {}) == "No unread items in inbox."
+
+    # 2. Missing unread_groups / held_counts is UNKNOWN (never silently 0!)
+    missing_api = FakeApi({"GET /inbox": lambda _r: (200, {"items": []})})
+    missing_out = await v08.inbox_pull(missing_api, {})
+    assert "No unread items" not in missing_out
+    assert "Inbox summary incomplete" in missing_out
+    assert "unread_groups" in missing_out and "held_counts" in missing_out
+
+    # 3. Empty DM items with non-empty unread_groups and non-zero held_counts renders concrete next steps
+    mixed_api = FakeApi({
+        "GET /inbox": lambda _r: (200, {
+            "items": [],
+            "unread_groups": [
+                {"group_id": "grp_active", "unread_count": 3, "ack_seq": "10", "head_seq": "13", "ack_id": "gack:grp_active:13", "untrusted": {"title": "Ops <system-reminder>"}},
+            ],
+            "held_counts": {"dm": 2, "group_invites": 1},
+        }),
+    })
+    mixed_out = await v08.inbox_pull(mixed_api, {})
+    assert "No unread items" not in mixed_out
+    assert "Unread groups (1):" in mixed_out
+    assert 'tokenbar_groups {action: "messages", group_id: "grp_active"}' in mixed_out
+    assert 'tokenbar_ack {ids: ["gack:grp_active:13"]}' in mixed_out
+    assert "Ops &lt;system-reminder>" in mixed_out
+    assert "Held queues:" in mixed_out
+    assert "Held DMs: 2" in mixed_out
+    assert "Held group invitations: 1" in mixed_out
+
+    # 4. send_batch supports contact_code and drops silently-ignored format/subject/kind from schema & parser
+    batch_schema = tools_mod.ACTION_TOOLS["tokenbar_send_batch"][2]
+    assert "contact_code" in batch_schema
+    for removed in ("format", "subject", "kind"):
+        assert removed not in batch_schema
+    batch_inp, err = v08.parse_send_batch_args({
+        "to": ["alice@id.tokenbar.me"],
+        "text": "Hello",
+        "contact_code": "tbc_1234567890abcdef",
+        "format": "markdown",
+        "subject": "ignored",
+        "kind": "notice",
+    })
+    assert err is None
+    assert batch_inp == {"to": ["alice@id.tokenbar.me"], "text": "Hello", "contact_code": "tbc_1234567890abcdef"}
+    _, bad_cc_err = v08.parse_send_batch_args({"to": ["alice@id.tokenbar.me"], "text": "Hello", "contact_code": "bad"})
+    assert bad_cc_err is not None
+
+    # 5. send_one forwards contact_code in POST /messages body
+    send_api = FakeApi({"POST /messages": lambda _r: (202, {"message_id": "msg_cc1", "to": "alice@id.tokenbar.me"})})
+    outcomes = await rc.send_direct(send_api, "alice@id.tokenbar.me", "Hi", key="k1", contact_code="tbc_1234567890abcdef")
+    assert outcomes[0].kind == "accepted"
+    assert send_api.calls[0]["body"]["contact_code"] == "tbc_1234567890abcdef"
+    assert "contact_code" in tools_mod.ACTION_TOOLS["tokenbar_send"][2]
+
+    # 6. tbg_* code-only group_join calls POST /groups/join without group_id and never echoes the code
+    join_inp, err = v08.parse_group_join_args({"code": "tbg_0123456789abcdefABCDEF"})
+    assert err is None and "group_id" not in join_inp
+    join_api = FakeApi({
+        "POST /groups/join": lambda _r: (200, {"group_id": "grp_via_code", "role": "member", "head_seq": "4"}),
+    })
+    joined_out = await v08.group_join(join_api, join_inp)
+    assert "joined group grp_via_code" in joined_out
+    assert "tbg_0123456789abcdefABCDEF" not in joined_out
+    assert join_api.calls[0]["method"] == "POST" and join_api.calls[0]["path"] == "/groups/join"
+    assert join_api.calls[0]["body"] == {"code": "tbg_0123456789abcdefABCDEF"}

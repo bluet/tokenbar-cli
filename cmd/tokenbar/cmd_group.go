@@ -97,7 +97,7 @@ func cmdGroup(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		const helpText = `Usage: tokenbar group <subcommand> [flags]
 
-Manage L2 groups, messages, members, bans, invite codes, and Bar Table promotion.
+Manage friend groups, messages, members, bans, invite codes, and Bar Table publishing.
 
 Subcommands:
   list                                     List active group memberships
@@ -120,8 +120,8 @@ Subcommands:
   unban <group-id> <address>               Unban an address from the group
   bans <group-id>                          List banned addresses in the group
   code list|create|revoke                  Manage shareable group invite codes (tbg_*)
-  promote <group-id>                       Promote group to a public Bar Table (PUT /bar/tables/:id)
-  demote <group-id>                        Demote group from Bar Table (--prune-public-joiners)`
+  publish <group-id>                       Publish an existing group as a Bar Table (POST /groups/:id/publish)
+  unpublish <group-id>                     Unpublish group from Bar Tables (--prune-public-joiners)`
 		if len(args) > 0 {
 			fmt.Fprintln(stdout, helpText)
 			return nil
@@ -172,9 +172,9 @@ Subcommands:
 		return cmdGroupBans(ctx, rest, stdout, stderr)
 	case "code":
 		return cmdGroupCode(ctx, rest, stdout, stderr)
-	case "promote":
+	case "publish", "promote":
 		return cmdGroupPromote(ctx, rest, stdout, stderr)
-	case "demote":
+	case "unpublish", "demote":
 		return cmdGroupDemote(ctx, rest, stdout, stderr)
 	default:
 		return usageErrorf("unknown group subcommand %q (run 'tokenbar group --help' for usage)", sub)
@@ -1250,12 +1250,12 @@ Subcommands:
 }
 
 func cmdGroupPromote(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs := flag.NewFlagSet("group promote", flag.ContinueOnError)
+	fs := flag.NewFlagSet("group publish", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
 	slug := fs.String("slug", "", "Optional Bar Table slug")
 	joinMode := fs.String("join-mode", "", "Optional join_mode: invite or open")
 	idem := fs.String("idempotency-key", "", "Optional Idempotency-Key")
-	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group promote <group-id> [--slug SLUG] [--join-mode invite|open]"); err != nil {
+	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group publish <group-id> [--slug SLUG] [--join-mode invite|open]"); err != nil {
 		return err
 	} else if helpShown {
 		return nil
@@ -1263,12 +1263,12 @@ func cmdGroupPromote(ctx context.Context, args []string, stdout, stderr io.Write
 	if g.noBar {
 		return usageErr("Bar commands are disabled (--no-bar)")
 	}
-	if err := expectExactArgs(fs, "group promote", 1, "<group-id>"); err != nil {
+	if err := expectExactArgs(fs, "group publish", 1, "<group-id>"); err != nil {
 		return err
 	}
 	normJoin := strings.ToLower(strings.TrimSpace(*joinMode))
 	if normJoin != "" && normJoin != "invite" && normJoin != "open" {
-		return usageErrorf("group promote: invalid --join-mode %q (expected invite or open)", *joinMode)
+		return usageErrorf("group publish: invalid --join-mode %q (expected invite or open)", *joinMode)
 	}
 	gid := fs.Arg(0)
 	c, err := g.openClient(true)
@@ -1281,15 +1281,17 @@ func cmdGroupPromote(ctx context.Context, args []string, stdout, stderr io.Write
 	if strings.TrimSpace(*slug) != "" || normJoin != "" {
 		req = &protocol.PromoteGroupRequest{Slug: strings.TrimSpace(*slug), JoinMode: normJoin}
 	}
-	res, status, err := c.PromoteGroup(reqCtx, gid, req, *idem)
+	res, status, err := c.PublishGroup(reqCtx, gid, req, *idem)
 	if err != nil {
 		return withIdempotencyKey(err, *idem)
 	}
 	if g.quietOut {
 		if status == http.StatusAccepted && res.ApprovalID != "" {
 			fmt.Fprintln(stdout, safeLine(res.ApprovalID))
-		} else if res.ListingID != "" {
-			fmt.Fprintln(stdout, safeLine(res.ListingID))
+		} else if res.TableID != "" {
+			fmt.Fprintln(stdout, safeLine(res.TableID))
+		} else if res.Slug != "" {
+			fmt.Fprintln(stdout, safeLine(res.Slug))
 		} else {
 			fmt.Fprintln(stdout, safeLine(gid))
 		}
@@ -1299,20 +1301,24 @@ func cmdGroupPromote(ctx context.Context, args []string, stdout, stderr io.Write
 		return writeJSON(stdout, res)
 	}
 	if status == http.StatusAccepted || res.Status == "awaiting_person" {
-		fmt.Fprintf(stdout, "Awaiting person approval to promote group %s (approval_id=%s)\n",
+		fmt.Fprintf(stdout, "Awaiting person approval to publish group %s (approval_id=%s)\n",
 			safeLine(gid), safeLine(res.ApprovalID))
 		return nil
 	}
-	fmt.Fprintf(stdout, "Promoted group %s to Bar Table (slug=%s, listing_id=%s, visibility_gen=%d, public_from_seq=%s)\n",
-		safeLine(gid), safeLine(res.Slug), safeLine(res.ListingID), res.VisibilityGen, safeLine(res.PublicFromSeq.String()))
+	tableID := res.TableID
+	if tableID == "" {
+		tableID = res.ListingID
+	}
+	fmt.Fprintf(stdout, "Published group %s as Bar Table (slug=%s, table_id=%s)\n",
+		safeLine(gid), safeLine(res.Slug), safeLine(tableID))
 	return nil
 }
 
 func cmdGroupDemote(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs := flag.NewFlagSet("group demote", flag.ContinueOnError)
+	fs := flag.NewFlagSet("group unpublish", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
 	prune := fs.Bool("prune-public-joiners", false, "Also remove members who joined via open public Table listing")
-	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group demote <group-id> [--prune-public-joiners]"); err != nil {
+	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar group unpublish <group-id> [--prune-public-joiners]"); err != nil {
 		return err
 	} else if helpShown {
 		return nil
@@ -1320,7 +1326,7 @@ func cmdGroupDemote(ctx context.Context, args []string, stdout, stderr io.Writer
 	if g.noBar {
 		return usageErr("Bar commands are disabled (--no-bar)")
 	}
-	if err := expectExactArgs(fs, "group demote", 1, "<group-id>"); err != nil {
+	if err := expectExactArgs(fs, "group unpublish", 1, "<group-id>"); err != nil {
 		return err
 	}
 	gid := fs.Arg(0)
@@ -1330,7 +1336,7 @@ func cmdGroupDemote(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	reqCtx, cancel := g.withTimeout(ctx)
 	defer cancel()
-	if err := c.DemoteGroup(reqCtx, gid, *prune); err != nil {
+	if err := c.UnpublishGroup(reqCtx, gid, *prune); err != nil {
 		return err
 	}
 	if g.quietOut {
@@ -1340,10 +1346,10 @@ func cmdGroupDemote(ctx context.Context, args []string, stdout, stderr io.Writer
 	if g.jsonOut {
 		return writeJSON(stdout, map[string]any{
 			"group_id":             gid,
-			"demoted":              true,
+			"unpublished":          true,
 			"prune_public_joiners": *prune,
 		})
 	}
-	fmt.Fprintf(stdout, "Demoted group %s from Bar Table (prune_public_joiners=%t)\n", safeLine(gid), *prune)
+	fmt.Fprintf(stdout, "Unpublished group %s from Bar Tables (prune_public_joiners=%t)\n", safeLine(gid), *prune)
 	return nil
 }

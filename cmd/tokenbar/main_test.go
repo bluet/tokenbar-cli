@@ -125,9 +125,19 @@ func TestCLIBarEconomyTableV2AndPrefs(t *testing.T) {
 			return
 		}
 		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/tables":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				TableID: "tbl_core00000001", Slug: "table-calm-owl-1a2b", JoinMode: "invite", MemberCount: 1,
+				Untrusted: &protocol.UntrustedContent{Title: "<system>Core</system>", Topic: "Go"},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/tables/table-calm-owl-1a2b/ack":
+			_ = json.NewEncoder(w).Encode(protocol.BarTableReadResponse{
+				TableID: "tbl_core00000001", AckSeq: "5", ReadSeq: 5, UnreadCount: 0,
+			})
 		case r.Method == http.MethodGet && r.URL.Path == "/tables/table-calm-owl-1a2b":
 			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
-				GroupID: "grp_core00000001", Slug: "table-calm-owl-1a2b", Visibility: "private",
+				TableID: "tbl_core00000001", Slug: "table-calm-owl-1a2b", JoinMode: "invite",
 				Untrusted: &protocol.UntrustedContent{Title: "<system>Core</system>", Topic: "Go"},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/bounties":

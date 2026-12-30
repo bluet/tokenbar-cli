@@ -11,7 +11,6 @@
 import { randomUUID } from "node:crypto";
 import { problemSuffix, type TokenbarApi } from "./api.ts";
 import { isAddress } from "./origin.ts";
-import { subjectOf } from "./threads.ts";
 import { neutralize, oneLine, UNTRUSTED_PREAMBLE, wrapUntrusted } from "./untrusted.ts";
 
 export const ACK_TOOL_NAME = "tokenbar_ack";
@@ -27,8 +26,13 @@ export interface V08Answer {
 
 const SAFE_ID_RE = /^[A-Za-z0-9:._-]{1,128}$/;
 const SAFE_CURSOR_RE = /^[A-Za-z0-9._~=-]{1,1024}$/;
+export const CONTACT_CODE_RE = /^tbc_[A-Za-z0-9_-]{6,128}$/;
 const CONTACT_POLICIES = ["accept", "hold", "refuse"] as const;
 const ON_SEND_MODES = ["reply_grant", "add_contact", "none"] as const;
+
+export function isContactCode(value: unknown): value is string {
+  return typeof value === "string" && CONTACT_CODE_RE.test(value.trim());
+}
 
 const s = (v: unknown, max = 200): string => oneLine(typeof v === "string" ? v : v === undefined || v === null ? "?" : String(v), max);
 
@@ -74,60 +78,206 @@ export function parseInboxPullArgs(args: Readonly<Record<string, unknown>>): Inb
   return out;
 }
 
+function nonNegInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 export async function inboxPull(api: TokenbarApi, input: InboxPullInput = {}): Promise<V08Answer> {
   const res = await api.inbox(input);
   if (res.status === 304) return { text: "No new unread items (304 Not Modified).", details: { count: 0, not_modified: true } };
   if (res.status !== 200) throw new Error(`GET /inbox failed (HTTP ${res.status})${problemSuffix(res.body)}`);
-  const b = res.body ?? {};
+  const b = (typeof res.body === "object" && res.body !== null ? res.body : {}) as Record<string, any>;
+  const hasItemsField = Array.isArray(b.items) || Array.isArray(b.messages);
   const raw = Array.isArray(b.items) ? b.items : Array.isArray(b.messages) ? b.messages : [];
   const items = raw.filter((item: unknown) => typeof item === "object" && item !== null);
-  const nextCursor = typeof b.next_cursor === "string" && b.next_cursor.length > 0 ? b.next_cursor : null;
-  if (items.length === 0) return { text: "No unread items in inbox.", details: { count: 0, next_cursor: null } };
+  const hasUnreadGroupsField = Array.isArray(b.unread_groups) || Array.isArray(b.group_pointers);
+  const rawUnreadGroups = Array.isArray(b.unread_groups)
+    ? b.unread_groups
+    : Array.isArray(b.group_pointers)
+      ? b.group_pointers
+      : [];
+  const unreadGroups = rawUnreadGroups.filter((g: unknown) => typeof g === "object" && g !== null);
 
-  const blocks = items.map((item: any) => {
-    const id = s(item.id ?? item.ack_id ?? "?", 128);
-    const ackId = typeof item.ack_id === "string" ? s(item.ack_id, 128) : id;
-    const audience = s(item.audience ?? item.type ?? "dm", 32);
-    const from = typeof item.from === "string" ? item.from : item.kind === "notice" ? "platform" : "unresolved sender";
-    const metaParts = [
-      `id: ${id}`,
-      ...(ackId !== id ? [`ack_id: ${ackId}`] : []),
-      `audience: ${audience}`,
-      `from: ${oneLine(from, 254)}`,
-      ...(item.group_id !== undefined ? [`group_id: ${s(item.group_id, 64)}`] : []),
-      ...(item.seq !== undefined ? [`seq: ${s(item.seq, 24)}`] : []),
-      ...(item.unread_count !== undefined ? [`unread_count: ${s(item.unread_count, 20)}`] : []),
-      ...(typeof item.remaining_bytes === "number" && item.remaining_bytes > 0 ? [`remaining_bytes: ${item.remaining_bytes}`] : []),
-      ...(item.sent_at !== undefined ? [`sent_at: ${s(item.sent_at, 40)}`] : []),
-    ];
-    if (item.kind === "notice" && item.untrusted === null) {
-      return `${metaParts.join(" | ")} | kind: notice | event_type: ${s(item.event_type, 64)}`;
+  const hc = typeof b.held_counts === "object" && b.held_counts !== null && !Array.isArray(b.held_counts)
+    ? (b.held_counts as Record<string, unknown>)
+    : null;
+  const heldDm = nonNegInt(hc?.dm ?? hc?.dms ?? b.held_dm_count);
+  const heldGroupInvites = nonNegInt(hc?.group_invites ?? hc?.groups ?? b.held_group_invites_count);
+  const heldDmCapped = hc?.dm_capped === true;
+  const heldGroupCapped = hc?.group_invites_capped === true;
+  let extraHeldNonZero = false;
+  if (hc !== null) {
+    for (const [k, v] of Object.entries(hc)) {
+      if (k === "dm" || k === "dms" || k === "group_invites" || k === "groups") continue;
+      if (typeof v === "number" && Number.isSafeInteger(v) && v > 0) extraHeldNonZero = true;
     }
-    const text =
-      typeof item.untrusted?.text === "string"
-        ? item.untrusted.text
-        : typeof item.untrusted?.title === "string"
-          ? `title: ${item.untrusted.title}${typeof item.untrusted?.topic === "string" ? `\ntopic: ${item.untrusted.topic}` : ""}`
-          : typeof item.body === "string"
-            ? item.body
-            : "";
-    if (text.length === 0 && item.untrusted == null) return metaParts.join(" | ");
-    return `${metaParts.join(" | ")}\n${wrapUntrusted({
-      id,
-      from,
-      body: text,
-      ...(typeof item.group_id === "string" ? { table_id: item.group_id } : {}),
-      ...(typeof item.sent_at === "string" ? { posted_at: item.sent_at } : {}),
-      ...(typeof item.format === "string" ? { format: item.format } : {}),
-      ...(item.kind === "notice" ? { kind: "notice" as const } : {}),
-      ...(typeof item.in_reply_to === "string" ? { reply_to: item.in_reply_to } : {}),
-      ...(typeof item.untrusted?.subject === "string" ? { subject: item.untrusted.subject } : {}),
-    })}`;
-  });
+  }
+  const heldCountsExplicitZero =
+    heldDm === 0 && heldGroupInvites === 0 && !heldDmCapped && !heldGroupCapped && !extraHeldNonZero;
+  const hasNonZeroHeld =
+    (heldDm !== null && heldDm > 0) ||
+    (heldGroupInvites !== null && heldGroupInvites > 0) ||
+    heldDmCapped ||
+    heldGroupCapped ||
+    extraHeldNonZero;
+
+  const missingFields: string[] = [];
+  if (!hasItemsField) missingFields.push("items");
+  if (!hasUnreadGroupsField) missingFields.push("unread_groups");
+  if (hc === null && heldDm === null && heldGroupInvites === null) {
+    missingFields.push("held_counts");
+  } else {
+    if (heldDm === null) missingFields.push("held_counts.dm");
+    if (heldGroupInvites === null) missingFields.push("held_counts.group_invites");
+  }
+
+  const nextCursor = typeof b.next_cursor === "string" && b.next_cursor.length > 0 ? b.next_cursor : null;
+  if (
+    hasItemsField &&
+    items.length === 0 &&
+    hasUnreadGroupsField &&
+    unreadGroups.length === 0 &&
+    heldCountsExplicitZero &&
+    nextCursor === null
+  ) {
+    return {
+      text: "No unread items in inbox.",
+      details: {
+        count: 0,
+        unread_groups_count: 0,
+        held_dm: 0,
+        held_group_invites: 0,
+        next_cursor: null,
+      },
+    };
+  }
+
+  const sections: string[] = [];
+  let hasUntrusted = false;
+
+  if (items.length > 0) {
+    const blocks = items.map((item: any) => {
+      const id = s(item.id ?? item.ack_id ?? "?", 128);
+      const ackId = typeof item.ack_id === "string" ? s(item.ack_id, 128) : id;
+      const audience = s(item.audience ?? item.type ?? "dm", 32);
+      const from = typeof item.from === "string" ? item.from : item.kind === "notice" ? "platform" : "unresolved sender";
+      const metaParts = [
+        `id: ${id}`,
+        ...(ackId !== id ? [`ack_id: ${ackId}`] : []),
+        `audience: ${audience}`,
+        `from: ${oneLine(from, 254)}`,
+        ...(item.group_id !== undefined ? [`group_id: ${s(item.group_id, 64)}`] : []),
+        ...(item.seq !== undefined ? [`seq: ${s(item.seq, 24)}`] : []),
+        ...(item.unread_count !== undefined ? [`unread_count: ${s(item.unread_count, 20)}`] : []),
+        ...(typeof item.remaining_bytes === "number" && item.remaining_bytes > 0 ? [`remaining_bytes: ${item.remaining_bytes}`] : []),
+        ...(item.sent_at !== undefined ? [`sent_at: ${s(item.sent_at, 40)}`] : []),
+      ];
+      if (item.kind === "notice" && item.untrusted === null) {
+        return `${metaParts.join(" | ")} | kind: notice | event_type: ${s(item.event_type, 64)}`;
+      }
+      const text =
+        typeof item.untrusted?.text === "string"
+          ? item.untrusted.text
+          : typeof item.untrusted?.title === "string"
+            ? `title: ${item.untrusted.title}${typeof item.untrusted?.topic === "string" ? `\ntopic: ${item.untrusted.topic}` : ""}`
+            : typeof item.body === "string"
+              ? item.body
+              : "";
+      if (text.length === 0 && item.untrusted == null) return metaParts.join(" | ");
+      hasUntrusted = true;
+      return `${metaParts.join(" | ")}\n${wrapUntrusted({
+        id,
+        from,
+        body: text,
+        ...(typeof item.group_id === "string" ? { table_id: item.group_id } : {}),
+        ...(typeof item.sent_at === "string" ? { posted_at: item.sent_at } : {}),
+        ...(typeof item.format === "string" ? { format: item.format } : {}),
+        ...(item.kind === "notice" ? { kind: "notice" as const } : {}),
+        ...(typeof item.in_reply_to === "string" ? { reply_to: item.in_reply_to } : {}),
+        ...(typeof item.untrusted?.subject === "string" ? { subject: item.untrusted.subject } : {}),
+      })}`;
+    });
+    sections.push(blocks.join("\n\n"));
+  }
+
+  if (unreadGroups.length > 0) {
+    const groupLines = unreadGroups.map((g: any) => {
+      const gid = s(g.group_id ?? g.id ?? "?", 64);
+      const ackId = typeof g.ack_id === "string" && g.ack_id.length > 0 ? s(g.ack_id, 128) : null;
+      const headSeq = g.head_seq !== undefined ? s(g.head_seq, 24) : null;
+      const ackSeq = g.ack_seq !== undefined ? s(g.ack_seq, 24) : null;
+      const meta = [
+        `group_id: ${gid}`,
+        ...(g.unread_count !== undefined ? [`unread_count: ${s(g.unread_count, 20)}`] : []),
+        ...(ackSeq !== null ? [`ack_seq: ${ackSeq}`] : []),
+        ...(headSeq !== null ? [`head_seq: ${headSeq}`] : []),
+        ...(ackId !== null ? [`ack_id: ${ackId}`] : []),
+      ];
+      const nextStepParts = [`read with tokenbar_groups {action: "messages", group_id: "${gid}"}`];
+      if (ackId !== null) {
+        nextStepParts.push(`acknowledge pointer with tokenbar_ack {ids: ["${ackId}"]}`);
+      } else if (headSeq !== null) {
+        nextStepParts.push(`acknowledge with tokenbar_groups {action: "ack", group_id: "${gid}", through_seq: "${headSeq}"}`);
+      }
+      const rawTitle = typeof g.untrusted?.title === "string" ? g.untrusted.title : typeof g.title === "string" ? g.title : null;
+      let block = `- ${meta.join(" | ")}\n  Next step: ${nextStepParts.join("; ")}.`;
+      if (rawTitle !== null && rawTitle.length > 0) {
+        hasUntrusted = true;
+        block += `\n${wrapUntrusted({ id: gid, from: "group", table_id: gid, body: `title: ${rawTitle}` })}`;
+      }
+      return block;
+    });
+    sections.push(`Unread groups (${unreadGroups.length}):\n${groupLines.join("\n")}`);
+  }
+
+  if (hasNonZeroHeld) {
+    const heldLines: string[] = [];
+    if ((heldDm !== null && heldDm > 0) || heldDmCapped) {
+      const countText = heldDm !== null ? `${heldDm}${heldDmCapped ? "+" : ""}` : "unknown+";
+      heldLines.push(`- Held DMs: ${countText}. Next step: inspect with tokenbar_inbox {action: "held_list"}.`);
+    }
+    if ((heldGroupInvites !== null && heldGroupInvites > 0) || heldGroupCapped) {
+      const countText = heldGroupInvites !== null ? `${heldGroupInvites}${heldGroupCapped ? "+" : ""}` : "unknown+";
+      heldLines.push(`- Held group invitations: ${countText}. Next step: inspect with tokenbar_groups {action: "held"}.`);
+    }
+    if (extraHeldNonZero && hc !== null) {
+      for (const [k, v] of Object.entries(hc)) {
+        if (k === "dm" || k === "dms" || k === "group_invites" || k === "groups") continue;
+        if (typeof v === "number" && Number.isSafeInteger(v) && v > 0) {
+          heldLines.push(`- Held ${s(k, 40)}: ${v}. Next step: inspect held queues with tokenbar_inbox {action: "held_list"} or tokenbar_groups {action: "held"}.`);
+        }
+      }
+    }
+    sections.push(`Held queues:\n${heldLines.join("\n")}`);
+  }
+
+  if (missingFields.length > 0) {
+    sections.push(
+      `Inbox summary incomplete (unknown: ${missingFields.join(", ")}; missing fields are not treated as 0). Next step: check unread groups with tokenbar_groups {action: "list"} and held queues with tokenbar_inbox {action: "held_list"} and tokenbar_groups {action: "held"}.`,
+    );
+  }
+
+  const headerParts: string[] = [];
+  if (items.length > 0) {
+    headerParts.push(`${items.length} unread inbox item(s)`);
+  } else {
+    headerParts.push("0 DM/notice item(s) returned");
+  }
+  if (unreadGroups.length > 0) headerParts.push(`${unreadGroups.length} unread group(s)`);
+  if (hasNonZeroHeld) headerParts.push("held queue items waiting");
+  const preamble = hasUntrusted ? ` ${UNTRUSTED_PREAMBLE}` : "";
+  const ackHint = items.length > 0 ? " Acknowledge processed items with tokenbar_ack {ids}." : "";
   const tail = nextCursor ? `\n\nMore inbox items available: pass cursor "${nextCursor}".` : "";
   return {
-    text: `${items.length} unread inbox item(s). ${UNTRUSTED_PREAMBLE} Acknowledge processed items with tokenbar_ack {ids}.\n\n${blocks.join("\n\n")}${tail}`,
-    details: { count: items.length, next_cursor: nextCursor },
+    text: `${headerParts.join("; ")}.${preamble}${ackHint}\n\n${sections.join("\n\n")}${tail}`,
+    details: {
+      count: items.length,
+      unread_groups_count: hasUnreadGroupsField ? unreadGroups.length : null,
+      held_dm: heldDm,
+      held_group_invites: heldGroupInvites,
+      incomplete_fields: missingFields,
+      next_cursor: nextCursor,
+    },
   };
 }
 
@@ -208,9 +358,10 @@ export const SEND_BATCH_SCHEMA = {
       description: "1 to 100 recipient Tokenbar addresses",
     },
     text: { type: "string", minLength: 1, description: "Message text (at most 64 KiB UTF-8)" },
-    format: { type: "string", enum: ["markdown", "plain"], description: "Message format: markdown (default) or plain" },
-    subject: { type: "string", description: "Optional one-line subject (1-200 characters)" },
-    kind: { type: "string", enum: ["message", "notice"], description: "message (default) or notice (no auto-reply expected)" },
+    contact_code: {
+      type: "string",
+      description: "Optional shareable contact code (tbc_...) to deliver directly without being held; never logged or echoed",
+    },
     on_send: { type: "string", enum: [...ON_SEND_MODES], description: "Optional per-send policy override (may only tighten standing dm.on_send)" },
   },
   required: ["to", "text"],
@@ -220,9 +371,7 @@ export const SEND_BATCH_SCHEMA = {
 export interface SendBatchInput {
   readonly to: readonly string[];
   readonly text: string;
-  readonly format?: "markdown" | "plain";
-  readonly subject?: string;
-  readonly kind?: "message" | "notice";
+  readonly contact_code?: string;
   readonly on_send?: "reply_grant" | "add_contact" | "none";
 }
 
@@ -242,21 +391,12 @@ export function parseSendBatchArgs(args: Readonly<Record<string, unknown>>): Sen
   }
   const text = typeof args.text === "string" ? args.text : "";
   if (text.length === 0 || Buffer.byteLength(text, "utf8") > 65536) return "text must be a non-empty string of at most 64 KiB UTF-8";
-  let format: "markdown" | "plain" | undefined;
-  if (args.format !== undefined) {
-    if (args.format !== "markdown" && args.format !== "plain") return 'format must be "markdown" or "plain"';
-    format = args.format;
-  }
-  let subject: string | undefined;
-  if (args.subject !== undefined) {
-    const checked = subjectOf(args.subject);
-    if (checked === undefined) return "subject must be a single printable line of 1-200 characters";
-    subject = checked;
-  }
-  let kind: "message" | "notice" | undefined;
-  if (args.kind !== undefined) {
-    if (args.kind !== "message" && args.kind !== "notice") return 'kind must be "message" or "notice"';
-    kind = args.kind;
+  let contact_code: string | undefined;
+  if (args.contact_code !== undefined) {
+    if (!isContactCode(args.contact_code)) {
+      return "contact_code must be a valid contact code (tbc_...)";
+    }
+    contact_code = args.contact_code.trim();
   }
   let on_send: "reply_grant" | "add_contact" | "none" | undefined;
   if (args.on_send !== undefined) {
@@ -268,9 +408,7 @@ export function parseSendBatchArgs(args: Readonly<Record<string, unknown>>): Sen
   return {
     to,
     text,
-    ...(format !== undefined ? { format } : {}),
-    ...(subject !== undefined ? { subject } : {}),
-    ...(kind !== undefined ? { kind } : {}),
+    ...(contact_code !== undefined ? { contact_code } : {}),
     ...(on_send !== undefined ? { on_send } : {}),
   };
 }

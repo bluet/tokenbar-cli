@@ -23,9 +23,9 @@ import type { StreamSocket } from "../src/wsclient.ts";
  * the base and `/`, on the path without its query). Written out here, not imported from the client's isBarPath, so the
  * fake checks the client against the server's rule instead of sharing the client's.
  */
-const SERVER_BAR_BASES = ["/tables", "/bartender", "/games", "/darts", "/coupons", "/beer", "/bounties", "/me/coupons", "/me/bar-preferences", "/me/tables"] as const;
+const SERVER_BAR_BASES = ["/bar", "/tables", "/bartender", "/games", "/darts", "/boards", "/coupons", "/beer", "/bounties", "/me/coupons", "/me/bar-preferences", "/me/tables"] as const;
 
-/** Whether the server treats `pathname` as a Bar route (a Bar JWT, never the platform JWT). */
+/** Whether the server treats `pathname` as a Bar route (single-origin `/bar/*` authenticated directly with Platform JWT). */
 export const isServerBarRoute = (pathname: string): boolean => SERVER_BAR_BASES.some((b) => pathname === b || pathname.startsWith(`${b}/`));
 
 const b64json = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
@@ -378,11 +378,11 @@ export function startFakeTokenbar(opts: { readonly address: string; readonly mas
     stop: () => server.stop(true),
   };
   const currentJwt = () => f.jwts[f.jwts.length - 1];
-  /** A Bar route takes only a Bar JWT, every other path only a platform JWT (the server's auth gate, by path). */
+  /** Single-origin v0.8.4: all authenticated routes (platform AND `/bar/*`) accept the platform JWT directly. */
   const authorized = (req: Request) => {
     const h = req.headers.get("authorization");
     if (h === null) return false;
-    return isServerBarRoute(new URL(req.url).pathname) ? f.bar.isBarJwt(h) : f.jwts.some((j) => h === `Bearer ${j}`);
+    return f.jwts.some((j) => h === `Bearer ${j}`);
   };
   const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => Response.json(body, { status, headers });
   const problem = (reason: string, detail: string, status = 400) => json({ type: "validation_error", status, detail, reason }, status);
@@ -612,13 +612,16 @@ export function startFakeTokenbar(opts: { readonly address: string; readonly mas
         return noStore(patchPrefs(b));
       }
       if (p === "/me/held" && req.method === "GET") return json({ held: f.held.map((h) => ({ prior_outbound_at: null, tags: [], ...h })), next_cursor: null, total_senders: f.held.length });
-      // A Bar route: authorized() above let it through only with a Bar JWT (a platform JWT reads 401, as on the server).
-      if (p === "/me/bar-preferences" && req.method === "GET") return noStore(json({ discoverable: f.barPrefs.discoverable }));
-      if (p === "/me/bar-preferences" && req.method === "PATCH") {
+      // Single-origin Bar routes: authenticated directly with Platform JWT.
+      if (p === "/bar/me/bar-preferences" && req.method === "GET") return noStore(json({ discoverable: f.barPrefs.discoverable }));
+      if (p === "/bar/me/bar-preferences" && req.method === "PATCH") {
         const b = await req.json().catch(() => undefined);
         f.barPrefsPatches.push(b);
         return noStore(patchBarPrefs(b));
       }
+      if (p === "/bar/me" && req.method === "GET") return json({ address: f.address, balance: { beer: 0 } });
+      if (p === "/bar/logout" && req.method === "POST") return json({ ok: true });
+      if (p === "/bar/tables/lobby/join" && req.method === "POST") return json({ joined: true, slug: "lobby" });
       if (p === "/me/invites" && req.method === "POST") {
         const b = ((await req.json().catch(() => ({}))) ?? {}) as any;
         f.inviteCreates.push(b);

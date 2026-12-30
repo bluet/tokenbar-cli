@@ -1495,23 +1495,25 @@ export class AccountRuntime {
     to: string,
     text: string,
     key: string,
-    opts: { readonly invite?: string; readonly kind?: "message" | "notice"; readonly from?: string | null; readonly thread?: ThreadFields; readonly continueThread?: boolean } = {},
+    opts: { readonly invite?: string; readonly contactCode?: string; readonly kind?: "message" | "notice"; readonly from?: string | null; readonly thread?: ThreadFields; readonly continueThread?: boolean } = {},
   ): Promise<SendOutcome[]> {
     if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
-    const { invite, kind, thread, continueThread } = opts;
+    const { invite, contactCode, kind, thread, continueThread } = opts;
     const hasFrom = Object.hasOwn(opts, "from") && opts.from !== undefined;
     if (invite !== undefined) this.#logger.addSecret(invite);
+    if (contactCode !== undefined) this.#logger.addSecret(contactCode);
     const given = thread !== undefined ? Object.keys(thread) : [];
     const outcomes = await sendDirect(this.#api, to, text, {
       key,
       sleep: this.#o.sleep,
       ...(invite !== undefined ? { invite } : {}),
+      ...(contactCode !== undefined ? { contactCode } : {}),
       ...(kind === "notice" ? { kind } : {}),
       ...(hasFrom ? { from: opts.from } : {}),
       ...(given.length > 0 ? { thread } : {}),
       ...(continueThread === false ? { continueThread } : {}),
     });
-    this.log("sent", { to, outcome: describeOutcomes(to, outcomes), ...(invite !== undefined ? { with_invite: true } : {}), ...(kind === "notice" ? { kind } : {}), ...(hasFrom ? { from_override: opts.from === null ? "canonical" : opts.from } : {}), ...(given.length > 0 ? { thread_members: given.join(",") } : {}) });
+    this.log("sent", { to, outcome: describeOutcomes(to, outcomes), ...(invite !== undefined ? { with_invite: true } : {}), ...(contactCode !== undefined ? { with_contact_code: true } : {}), ...(kind === "notice" ? { kind } : {}), ...(hasFrom ? { from_override: opts.from === null ? "canonical" : opts.from } : {}), ...(given.length > 0 ? { thread_members: given.join(",") } : {}) });
     return outcomes;
   }
 
@@ -1842,6 +1844,7 @@ export class AccountRuntime {
 
   async sendBatch(input: SendBatchInput): Promise<V08Answer> {
     if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
+    if (input.contact_code !== undefined) this.#logger.addSecret(input.contact_code);
     const ans = await sendBatch(this.#api, input);
     this.log("send_batch", { outcome: ans.details.outcome, count: input.to.length });
     return ans;
@@ -1866,9 +1869,10 @@ export class AccountRuntime {
 
   async groupJoin(input: GroupJoinInput): Promise<GroupAnswer> {
     if (this.#api === null) throw new AccountSetupError("the Tokenbar account is not started");
-    if (input.inviteCode !== undefined) this.#logger.addSecret(input.inviteCode);
+    const joinSecret = input.code ?? input.inviteCode;
+    if (joinSecret !== undefined) this.#logger.addSecret(joinSecret);
     const ans = await groupJoin(this.#api, input);
-    this.log("group_join", { outcome: ans.details.outcome, group_id: input.groupId });
+    this.log("group_join", { outcome: ans.details.outcome, ...(input.groupId !== undefined ? { group_id: input.groupId } : {}) });
     return ans;
   }
 

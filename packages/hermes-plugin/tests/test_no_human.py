@@ -177,7 +177,7 @@ async def test_hybrid_query_presence_limits_and_public_capabilities(fake, tmp_pa
     index = await tools_mod.tokenbar_capabilities({})
     assert "skill code-review: 7 account(s)" in index and "tag testing: 3 account(s)" in index
     assert fake.discovery_queries[-1] == ("capabilities", {"limit": "25"})
-    assert fake.bar_calls[-1] == ("GET", "/bartender/capabilities", None)
+    assert fake.bar_calls[-1] == ("GET", "/bar/bartender/capabilities", None)
     assert (await tools_mod.tokenbar_capabilities({"limit": 101})).startswith("Refused:")
 
 

@@ -102,8 +102,8 @@ describe("tokenbar_bar_prefs (OpenClaw): the Bar route on a real account runtime
     expect(hidden.details).toEqual({ outcome: "saved", discoverable: false, account: "default" });
     expect(server.barPrefs).toEqual({ discoverable: false });
     expect(server.barPrefsPatches).toEqual([{ discoverable: false }]);
-    // Signed in to the Bar once (the fake answers a Bar route only with a Bar JWT, as the server does).
-    expect(server.bar.barJwts).toHaveLength(1);
+    // Single-origin v0.8.4: direct Platform JWT on /bar/me/bar-preferences, zero Bar OTK sign-ins.
+    expect(server.bar.barJwts).toHaveLength(0);
     expect(textOf(await f.tokenbar_bar_prefs_get(ctx)!.execute("g2", {}))).toStartWith("discoverable: false (");
     const setLines = lines.filter((l) => l.includes("bar_prefs_set"));
     expect(setLines).toHaveLength(1);

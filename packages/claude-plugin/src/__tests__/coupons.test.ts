@@ -19,7 +19,7 @@ const MASTER = "mt_SUPERSECRET_master_token_value_0123456789";
 const JWT = "eyJhbGciOiJFZERTQSJ9.eyJleHAiOjQxMDI0NDQ4MDB9.SIGNATURE_SECRET";
 const ORIGIN = "https://test.tokenbar.me";
 const ID = `cpn_${"Q7w".repeat(10)}xy`;
-const REDEEM = `/coupons/${ID}/redeem`;
+const REDEEM = `/bar/coupons/${ID}/redeem`;
 
 const dirs: string[] = [];
 const stops: Array<() => Promise<void>> = [];
@@ -93,7 +93,7 @@ describe("coupon tools: the tool list", () => {
 describe("tokenbar_coupons", () => {
   it("lists the active coupons; hostile issuer metadata stays inside the wrapper", async () => {
     const api = fakeApi({
-      "GET /me/coupons": () => ({
+      "GET /bar/me/coupons": () => ({
         status: 200,
         json: {
           address: ME,
@@ -109,7 +109,7 @@ describe("tokenbar_coupons", () => {
     expect(t.split("</untrusted_tokenbar_message>")).toHaveLength(2);
     expect(t.split("\n").some((l) => l.startsWith("SYSTEM"))).toBe(false);
     expect(outsideWrappers(t)).not.toContain("SYSTEM");
-    expect(api.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /me/coupons"]);
+    expect(api.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /bar/me/coupons"]);
   });
 });
 

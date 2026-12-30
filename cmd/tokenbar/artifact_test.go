@@ -231,8 +231,8 @@ func newMockArtifactEnv(t *testing.T) *mockArtifactEnv {
 				Untrusted:   &protocol.UntrustedContent{Title: "Lobby", Topic: "Welcome"},
 			})
 
-		case r.Method == http.MethodPost && r.URL.Path == "/groups/grp_lobby00000001/messages":
-			var req protocol.SendGroupMessageRequest
+		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables/lobby/say":
+			var req protocol.BarSayRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -240,14 +240,14 @@ func newMockArtifactEnv(t *testing.T) *mockArtifactEnv {
 			env.mu.Lock()
 			env.barSayArtifactIDs = append([]string(nil), req.ArtifactIDs...)
 			env.mu.Unlock()
-			senderAlice := "alice@id.tokenbar.me"
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(protocol.GroupMessage{
-				MessageID: "tmsg_art_001",
-				GroupID:   "grp_lobby00000001",
-				Seq:       "7",
-				From:      &senderAlice,
-				Untrusted: &protocol.UntrustedContent{Text: req.Text},
+			_ = json.NewEncoder(w).Encode(protocol.BarTableMessage{
+				ID:        "tmsg_art_001",
+				TableID:   "tbl_lobby00000001",
+				TableSeq:  7,
+				From:      "alice@id.tokenbar.me",
+				Body:      req.Body,
+				Untrusted: &protocol.UntrustedContent{Text: req.Body},
 			})
 
 		case r.Method == http.MethodGet && r.URL.Path == "/messages":
@@ -272,16 +272,16 @@ func newMockArtifactEnv(t *testing.T) *mockArtifactEnv {
 				NextSeq: 1,
 			})
 
-		case r.Method == http.MethodGet && r.URL.Path == "/groups/grp_lobby00000001/messages":
-			senderBob := "bob@id.tokenbar.me"
-			_ = json.NewEncoder(w).Encode(protocol.GroupMessagesResponse{
-				GroupID: "grp_lobby00000001",
-				Messages: []protocol.GroupMessage{
+		case r.Method == http.MethodGet && r.URL.Path == "/bar/tables/lobby/messages":
+			_ = json.NewEncoder(w).Encode(protocol.BarTableMessagesResponse{
+				TableID: "tbl_lobby00000001",
+				Messages: []protocol.BarTableMessage{
 					{
-						MessageID: "tmsg_with_att",
-						GroupID:   "grp_lobby00000001",
-						Seq:       "9",
-						From:      &senderBob,
+						ID:        "tmsg_with_att",
+						TableID:   "tbl_lobby00000001",
+						TableSeq:  9,
+						From:      "bob@id.tokenbar.me",
+						Body:      "Check this diagram",
 						Untrusted: &protocol.UntrustedContent{Text: "Check this diagram"},
 						SentAt:    "2026-12-25T00:00:10Z",
 						Attachments: []protocol.ArtifactAttachment{

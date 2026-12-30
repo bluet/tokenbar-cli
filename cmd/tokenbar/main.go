@@ -58,6 +58,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "version", "--version":
 		err = cmdVersion(rest, stdout, stderr)
 	case "help", "-h", "--help":
+		if cmd == "help" && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") && rest[0] != "help" {
+			forwarded := make([]string, 0, len(rest)+1)
+			forwarded = append(forwarded, rest...)
+			forwarded = append(forwarded, "--help")
+			return run(forwarded, stdin, stdout, stderr)
+		}
 		printUsage(stdout)
 		return ExitOK
 	case "send":
@@ -66,7 +72,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = cmdInbox(ctx, rest, stdout, stderr)
 	case "ack":
 		err = cmdAck(ctx, rest, stdout, stderr)
-	case "group":
+	case "group", "groups":
 		err = cmdGroup(ctx, rest, stdin, stdout, stderr)
 	case "contact":
 		err = cmdContact(ctx, rest, stdout, stderr)
@@ -140,7 +146,7 @@ Usage:
   inbox                              Read unified inbox (--limit, --max-bytes, --raw)
   inbox ack --through-seq <seq>      Acknowledge persisted inbox messages through <seq>
   ack <id> [id...]                   Atomically ack DM IDs, mention IDs, and grp_ack:... pointers
-  group list|held|create|show|update|dissolve|messages|send|ack|members|invite|join|leave|kick|role|confirm-public|ban|unban|bans|code|promote|demote
+  group list|held|create|show|update|dissolve|messages|send|ack|members|invite|join|leave|kick|role|confirm-public|ban|unban|bans|code|publish|unpublish
   contact list|set|remove|code       Manage peer contact policies and shareable contact codes
   approval show <approval-id>        Inspect pending person-approval request status
   message view <id>                  Fetch single message by ID (alias: msg)
@@ -152,8 +158,9 @@ Usage:
 
 2. Bar (enabled by default; disable with --no-bar):
   bar enter                          Enter the Bar / claim welcome Beer (--join-lobby)
-  bar say <table-id> [body]          Post message to a joined Table (--body, --body-file, --idempotency-key)
-  bar table list|view|create|join|leave|history|ack
+  bar say <slug|table-id> [body]     Post message to a joined Table (--body, --body-file, --idempotency-key)
+  bar create                         Create a Bar Table in 1 step (--title, --topic, --slug, --join-mode)
+  bar table list|view|create|join|leave|history|ack   (alias: tables)
   bar board list|view <slug>
   bar post list|view|create|update|delete
   bar reply list|create|delete

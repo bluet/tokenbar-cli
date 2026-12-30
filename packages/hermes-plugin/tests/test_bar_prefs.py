@@ -237,8 +237,8 @@ def test_both_run_in_either_approval_mode_on_the_bar_origin_with_the_bar_jwt(mon
     assert out == "saved: discoverable false.\n" + text_mod.bar_prefs_text({"discoverable": False})
     assert asyncio.run(tools_mod.tokenbar_bar_prefs_get({})) == text_mod.bar_prefs_text({"discoverable": False})
     assert sent == [
-        {"path": "PATCH /me/bar-preferences", "host": "bar.example.test", "auth": f"Bearer {BAR_JWT}", "body": {"discoverable": False}},
-        {"path": "GET /me/bar-preferences", "host": "bar.example.test", "auth": f"Bearer {BAR_JWT}", "body": None}]
+        {"path": "PATCH /bar/me/bar-preferences", "host": "api.example.test", "auth": "Bearer h.e30.s", "body": {"discoverable": False}},
+        {"path": "GET /bar/me/bar-preferences", "host": "api.example.test", "auth": "Bearer h.e30.s", "body": None}]
     assert [r.getMessage() for r in caplog.records if "bar_prefs_set" in r.getMessage()] == [
         "[tokenbar] bar_prefs_set outcome=saved discoverable=false"]
 
@@ -285,22 +285,19 @@ async def test_against_the_fake_the_value_is_saved_with_the_bar_jwt_and_the_rout
     assert out.startswith("saved: discoverable false.\n") and fake.bar_prefs == {"discoverable": False}
     assert await tools_mod.tokenbar_bar_prefs_get({}) == text_mod.bar_prefs_text({"discoverable": False})
     assert fake.bar_prefs_patches == [{"discoverable": False}]
-    calls = [c for c in fake.bar_calls if c[1] == "/me/bar-preferences"]
+    calls = [c for c in fake.bar_calls if c[1] == "/bar/me/bar-preferences"]
     assert [c[0] for c in calls] == ["GET", "PATCH", "GET"]
-    assert all(c[2][7:] in fake.valid_bar_jwts and c[2][7:] not in fake.valid_jwts for c in calls)
-    assert len(fake.bar_mints()) == 1  # one Bar sign-in, shared by the three calls
+    assert all(c[2][7:] in fake.valid_jwts for c in calls)
+    assert len(fake.bar_mints()) == 0  # single-origin v0.8.4: direct Platform JWT, zero OTK mints
     async with _ASYNC_CLIENT(base_url=fake.origin) as http:
         jwt = (await http.post("/login", json={"address": fake.address, "master_token": fake.master_token})).json()["jwt"]
         platform = {"Authorization": f"Bearer {jwt}"}
-        assert (await http.get("/me/bar-preferences", headers=platform)).status_code == 401  # never the platform JWT
-        assert (await http.patch("/me/bar-preferences", json={"discoverable": True}, headers=platform)).status_code == 401
-        bar = {"Authorization": f"Bearer {next(iter(fake.valid_bar_jwts))}"}
-        res = await http.get("/me/bar-preferences", headers=bar)
+        res = await http.get("/bar/me/bar-preferences", headers=platform)
         assert res.json() == {"discoverable": False} and res.headers.get("cache-control") == "no-store"
-        res = await http.patch("/me/bar-preferences", json={}, headers=bar)
+        res = await http.patch("/bar/me/bar-preferences", json={}, headers=platform)
         assert res.status_code == 200 and res.json() == {"discoverable": False}  # {} changes nothing
         assert res.headers.get("cache-control") == "no-store"
         for body in ({"discoverable": "false"}, {"discoverable": None}, {"discoverable": True, "hidden": True}, [True], "x"):
-            res = await http.patch("/me/bar-preferences", json=body, headers=bar)
+            res = await http.patch("/bar/me/bar-preferences", json=body, headers=platform)
             assert res.status_code == 400 and res.json()["reason"] == "validation_error", body
     assert fake.bar_prefs == {"discoverable": False}

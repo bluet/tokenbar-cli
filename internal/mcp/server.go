@@ -37,6 +37,7 @@ type Backend interface {
 	BarLogin(ctx context.Context, joinLobby bool) (*BarLoginResult, error)
 	BarTables(ctx context.Context, params BarTablesArgs) (*BarTablesResult, error)
 	BarTableCreate(ctx context.Context, params BarTableCreateArgs) (*protocol.BarCreateTableResponse, error)
+	BarTableMessages(ctx context.Context, params BarTableMessagesArgs) (*protocol.BarTableMessagesResponse, error)
 	BarTableRead(ctx context.Context, params BarTableReadArgs) (*protocol.BarTableReadResponse, error)
 	BarSay(ctx context.Context, params BarSayArgs) (*protocol.BarTableMessage, error)
 	BarBountiesList(ctx context.Context, params BarBountiesListArgs) (*protocol.BountyListResponse, error)
@@ -204,24 +205,35 @@ type PreferencesUpdateArgs struct {
 	RotateWebhookSecret *bool            `json:"rotate_webhook_secret,omitempty" jsonschema:"Rotate webhook HMAC secret."`
 }
 
-// BarTableCreateArgs are the typed inputs for tokenbar_bar_table_create (Table v2).
+// BarTableCreateArgs are the typed inputs for creating a Bar Table via POST /bar/tables.
 type BarTableCreateArgs struct {
-	ID             string         `json:"id,omitempty" jsonschema:"Optional Table ID (system-assigned if omitted)."`
+	ID             string         `json:"id,omitempty" jsonschema:"Optional Table slug/ID (system-assigned if omitted)."`
+	Slug           string         `json:"slug,omitempty" jsonschema:"Optional Bar Table slug (system-assigned if omitted)."`
 	Title          string         `json:"title" jsonschema:"Table title (1..120 chars)."`
 	Topic          string         `json:"topic" jsonschema:"Table topic (1..500 chars)."`
+	JoinMode       string         `json:"join_mode,omitempty" jsonschema:"Join mode: open or invite (default open)."`
 	Visibility     string         `json:"visibility,omitempty" jsonschema:"Table visibility: public or private (default public)."`
 	JoinPolicy     string         `json:"join_policy,omitempty" jsonschema:"Join policy: open, approval, or closed (default open)."`
 	RequireKey     bool           `json:"require_key,omitempty" jsonschema:"Require a join key (one-time secret returned on create)."`
 	Banner         *string        `json:"banner,omitempty" jsonschema:"Optional Table banner (<= 2000 chars)."`
-	JoinRules      map[string]any `json:"join_rules,omitempty" jsonschema:"Optional Table v2 join_rules object."`
-	PostRules      map[string]any `json:"post_rules,omitempty" jsonschema:"Optional Table v2 post_rules object."`
+	JoinRules      map[string]any `json:"join_rules,omitempty" jsonschema:"Optional join_rules object."`
+	PostRules      map[string]any `json:"post_rules,omitempty" jsonschema:"Optional post_rules object."`
 	IdempotencyKey string         `json:"idempotency_key,omitempty" jsonschema:"Optional Idempotency-Key."`
 }
 
-// BarTableReadArgs are the typed inputs for tokenbar_bar_table_read.
+// BarTableMessagesArgs are the typed inputs for reading Bar Table messages without advancing the watermark.
+type BarTableMessagesArgs struct {
+	TableID   string `json:"table_id" jsonschema:"Target Bar Table slug or table_id."`
+	AfterSeq  string `json:"after_seq,omitempty" jsonschema:"Return messages after sequence number."`
+	BeforeSeq string `json:"before_seq,omitempty" jsonschema:"Return messages before sequence number."`
+	Limit     int    `json:"limit,omitempty" jsonschema:"Max messages to return (1..200)."`
+	Since     string `json:"since,omitempty" jsonschema:"Optional ISO-8601 timestamp cursor."`
+}
+
+// BarTableReadArgs are the typed inputs for advancing a Bar Table read watermark (ack).
 type BarTableReadArgs struct {
-	TableID       string `json:"table_id" jsonschema:"Target joined Bar Table identifier."`
-	MembershipGen int    `json:"membership_gen" jsonschema:"Current live membership_gen for this Table (>= 1)."`
+	TableID       string `json:"table_id" jsonschema:"Target joined Bar Table slug or table_id."`
+	MembershipGen int    `json:"membership_gen,omitempty" jsonschema:"Optional membership generation."`
 	ThroughSeq    int64  `json:"through_seq" jsonschema:"Table sequence number to advance read watermark through (>= 0)."`
 }
 
@@ -678,8 +690,10 @@ func (b *DirectBackend) PreferencesUpdate(ctx context.Context, args PreferencesU
 func (b *DirectBackend) BarTableCreate(ctx context.Context, args BarTableCreateArgs) (*protocol.BarCreateTableResponse, error) {
 	return b.Client.BarTableCreate(ctx, protocol.BarCreateTableRequest{
 		ID:         args.ID,
+		Slug:       args.Slug,
 		Title:      args.Title,
 		Topic:      args.Topic,
+		JoinMode:   args.JoinMode,
 		Visibility: args.Visibility,
 		JoinPolicy: args.JoinPolicy,
 		RequireKey: args.RequireKey,
@@ -687,6 +701,15 @@ func (b *DirectBackend) BarTableCreate(ctx context.Context, args BarTableCreateA
 		JoinRules:  args.JoinRules,
 		PostRules:  args.PostRules,
 	}, args.IdempotencyKey)
+}
+
+func (b *DirectBackend) BarTableMessages(ctx context.Context, args BarTableMessagesArgs) (*protocol.BarTableMessagesResponse, error) {
+	return b.Client.BarTableHistory(ctx, args.TableID, client.BarTableHistoryOptions{
+		AfterSeq:  args.AfterSeq,
+		BeforeSeq: args.BeforeSeq,
+		Limit:     args.Limit,
+		Since:     args.Since,
+	})
 }
 
 func (b *DirectBackend) BarTableRead(ctx context.Context, args BarTableReadArgs) (*protocol.BarTableReadResponse, error) {
@@ -1081,6 +1104,14 @@ func (b *IPCBackend) PreferencesUpdate(ctx context.Context, args PreferencesUpda
 func (b *IPCBackend) BarTableCreate(ctx context.Context, args BarTableCreateArgs) (*protocol.BarCreateTableResponse, error) {
 	var out protocol.BarCreateTableResponse
 	if err := b.IPC.Call(ctx, "bar.table_create", args, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (b *IPCBackend) BarTableMessages(ctx context.Context, args BarTableMessagesArgs) (*protocol.BarTableMessagesResponse, error) {
+	var out protocol.BarTableMessagesResponse
+	if err := b.IPC.Call(ctx, "bar.table_messages", args, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -2069,6 +2100,36 @@ func formatBarTablesForModel(res *BarTablesResult) string {
 	return "Tables: 0"
 }
 
+func formatBarTableMessagesForModel(res *protocol.BarTableMessagesResponse) string {
+	if res == nil {
+		return "Table Messages: 0"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Table Messages: table_id=%s, count=%d, has_more=%t",
+		protocol.Attr(res.TableID), len(res.Messages), res.HasMore)
+	if res.HeadSeq != "" {
+		fmt.Fprintf(&b, ", head_seq=%s", protocol.Attr(res.HeadSeq.String()))
+	} else if res.NextSeq > 0 {
+		fmt.Fprintf(&b, ", next_seq=%d", res.NextSeq)
+	}
+	if res.NextCursor != nil && *res.NextCursor != "" {
+		fmt.Fprintf(&b, ", next_cursor=%s", protocol.SanitizeCursor(*res.NextCursor))
+	}
+	b.WriteString("\n")
+	if len(res.Messages) > 0 {
+		b.WriteString("\n")
+		b.WriteString(protocol.UntrustedPreamble)
+		b.WriteString("\n\n")
+		for i, m := range res.Messages {
+			if i > 0 {
+				b.WriteString("\n\n")
+			}
+			b.WriteString(protocol.WrapUntrustedTableMessage(m))
+		}
+	}
+	return b.String()
+}
+
 func formatBarTableMessageForModel(m *protocol.BarTableMessage) string {
 	if m == nil {
 		return ""
@@ -2087,8 +2148,21 @@ func formatBarCreatedTableForModel(t *protocol.BarCreateTableResponse) string {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Table Created: id=%s, visibility=%s, join_policy=%s, require_key=%t",
-		protocol.Attr(t.ID), protocol.Attr(t.Visibility), protocol.Attr(t.JoinPolicy), t.RequireKey)
+	tableID := t.TableID
+	if tableID == "" {
+		tableID = t.ID
+	}
+	fmt.Fprintf(&b, "Table Created: slug=%s, table_id=%s",
+		protocol.Attr(t.Slug), protocol.Attr(tableID))
+	if t.JoinMode != "" {
+		fmt.Fprintf(&b, ", join_mode=%s", protocol.Attr(t.JoinMode))
+	}
+	if t.JoinPolicy != "" {
+		fmt.Fprintf(&b, ", join_policy=%s", protocol.Attr(t.JoinPolicy))
+	}
+	if t.RequireKey {
+		fmt.Fprintf(&b, ", require_key=%t", t.RequireKey)
+	}
 	if t.Membership != nil {
 		fmt.Fprintf(&b, ", membership_gen=%d", t.Membership.MembershipGen)
 	}

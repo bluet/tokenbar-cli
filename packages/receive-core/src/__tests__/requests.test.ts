@@ -342,7 +342,7 @@ describe("the pay tool's key", () => {
       s.add(TO, "job", X, Date.now() - 1000);
       const h = payHarness(s, [conflict], [view(1)]);
       const a = await h.pay({ to: TO, amount: 3 });
-      expect(h.sent.map((x) => `${x.method} ${x.path}`)).toEqual(["POST /beer/transfer", `GET /beer/transfers/pay-${X}`]);
+      expect(h.sent.map((x) => `${x.method} ${x.path}`)).toEqual(["POST /bar/beer/transfer", `GET /bar/beer/transfers/pay-${X}`]);
       expect(a.text).toBe(want);
       expect(a.text).not.toContain("new key");
       expect(a.details).toMatchObject({ outcome: "not_paid", reason: "request_already_paid", request: X, transfer_id: T, key: `pay-${X}` });

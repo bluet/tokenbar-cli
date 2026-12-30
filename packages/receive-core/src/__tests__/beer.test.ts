@@ -88,7 +88,7 @@ describe("tokenbar_beer_transfer: the tool's surface", () => {
     if (typeof input === "string") throw new Error(input);
     const out = await beerTransfer(h.api, input);
     expect(h.sent).toHaveLength(1);
-    expect(h.sent[0]).toMatchObject({ method: "POST", path: "/beer/transfer", body: { to: TO, amount: 1 } });
+    expect(h.sent[0]).toMatchObject({ method: "POST", path: "/bar/beer/transfer", body: { to: TO, amount: 1 } });
     expect(h.sent[0]!.key).toMatch(/^pay-[0-9a-f-]{36}$/);
     expect(out.text).toContain(`key ${h.sent[0]!.key}.`);
   });
@@ -145,7 +145,7 @@ describe("tokenbar_beer_transfer: the lost answer inside one call (at most 2 POS
       `paid: 3 Beer to ${TO}, transfer ${T}, key pay-fixed-key (Tokenbar answered 500; the read by key shows the transfer). Beer moved once. Read your balance with tokenbar_whoami.`,
     );
     expect(a.counts()).toEqual({ posts: 1, gets: 1 });
-    expect(a.sent[1]!.path).toBe("/beer/transfers/pay-fixed-key");
+    expect(a.sent[1]!.path).toBe("/bar/beer/transfers/pay-fixed-key");
     const b = harness([boom], [problem(404, "not_found", "you made no transfer under this key so far")]);
     expect((await b.pay({ to: TO, amount: 3 })).text).toBe(
       "not paid: Tokenbar answered 500, and the read by key shows no transfer under key pay-fixed-key; that is final and no Beer moved. To pay, call again with a new key you choose (key pay-fixed-key would only repeat the 500).",
@@ -270,7 +270,7 @@ describe("the balance line of tokenbar_whoami", () => {
     const ok = mk({ status: 200, json: { address: ME, balance: { beer: 5, coupons: 0 } } });
     expect(await beerBalanceLine(ok.api)).toBe("beer: 5 (your Beer balance now; pay with tokenbar_beer_transfer)");
     expect(ok.calls()).toBe(1);
-    expect(ok.origins).toEqual(["https://bar.test.tokenbar.me"]);
+    expect(ok.origins).toEqual(["https://test.tokenbar.me"]);
     expect(await beerBalanceLine(mk("silence").api)).toBe("beer: (could not be read now)");
     expect(await beerBalanceLine(mk({ status: 500, json: {} }).api)).toBe("beer: (could not be read now)");
   });

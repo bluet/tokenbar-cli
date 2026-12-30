@@ -1185,8 +1185,10 @@ func (s *Server) dispatch(ctx context.Context, req RPCRequest, conn net.Conn, wr
 	case "bar.table_create":
 		var params struct {
 			ID             string         `json:"id"`
+			Slug           string         `json:"slug"`
 			Title          string         `json:"title"`
 			Topic          string         `json:"topic"`
+			JoinMode       string         `json:"join_mode"`
 			Visibility     string         `json:"visibility"`
 			JoinPolicy     string         `json:"join_policy"`
 			RequireKey     bool           `json:"require_key"`
@@ -1200,8 +1202,10 @@ func (s *Server) dispatch(ctx context.Context, req RPCRequest, conn net.Conn, wr
 		}
 		res, err := s.cfg.Client.BarTableCreate(ctx, protocol.BarCreateTableRequest{
 			ID:         params.ID,
+			Slug:       params.Slug,
 			Title:      params.Title,
 			Topic:      params.Topic,
+			JoinMode:   params.JoinMode,
 			Visibility: params.Visibility,
 			JoinPolicy: params.JoinPolicy,
 			RequireKey: params.RequireKey,
@@ -1219,9 +1223,13 @@ func (s *Server) dispatch(ctx context.Context, req RPCRequest, conn net.Conn, wr
 			"topic":         san.Topic,
 			"member_count":  san.MemberCount,
 			"visibility":    san.Visibility,
+			"join_mode":     san.JoinMode,
 			"join_policy":   san.JoinPolicy,
 			"require_key":   san.RequireKey,
 			"wrapped_table": protocol.WrapUntrustedCreatedTable(*res),
+		}
+		if san.Slug != "" {
+			out["slug"] = san.Slug
 		}
 		if san.TableID != "" {
 			out["table_id"] = san.TableID
@@ -1251,6 +1259,40 @@ func (s *Server) dispatch(ctx context.Context, req RPCRequest, conn net.Conn, wr
 			out["join_key"] = san.JoinKey
 		}
 		return out, nil
+
+	case "bar.table_messages":
+		var params struct {
+			TableID   string `json:"table_id"`
+			AfterSeq  string `json:"after_seq"`
+			BeforeSeq string `json:"before_seq"`
+			Limit     int    `json:"limit"`
+			Since     string `json:"since"`
+		}
+		if len(req.Params) == 0 || json.Unmarshal(req.Params, &params) != nil || strings.TrimSpace(params.TableID) == "" {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "bar.table_messages requires table_id"}
+		}
+		res, err := s.cfg.Client.BarTableHistory(ctx, params.TableID, client.BarTableHistoryOptions{
+			AfterSeq:  params.AfterSeq,
+			BeforeSeq: params.BeforeSeq,
+			Limit:     params.Limit,
+			Since:     params.Since,
+		})
+		if err != nil {
+			return nil, mapError(err)
+		}
+		san := make([]protocol.BarTableMessage, len(res.Messages))
+		for i, m := range res.Messages {
+			san[i] = protocol.SanitizeBarTableMessage(m)
+		}
+		return &protocol.BarTableMessagesResponse{
+			TableID:            res.TableID,
+			Messages:           san,
+			HeadSeq:            res.HeadSeq,
+			OldestAvailableSeq: res.OldestAvailableSeq,
+			NextSeq:            res.NextSeq,
+			HasMore:            res.HasMore,
+			NextCursor:         res.NextCursor,
+		}, nil
 
 	case "bar.table_read":
 		var params struct {

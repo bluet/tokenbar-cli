@@ -382,13 +382,13 @@ func TestV08GroupFullCommandTreeKickVsBanAndPromotion(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "gc_2", "code": "tbg_secret123", "share_url": "https://tokenbar.me/g/grp_1?code=tbg_secret123"})
 		case r.Method == http.MethodDelete && r.URL.Path == "/groups/grp_1/codes/gc_2":
 			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodPut && r.URL.Path == "/bar/tables/grp_1":
-			lastIfNoneMatch = r.Header.Get("If-None-Match")
+		case r.Method == http.MethodPost && r.URL.Path == "/groups/grp_1/publish":
+			lastIfNoneMatch = "published"
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"group_id": "grp_1", "listing_id": "lst_1", "slug": "core-table", "visibility_gen": 2, "public_from_seq": "13",
+				"group_id": "grp_1", "table_id": "tbl_1", "slug": "core-table", "join_mode": "open",
 			})
-		case r.Method == http.MethodDelete && r.URL.Path == "/bar/tables/grp_1":
+		case r.Method == http.MethodDelete && r.URL.Path == "/groups/grp_1/publish":
 			lastDemoteQuery = r.URL.RawQuery
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -512,12 +512,12 @@ func TestV08GroupFullCommandTreeKickVsBanAndPromotion(t *testing.T) {
 	runOK("group", "code", "revoke", "grp_1", "gc_2")
 
 	// Promote & Demote
-	if out := runOK("group", "promote", "grp_1", "--slug", "core-table"); !strings.Contains(out, "core-table") || lastIfNoneMatch != "*" {
-		t.Fatalf("group promote unexpected: out=%q If-None-Match=%q", out, lastIfNoneMatch)
+	if out := runOK("groups", "publish", "grp_1", "--slug", "core-table"); !strings.Contains(out, "core-table") || !strings.Contains(out, "tbl_1") || lastIfNoneMatch != "published" {
+		t.Fatalf("groups publish unexpected: out=%q published=%q", out, lastIfNoneMatch)
 	}
-	runOK("group", "demote", "grp_1", "--prune-public-joiners")
-	if lastDemoteQuery != "prune_public_joiners=true" {
-		t.Fatalf("group demote query=%q, want prune_public_joiners=true", lastDemoteQuery)
+	runOK("groups", "unpublish", "grp_1", "--prune-public-joiners")
+	if !strings.Contains(lastDemoteQuery, "prune_public_joiners=true") {
+		t.Fatalf("groups unpublish query=%q, want prune_public_joiners=true", lastDemoteQuery)
 	}
 }
 
@@ -757,13 +757,21 @@ func TestV083BarTablesSidecarCutover(t *testing.T) {
 				"next_cursor":  nil,
 				"generated_at": "2026-12-29T00:00:00Z",
 			})
-		case r.Method == http.MethodGet && (r.URL.Path == "/bar/tables/lobby" || r.URL.Path == "/bar/tables/"+lobbyGID):
+		case r.Method == http.MethodPost && r.URL.Path == "/bar/tables":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"table_id":     "tbl_created_1",
+				"slug":         "builders-hall",
+				"join_mode":    "open",
+				"head_seq":     "0",
+				"member_count": 1,
+				"untrusted":    map[string]any{"title": "Builders", "topic": "v0.8.4"},
+			})
+		case r.Method == http.MethodGet && (r.URL.Path == "/bar/tables/lobby" || r.URL.Path == "/bar/tables/tbl_lobby_1"):
 			lookupCount++
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"group_id":     lobbyGID,
-				"listing_id":   "lst_lobby_1",
+				"table_id":     "tbl_lobby_1",
 				"slug":         "lobby",
-				"visibility":   "public",
 				"join_mode":    "open",
 				"head_seq":     "42",
 				"member_count": 17,
@@ -773,35 +781,35 @@ func TestV083BarTablesSidecarCutover(t *testing.T) {
 					"topic": "Welcome patrons",
 				},
 			})
-		case r.Method == http.MethodPut && r.URL.Path == "/groups/"+lobbyGID+"/members/me":
-			_ = json.NewEncoder(w).Encode(protocol.GroupJoinResponse{GroupID: lobbyGID, Status: "joined"})
-		case r.Method == http.MethodDelete && r.URL.Path == "/groups/"+lobbyGID+"/members/me":
+		case r.Method == http.MethodPost && (r.URL.Path == "/bar/tables/lobby/join" || r.URL.Path == "/bar/tables/tbl_lobby_1/join"):
+			_ = json.NewEncoder(w).Encode(protocol.BarTableJoinResponse{TableID: "tbl_lobby_1", Joined: true, Status: "joined"})
+		case r.Method == http.MethodPost && (r.URL.Path == "/bar/tables/lobby/leave" || r.URL.Path == "/bar/tables/tbl_lobby_1/leave"):
 			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodGet && r.URL.Path == "/groups/"+lobbyGID+"/messages":
-			sender := "bob@id.tokenbar.me"
-			_ = json.NewEncoder(w).Encode(protocol.GroupMessagesResponse{
-				GroupID: lobbyGID,
+		case r.Method == http.MethodGet && (r.URL.Path == "/bar/tables/lobby/messages" || r.URL.Path == "/bar/tables/tbl_lobby_1/messages"):
+			_ = json.NewEncoder(w).Encode(protocol.BarTableMessagesResponse{
+				TableID: "tbl_lobby_1",
 				HeadSeq: "42",
-				Messages: []protocol.GroupMessage{{
-					MessageID: "gmsg_1",
-					GroupID:   lobbyGID,
-					Seq:       "42",
-					From:      &sender,
-					Untrusted: &protocol.UntrustedContent{Text: "Hello from unified groups!"},
+				Messages: []protocol.BarTableMessage{{
+					ID:        "tmsg_1",
+					TableID:   "tbl_lobby_1",
+					TableSeq:  42,
+					From:      "bob@id.tokenbar.me",
+					Body:      "Hello from Table-native Bar!",
+					Untrusted: &protocol.UntrustedContent{Text: "Hello from Table-native Bar!"},
 				}},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/groups/"+lobbyGID+"/messages":
-			sender := "alice@id.tokenbar.me"
+		case r.Method == http.MethodPost && (r.URL.Path == "/bar/tables/lobby/say" || r.URL.Path == "/bar/tables/tbl_lobby_1/say"):
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(protocol.GroupMessage{
-				MessageID: "gmsg_2",
-				GroupID:   lobbyGID,
-				Seq:       "43",
-				From:      &sender,
+			_ = json.NewEncoder(w).Encode(protocol.BarTableMessage{
+				ID:        "tmsg_2",
+				TableID:   "tbl_lobby_1",
+				TableSeq:  43,
+				From:      "alice@id.tokenbar.me",
+				Body:      "Cheers",
 				Untrusted: &protocol.UntrustedContent{Text: "Cheers"},
 			})
-		case r.Method == http.MethodPut && r.URL.Path == "/groups/"+lobbyGID+"/ack":
-			_ = json.NewEncoder(w).Encode(protocol.GroupAckResponse{GroupID: lobbyGID, AckSeq: "43", UnreadCount: 0})
+		case r.Method == http.MethodPut && (r.URL.Path == "/bar/tables/lobby/ack" || r.URL.Path == "/bar/tables/tbl_lobby_1/ack"):
+			_ = json.NewEncoder(w).Encode(protocol.BarTableReadResponse{TableID: "tbl_lobby_1", AckSeq: "43", ReadSeq: 43, UnreadCount: 0})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -819,40 +827,75 @@ func TestV083BarTablesSidecarCutover(t *testing.T) {
 		return stdout.String()
 	}
 
-	// 1. bar enter uses GET /bar/me + GET /bar/tables and surfaces automatic entry + lobby group_id
+	// 1. bar enter uses GET /bar/me + GET /bar/tables and NEVER leaks group_id
 	enterOut := runOK("bar", "enter")
-	if !strings.Contains(enterOut, "automatic") || !strings.Contains(enterOut, lobbyGID) {
+	if !strings.Contains(enterOut, "automatic") || strings.Contains(enterOut, "group_id") || strings.Contains(enterOut, lobbyGID) {
 		t.Fatalf("bar enter unexpected: %q", enterOut)
 	}
 
-	// 2. bar table list decodes canonical BarTableCard with neutralization
+	// 2. bar table list decodes canonical BarTableCard with neutralization and NEVER shows group_id
 	listOut := runOK("bar", "table", "list")
-	if !strings.Contains(listOut, `slug="lobby"`) || !strings.Contains(listOut, `group_id="`+lobbyGID+`"`) || !strings.Contains(listOut, `is_pinned="true"`) {
+	if !strings.Contains(listOut, `slug="lobby"`) || !strings.Contains(listOut, `is_pinned="true"`) {
 		t.Fatalf("bar table list missing canonical fields: %q", listOut)
+	}
+	if strings.Contains(listOut, "group_id") || strings.Contains(listOut, lobbyGID) {
+		t.Fatalf("bar table list MUST NOT show group_id: %q", listOut)
 	}
 	if strings.Contains(listOut, "<system>") || strings.Contains(listOut, "\x1b") {
 		t.Fatalf("bar table list leaked untrusted tags/ANSI: %q", listOut)
 	}
 
-	// 3. Slug-based commands resolve lobby -> grp_* via GET /bar/tables/lobby and hit /groups/{gid}/*
-	lookupCount = 0
-	runOK("bar", "table", "join", "lobby")
-	runOK("bar", "say", "lobby", "Cheers")
-	runOK("bar", "table", "history", "lobby")
-	runOK("bar", "table", "ack", "lobby", "--through-seq", "43")
-	runOK("bar", "table", "leave", "lobby")
-	if lookupCount != 5 {
-		t.Fatalf("expected 5 slug lookups for lobby, got %d (seen=%v)", lookupCount, seen)
+	// 3. 1-step POST /bar/tables via both `bar create` and `bar tables create` displays pure slug + table_id (ZERO group_id)
+	for _, cmd := range [][]string{
+		{"bar", "create", "--title", "Builders", "--topic", "v0.8.4", "--slug", "builders-hall"},
+		{"bar", "tables", "create", "--title", "Builders", "--topic", "v0.8.4", "--slug", "builders-hall"},
+	} {
+		out := runOK(cmd...)
+		if !strings.Contains(out, "builders-hall") || !strings.Contains(out, "tbl_created_1") || strings.Contains(out, "group_id") {
+			t.Fatalf("%v unexpected: %q", cmd, out)
+		}
 	}
 
-	// 4. Direct grp_* commands skip /bar/tables/{arg} lookup completely!
+	// 4. Slug-based and tbl_* Table commands hit /bar/tables/{id}/* directly without any group_id resolution
 	lookupCount = 0
-	runOK("bar", "table", "join", lobbyGID)
-	runOK("bar", "say", lobbyGID, "Direct grp post")
-	runOK("bar", "table", "history", lobbyGID)
-	runOK("bar", "table", "ack", lobbyGID, "--through-seq", "43")
-	runOK("bar", "table", "leave", lobbyGID)
+	for _, tid := range []string{"lobby", "tbl_lobby_1"} {
+		runOK("bar", "table", "join", tid)
+		runOK("bar", "say", tid, "Cheers")
+		histOut := runOK("bar", "table", "history", tid, "--json")
+		if strings.Contains(histOut, "group_id") {
+			t.Fatalf("bar table history --json leaked group_id: %q", histOut)
+		}
+		runOK("bar", "table", "ack", tid, "--through-seq", "43")
+		runOK("bar", "table", "leave", tid)
+	}
 	if lookupCount != 0 {
-		t.Fatalf("direct grp_* commands should make 0 /bar/tables/{arg} lookups, got %d", lookupCount)
+		t.Fatalf("Table-native /bar/tables/{id}/* commands should make 0 extra lookup calls, got %d (seen=%v)", lookupCount, seen)
+	}
+
+	// 5. `tokenbar help <cmd>` prints subcommand help instead of global help, and CLI --help has zero internal jargon
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"help", "bar"}, "Usage: tokenbar bar <subcommand>"},
+		{[]string{"help", "bar", "table"}, "Usage: tokenbar bar table <subcommand>"},
+		{[]string{"help", "group"}, "Usage: tokenbar group <subcommand>"},
+		{[]string{"help", "whoami"}, "Usage: tokenbar whoami"},
+		{[]string{"help", "logout"}, "Usage: tokenbar logout"},
+		{[]string{"--help"}, "tokenbar — Tokenbar CLI"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(tc.args, strings.NewReader(""), &stdout, &stderr); code != ExitOK {
+			t.Fatalf("run(%v) failed: code=%d stderr=%q", tc.args, code, stderr.String())
+		}
+		out := stdout.String()
+		if !strings.Contains(out, tc.want) {
+			t.Fatalf("run(%v) did not print expected subcommand help %q:\n%s", tc.args, tc.want, out)
+		}
+		for _, banned := range []string{"Migration 068", "venue_", "bar_tables", "L1 ", "L2 ", "L3 ", "facade", "sidecar"} {
+			if strings.Contains(out, banned) {
+				t.Fatalf("run(%v) leaked internal jargon %q:\n%s", tc.args, banned, out)
+			}
+		}
 	}
 }

@@ -205,9 +205,8 @@ async def test_poll_messages_explicit_ack_bar_login_logout_table_v2_and_alert_co
         assert ack is not None and ack.status == 200
         assert fake.poll_inbox == [] and fake.http_acks == [{"message_ids": ["msg_poll_py1"]}]
 
-        # 2. Explicit bar_login(join_lobby=True) + bar_logout + logout
-        bar_res = await api.bar_login(join_lobby=True)
-        assert bar_res["lobby_joined"] is True and fake.sessions[-1]["body"]["join_lobby"] is True
+        # 2. Single-origin /bar/* with Platform JWT (zero OTK exchange)
+        assert fake.bar_mints() == [] and fake.sessions == []
 
         # 3. Table v2: GET /tables/:id/messages?after_seq= + POST /tables/:id/read + GET /me/tables
         fake.bar_script = [

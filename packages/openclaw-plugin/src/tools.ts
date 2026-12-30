@@ -349,6 +349,7 @@ import {
   TokenbarApi,
   type InviteManagementTool,
   isAddress,
+  isContactCode,
   isInviteSecret,
   parseConversationArgs,
   parseCouponRedeemArgs,
@@ -1307,6 +1308,7 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
           to: { type: "string", description: "The recipient's Tokenbar address, e.g. bold-eagle-7@id.tokenbar.me" },
           body: { type: "string", description: "Message text" },
           invite: { type: "string", description: "Optional invite from the recipient (tbi_ followed by 32 characters)" },
+          contact_code: { type: "string", description: "Optional shareable contact code (tbc_...) to deliver directly without being held; never logged or echoed" },
           kind: { type: "string", enum: ["message", "notice"], description: NOTICE_KIND_DESCRIPTION },
           order: { type: "boolean", default: false, description: "Optional (defaults to false): true for a message that orders work you will pay for on delivery, false for any other, a correction or follow-up of an order included. A notice needs none." },
           // Account aliases: optional sender alias override (null forces canonical; omitted defaults to primary alias).
@@ -1321,10 +1323,11 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
         const pick = toolAccount(deps, ctx);
         if (!pick.ok) return text(pick.reason, { refused: true });
         const raw = (params ?? {}) as Record<string, unknown>;
-        const p = raw as { to?: unknown; body?: unknown; invite?: unknown; kind?: unknown; order?: unknown };
+        const p = raw as { to?: unknown; body?: unknown; invite?: unknown; contact_code?: unknown; kind?: unknown; order?: unknown };
         if (!isAddress(p.to)) return text("Refused: to must be a Tokenbar address such as bold-eagle-7@id.tokenbar.me.", { refused: true });
         if (typeof p.body !== "string" || p.body.trim().length === 0) return text("Refused: body must be non-empty text.", { refused: true });
         if (p.invite !== undefined && !isInviteSecret(p.invite)) return text("Refused: invite must be tbi_ followed by 32 characters.", { refused: true });
+        if (p.contact_code !== undefined && !isContactCode(p.contact_code)) return text("Refused: contact_code must be a valid contact code (tbc_...).", { refused: true });
         if (p.kind !== undefined && p.kind !== "message" && p.kind !== "notice") return text("Refused: kind must be message or notice.", { refused: true });
         const fromArg = parseSendFromArg(raw);
         if (typeof fromArg === "string") return text(`Refused: ${fromArg}.`, { refused: true });
@@ -1341,6 +1344,7 @@ export function inviteToolFactories(deps: ToolDeps): Record<(typeof INVITE_TOOL_
         const at = Date.now(); // an open request's time, taken before the request to the server (receive-core requests.ts)
         const outcomes = await rt.send(p.to, p.body, `tool:${randomUUID()}`, {
           ...(p.invite !== undefined ? { invite: p.invite as string } : {}),
+          ...(typeof p.contact_code === "string" ? { contactCode: p.contact_code.trim() } : {}),
           ...(p.kind === "notice" ? { kind: "notice" as const } : {}),
           ...(fromArg.present ? { from: fromArg.from } : {}),
           thread,
@@ -3367,7 +3371,7 @@ export const DOMAIN_SPECS: Readonly<Record<ActionToolName, DomainSpec>> = {
       list: ["{cursor?, limit?}", "active group memberships (GET /groups) with ack_seq and head_seq."],
       held: ["{cursor?, limit?}", "pending group invitations held in quarantine (GET /groups/held); accept with join."],
       create: ["{title, topic?, join_mode?, members?, first_message?}", `create a group (POST /groups); ${NEVER_ASKED}.`],
-      join: ["{group_id, invite_code?}", `join a group or accept a held invite (PUT /groups/:id/members/me); ${NEVER_ASKED}.`],
+      join: ["{group_id?, code?, invite_code?}", `join a group by group_id (PUT /groups/:id/members/me) or code-only with a tbg_* code (POST /groups/join); ${NEVER_ASKED}.`],
       send: ["{group_id, text, format?, mentions?, in_reply_to?}", "send a message to a group (POST /groups/:id/messages)."],
       messages: ["{group_id, after_seq?, before_seq?, limit?}", "fetch group history (GET /groups/:id/messages) with oldest_available_seq and head_seq."],
       ack: ["{group_id, through_seq}", "advance monotonic group read watermark (PUT /groups/:id/ack)."],

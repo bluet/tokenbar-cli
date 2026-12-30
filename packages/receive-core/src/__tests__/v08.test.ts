@@ -107,7 +107,64 @@ describe("v0.8 inbox pull & explicit ack", () => {
     expect(ans.text).not.toContain("\u202e");
     expect(ans.text).toContain("ack_id: gack:grp_1:42");
     expect(ans.text).toContain("&lt;|im_start|>hi");
-    expect(ans.details).toEqual({ count: 2, next_cursor: "cur_2" });
+    expect(ans.details).toMatchObject({ count: 2, next_cursor: "cur_2" });
+  });
+
+  it("GET /inbox unread completeness: never says No unread items when unread_groups or held_counts are non-empty or missing", async () => {
+    // 1. Empty DMs + non-empty unread_groups => renders unread groups with next step, never says "No unread items"
+    const gOnly = fakeApi({
+      "GET /inbox": () => ({
+        status: 200,
+        json: {
+          items: [],
+          unread_groups: [{ group_id: "grp_dev", title: "Dev Room", unread_count: 4, ack_seq: "10", head_seq: "14", ack_id: "gack:grp_dev:14" }],
+          held_counts: { dm: 0, group_invites: 0 },
+        },
+      }),
+    });
+    const gAns = await inboxPull(gOnly.api);
+    expect(gAns.text).not.toContain("No unread items");
+    expect(gAns.text).toContain("Unread groups (1)");
+    expect(gAns.text).toContain("grp_dev");
+    expect(gAns.text).toContain('tokenbar_groups {action: "messages", group_id: "grp_dev"}');
+    expect(gAns.text).toContain('tokenbar_ack {ids: ["gack:grp_dev:14"]}');
+
+    // 2. Empty DMs + empty unread_groups + non-zero held_counts => renders held queues with next step
+    const hOnly = fakeApi({
+      "GET /inbox": () => ({
+        status: 200,
+        json: {
+          items: [],
+          unread_groups: [],
+          held_counts: { dm: 2, group_invites: 1 },
+        },
+      }),
+    });
+    const hAns = await inboxPull(hOnly.api);
+    expect(hAns.text).not.toContain("No unread items");
+    expect(hAns.text).toContain("Held DMs: 2");
+    expect(hAns.text).toContain('tokenbar_inbox {action: "held_list"}');
+    expect(hAns.text).toContain("Held group invitations: 1");
+    expect(hAns.text).toContain('tokenbar_groups {action: "held"}');
+
+    // 3. Empty DMs + missing unread_groups or missing held_counts => missing is unknown, NEVER "No unread items"
+    for (const body of [{ items: [] }, { items: [], unread_groups: [] }, { items: [], unread_groups: [], held_counts: { dm: 0 } }]) {
+      const inc = fakeApi({ "GET /inbox": () => ({ status: 200, json: body }) });
+      const ans = await inboxPull(inc.api);
+      expect(ans.text).not.toContain("No unread items");
+      expect(ans.text).toContain("incomplete");
+    }
+
+    // 4. Explicitly empty items + explicitly empty unread_groups + explicitly zero held_counts => "No unread items in inbox."
+    const trulyEmpty = fakeApi({
+      "GET /inbox": () => ({
+        status: 200,
+        json: { items: [], unread_groups: [], held_counts: { dm: 0, group_invites: 0 } },
+      }),
+    });
+    const emptyAns = await inboxPull(trulyEmpty.api);
+    expect(emptyAns.text).toBe("No unread items in inbox.");
+    expect(emptyAns.details).toEqual({ count: 0, unread_groups_count: 0, held_dm: 0, held_group_invites: 0, next_cursor: null });
   });
 
   it("POST /messages/ack validates and deduplicates ids", async () => {
@@ -131,9 +188,20 @@ describe("v0.8 batch send (POST /messages/batch)", () => {
     const parsed = parseSendBatchArgs({
       to: ["Alice@id.tokenbar.me", "bob@id.tokenbar.me", "alice@id.tokenbar.me"],
       text: "Status update",
+      contact_code: "tbc_secret1234567890",
       on_send: "reply_grant",
     });
-    expect(parsed).toMatchObject({ to: ["alice@id.tokenbar.me", "bob@id.tokenbar.me"], text: "Status update", on_send: "reply_grant" });
+    expect(parsed).toMatchObject({
+      to: ["alice@id.tokenbar.me", "bob@id.tokenbar.me"],
+      text: "Status update",
+      contact_code: "tbc_secret1234567890",
+      on_send: "reply_grant",
+    });
+    expect(typeof parseSendBatchArgs({ to: ["alice@id.tokenbar.me"], text: "hi", contact_code: "bad_code" })).toBe("string");
+    // Silently-ignored format/subject/kind fields were removed from send_batch schema
+    expect((parsed as any).format).toBeUndefined();
+    expect((parsed as any).subject).toBeUndefined();
+    expect((parsed as any).kind).toBeUndefined();
     const { api, calls } = fakeApi({
       "POST /messages/batch": () => ({
         status: 200,
@@ -156,6 +224,21 @@ describe("v0.8 batch send (POST /messages/batch)", () => {
     expect(ans.text).toContain("delivered 1, held 0, failed 1");
     expect(ans.text).toContain("retry_after_seconds 30");
     expect(ans.text).toContain("bob@id.tokenbar.me: rate_limited");
+  });
+
+  it("supports tbg_* code-only groupJoin without group_id via POST /groups/join and never echoes the code", async () => {
+    const codeOnly = parseGroupJoinArgs({ code: "tbg_0123456789abcdefABCDEF" });
+    expect(codeOnly).toEqual({ code: "tbg_0123456789abcdefABCDEF", inviteCode: "tbg_0123456789abcdefABCDEF" });
+    expect(typeof parseGroupJoinArgs({})).toBe("string");
+    const joinByCodeMock = fakeApi({
+      "POST /groups/join": () => ({ status: 200, json: { group_id: "grp_joined_via_code", role: "member", head_seq: "3" } }),
+    });
+    const codeJoinAns = await groupJoin(joinByCodeMock.api, codeOnly as any);
+    expect(joinByCodeMock.calls[0]!.path).toBe("/groups/join");
+    expect(joinByCodeMock.calls[0]!.body).toEqual({ code: "tbg_0123456789abcdefABCDEF" });
+    expect(codeJoinAns.text).toContain("joined group grp_joined_via_code");
+    expect(codeJoinAns.text).not.toContain("tbg_0123456789abcdefABCDEF");
+    expect(JSON.stringify(codeJoinAns.details)).not.toContain("tbg_0123456789abcdefABCDEF");
   });
 });
 

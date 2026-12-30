@@ -220,7 +220,7 @@ describe("dartsRounds: one round", () => {
 });
 
 describe("dartsPredict", () => {
-  const PATH = "/games/darts/btc-close-2026-11-07t12/predict";
+  const PATH = "/bar/games/darts/btc-close-2026-11-07t12/predict";
   const input = { roundId: "btc-close-2026-11-07t12", prediction: "68400" };
 
   it("entered: posts {prediction} once and reports the server's your_prediction (wrapped) and current_entry_count", async () => {

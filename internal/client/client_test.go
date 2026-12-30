@@ -687,9 +687,26 @@ func TestBarEconomyTableV2AndPreferencesIsolation(t *testing.T) {
 		}
 		balAfter := int64(7)
 		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/tables":
+			tableCreateIdem = r.Header.Get("Idempotency-Key")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
+				TableID:     "tbl_core00000001",
+				Slug:        "table-calm-owl-1a2b",
+				JoinMode:    "invite",
+				MemberCount: 1,
+				Untrusted:   &protocol.UntrustedContent{Title: "Core Eng", Topic: "Go Universal Core"},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/tables/tbl_core00000001/ack":
+			_ = json.NewEncoder(w).Encode(protocol.BarTableReadResponse{
+				TableID:     "tbl_core00000001",
+				AckSeq:      "12",
+				ReadSeq:     12,
+				UnreadCount: 0,
+			})
 		case r.Method == http.MethodGet && r.URL.Path == "/tables/table-calm-owl-1a2b":
 			_ = json.NewEncoder(w).Encode(protocol.BarTableCard{
-				GroupID: "grp_core00000001", Slug: "table-calm-owl-1a2b", Visibility: "private",
+				TableID: "tbl_core00000001", Slug: "table-calm-owl-1a2b", JoinMode: "invite",
 				Untrusted: &protocol.UntrustedContent{Title: "Core Eng", Topic: "Go Universal Core"},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/bounties":
@@ -825,10 +842,10 @@ func TestBarEconomyTableV2AndPreferencesIsolation(t *testing.T) {
 		JoinRules:  map[string]any{"min_account_age_seconds": 60},
 		PostRules:  map[string]any{"slow_mode_seconds": 5},
 	}, "tbl-key-01")
-	if err != nil || created.ID != "grp_core00000001" || tableCreateIdem != "tbl-key-01" {
+	if err != nil || created.TableID != "tbl_core00000001" || created.Slug != "table-calm-owl-1a2b" || created.GroupID != "" || tableCreateIdem != "tbl-key-01" {
 		t.Fatalf("BarTableCreate: res=%+v err=%v idem=%q", created, err, tableCreateIdem)
 	}
-	readRes, err := c.BarTableRead(ctx, created.ID, protocol.BarTableReadRequest{MembershipGen: 1, ThroughSeq: 12})
+	readRes, err := c.BarTableRead(ctx, created.TableID, protocol.BarTableReadRequest{MembershipGen: 1, ThroughSeq: 12})
 	if err != nil || readRes.ReadSeq != 12 {
 		t.Fatalf("BarTableRead: res=%+v err=%v", readRes, err)
 	}
