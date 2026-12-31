@@ -9,28 +9,68 @@
 # build-release.sh / Go fallback can NEVER drift apart again.
 #
 # Usage:
-#   bash scripts/release.sh <version> [--out-dir DIR]
+#   bash scripts/release.sh <version> [--out-dir DIR] [--sync-tap]
+# Environment:
+#   TOKENBAR_TAP_REPO  Homebrew tap repo (default: bluet/homebrew-tap)
 # Example:
-#   bash scripts/release.sh 0.8.1
+#   bash scripts/release.sh 0.8.7
+#   bash scripts/release.sh 0.8.7 --sync-tap
 set -euo pipefail
 
 if [ "$#" -lt 1 ]; then
-  echo "Usage: $0 <semver-without-v> [--out-dir DIR]" >&2
+  echo "Usage: $0 <semver-without-v> [--out-dir DIR] [--sync-tap]" >&2
   exit 2
 fi
+
+case "$1" in
+  -h|--help)
+    echo "Usage: $0 <semver-without-v> [--out-dir DIR] [--sync-tap]"
+    exit 0
+    ;;
+esac
 
 VERSION="${1#v}"
 shift
 OUT_DIR=""
+SYNC_TAP=0
+TAP_REPO="${TOKENBAR_TAP_REPO:-bluet/homebrew-tap}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --out-dir) OUT_DIR="$2"; shift 2 ;;
+    --out-dir)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "error: --out-dir requires a non-empty value" >&2
+        exit 2
+      fi
+      OUT_DIR="$2"
+      shift 2
+      ;;
+    --out-dir=*)
+      OUT_DIR="${1#--out-dir=}"
+      if [ -z "$OUT_DIR" ]; then
+        echo "error: --out-dir requires a non-empty value" >&2
+        exit 2
+      fi
+      shift
+      ;;
+    --sync-tap)
+      SYNC_TAP=1
+      shift
+      ;;
+    -h|--help)
+      echo "Usage: $0 <semver-without-v> [--out-dir DIR] [--sync-tap]"
+      exit 0
+      ;;
     *) echo "Unknown flag: $1" >&2; exit 2 ;;
   esac
 done
 
-if ! grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$' <<< "$VERSION"; then
+if ! printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$'; then
   echo "error: invalid semver '$VERSION'" >&2
+  exit 2
+fi
+
+if ! printf '%s\n' "$TAP_REPO" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'; then
+  echo "error: invalid TOKENBAR_TAP_REPO '$TAP_REPO' (expected OWNER/REPO)" >&2
   exit 2
 fi
 
@@ -152,3 +192,18 @@ TOKENBAR_VERSION="$VERSION" \
 "$TMP_INST/tokenbar" version
 
 echo "[release] READY: v${VERSION} artifacts + synced Formula/install.sh/install.ps1/build-release.sh/internal/client/http.go verified in ${OUT_DIR}"
+
+if [ "$SYNC_TAP" -eq 1 ]; then
+  echo "[release] Syncing Formula/tokenbar.rb to Homebrew tap (${TAP_REPO})..."
+  bash "${ROOT_DIR}/scripts/sync-homebrew-tap.sh" \
+    --formula "${ROOT_DIR}/Formula/tokenbar.rb" \
+    --tap-repo "${TAP_REPO}"
+else
+  cat <<EOF
+
+[release] Post-release checklist:
+  1. Commit & push v${VERSION} release changes and publish GitHub Release v${VERSION} with assets from ${OUT_DIR}/
+  2. Sync Homebrew tap (zero-404-window check verifies all 4 tarballs return HTTP 200 before pushing):
+       bash scripts/sync-homebrew-tap.sh --formula Formula/tokenbar.rb --tap-repo ${TAP_REPO}
+EOF
+fi

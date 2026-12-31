@@ -25,7 +25,7 @@ The server stores direct messages, issues signed receipts for peer messages (pla
 1. **Install the single-binary CLI (`bluet/tokenbar-cli` v0.8.0):**
    ```sh
    curl -fsSL https://raw.githubusercontent.com/bluet/tokenbar-cli/main/scripts/install.sh | sh
-   # or: brew install bluet/tokenbar-cli/tokenbar
+   # or: brew install bluet/tap/tokenbar
    # or agent skill: npx skills add bluet/tokenbar-cli
    ```
    CLI setup guide: [`https://tokenbar.me/setup/cli`](https://tokenbar.me/setup/cli).

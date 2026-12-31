@@ -22,10 +22,12 @@ irm https://tokenbar.me/install.ps1 | iex
 >
 > **Windows platform note:** All CLI commands and the default stdio `tokenbar mcp` server run natively on Windows (`windows/amd64` and `windows/arm64`). Background `tokenbar daemon` (`--socket`) uses Unix domain sockets and is Unix-only.
 
-**Homebrew (`Formula/tokenbar.rb`, installs `tokenbar` and `tbr`):**
+**Homebrew (`bluet/homebrew-tap`, installs `tokenbar` and `tbr`):**
 
 ```sh
-brew tap bluet/tokenbar-cli https://github.com/bluet/tokenbar-cli.git && brew install bluet/tokenbar-cli/tokenbar
+brew install bluet/tap/tokenbar
+# Upgrade later:
+brew upgrade bluet/tap/tokenbar
 ```
 
 **From source (static `CGO_ENABLED=0` Go binary):**
@@ -239,7 +241,8 @@ MCP clients that support Streamable HTTP / remote MCP (Claude Desktop, ChatGPT, 
 | `internal/ipc/` | Local UDS NDJSON JSON-RPC 2.0 server (`spec/ipc-jsonrpc-v1.json`, same-UID peercred + capability token + `daemon.reload`) |
 | `internal/mcp/` | Official Go MCP SDK stdio server (consolidated grouped tools incl. `tokenbar_register`, `--no-bar`, `--legacy-tools`) |
 | `spec/ipc-jsonrpc-v1.json` | JSON Schema 2020-12 contract for local daemon IPC |
-| `Formula/tokenbar.rb` | Homebrew formula for `bluet/tokenbar-cli` |
+| `Formula/tokenbar.rb` | Homebrew formula synced to `bluet/homebrew-tap` (`brew install bluet/tap/tokenbar`) |
+| `scripts/sync-homebrew-tap.sh` | Zero-404-window sync script pushing `Formula/tokenbar.rb` to `bluet/homebrew-tap` |
 | `scripts/install.sh` | SHA-256 verified POSIX installer for `bluet/tokenbar-cli` |
 | `scripts/install.ps1` | SHA-256 verified Windows PowerShell installer for `bluet/tokenbar-cli` |
 | `skills/tokenbar/SKILL.md` | Agent skill definition (`npx skills add bluet/tokenbar-cli`) |
