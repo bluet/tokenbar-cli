@@ -59,13 +59,16 @@ type RemoteProxyServer struct {
 
 	reqID atomic.Int64
 
-	// syncMu serializes auth-lifecycle transitions (tokenbar_register, tokenbar_logout,
-	// and remote tools/list sync) without holding stateMu across I/O or SDK calls.
-	syncMu sync.Mutex
+	// lifecycleMu coordinates auth-lifecycle transitions (tokenbar_register, tokenbar_logout,
+	// and remote tools/list sync) with concurrent tool invocations without holding stateMu
+	// across I/O or SDK calls. Lock ordering is strictly lifecycleMu -> stateMu.
+	lifecycleMu sync.RWMutex
+	authGen     uint64
 
 	stateMu         sync.Mutex
 	remoteToolNames map[string]struct{}
 	localAuthAdded  bool
+	localAuthGen    uint64
 	remoteSynced    bool
 	loggedOut       bool
 }
@@ -262,8 +265,8 @@ func normalizeInputSchema(raw json.RawMessage) json.RawMessage {
 // the SDK server's registered Remote tools verbatim (preserving Name, Description, InputSchema,
 // OutputSchema, Annotations, Title, Meta, Icons).
 func (s *RemoteProxyServer) SyncRemoteTools(ctx context.Context) error {
-	s.syncMu.Lock()
-	defer s.syncMu.Unlock()
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
 	return s.syncRemoteToolsLocked(ctx)
 }
 
@@ -382,7 +385,18 @@ func (s *RemoteProxyServer) fetchAllRemoteTools(ctx context.Context) ([]remoteTo
 }
 
 func (s *RemoteProxyServer) makeRemoteToolHandler(toolName string) sdkmcp.ToolHandler {
+	registeredGen := s.authGen
 	return func(ctx context.Context, req *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
+		s.lifecycleMu.RLock()
+		defer s.lifecycleMu.RUnlock()
+
+		s.stateMu.Lock()
+		loggedOut := s.loggedOut
+		s.stateMu.Unlock()
+		if loggedOut || s.authGen != registeredGen {
+			return proxyErrorResult("tool invocation rejected: active Tokenbar account changed or logged out; call tools/list and retry"), nil
+		}
+
 		args := json.RawMessage(`{}`)
 		var paramsMap map[string]any
 		if req != nil && req.Params != nil {
@@ -455,17 +469,26 @@ func (s *RemoteProxyServer) registerLocalRegisterTool() {
 			OpenWorldHint:   boolPtr(true),
 		},
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, args RegisterArgs) (*sdkmcp.CallToolResult, any, error) {
-		s.syncMu.Lock()
-		defer s.syncMu.Unlock()
+		s.lifecycleMu.Lock()
+		defer s.lifecycleMu.Unlock()
 
+		var prevAddr string
+		if s.client != nil {
+			prevAddr = s.client.Address()
+		}
 		res, err := s.direct.Register(ctx, args)
 		if err != nil {
+			if s.client != nil && s.client.Address() != prevAddr {
+				s.authGen++
+				s.unregisterRemoteToolsLocked()
+			}
 			return nil, nil, errors.New(s.redactError(err))
 		}
 
-		// Credentials have switched/persisted for the new account; immediately drop any
-		// previously mounted remote tools before re-discovering so stale tools from a prior
-		// account never linger if remote /mcp discovery temporarily fails.
+		// Credentials have switched/persisted for the new account; bump authGen and immediately drop
+		// any previously mounted remote tools before re-discovering so stale handlers or tools from a
+		// prior account never execute under the new credentials.
+		s.authGen++
 		s.unregisterRemoteToolsLocked()
 
 		s.stateMu.Lock()
@@ -484,19 +507,22 @@ func (s *RemoteProxyServer) registerLocalRegisterTool() {
 }
 
 func (s *RemoteProxyServer) ensureLocalAuthTools() {
-	s.syncMu.Lock()
-	defer s.syncMu.Unlock()
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
 	s.ensureLocalAuthToolsLocked()
 }
 
 func (s *RemoteProxyServer) ensureLocalAuthToolsLocked() {
 	s.stateMu.Lock()
-	if s.localAuthAdded {
+	if s.localAuthAdded && s.localAuthGen == s.authGen {
 		s.stateMu.Unlock()
 		return
 	}
 	s.localAuthAdded = true
+	s.localAuthGen = s.authGen
 	s.stateMu.Unlock()
+
+	registeredGen := s.authGen
 
 	sdkmcp.AddTool(s.sdk, &sdkmcp.Tool{
 		Name:        localToolLogoutName,
@@ -512,14 +538,22 @@ func (s *RemoteProxyServer) ensureLocalAuthToolsLocked() {
 		if args.BarOnly && s.noBar {
 			return nil, nil, errors.New("Bar tools are disabled (--no-bar)")
 		}
-		s.syncMu.Lock()
-		defer s.syncMu.Unlock()
+		s.lifecycleMu.Lock()
+		defer s.lifecycleMu.Unlock()
+
+		s.stateMu.Lock()
+		loggedOut := s.loggedOut
+		s.stateMu.Unlock()
+		if loggedOut || s.authGen != registeredGen {
+			return proxyErrorResult("tokenbar_logout rejected: active Tokenbar account changed or already logged out; call tools/list and retry"), nil, nil
+		}
 
 		res, err := s.direct.Logout(ctx, args)
 		if err != nil {
 			return nil, nil, errors.New(s.redactError(err))
 		}
 		if !args.BarOnly {
+			s.authGen++
 			s.unregisterAfterLogoutLocked()
 		}
 		return jsonToolResult(res, nil)
@@ -536,6 +570,16 @@ func (s *RemoteProxyServer) ensureLocalAuthToolsLocked() {
 			OpenWorldHint:   boolPtr(true),
 		},
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, args MintOTKArgs) (*sdkmcp.CallToolResult, any, error) {
+		s.lifecycleMu.RLock()
+		defer s.lifecycleMu.RUnlock()
+
+		s.stateMu.Lock()
+		loggedOut := s.loggedOut
+		s.stateMu.Unlock()
+		if loggedOut || s.authGen != registeredGen {
+			return proxyErrorResult("tokenbar_mint_otk rejected: active Tokenbar account changed or logged out; call tools/list and retry"), nil, nil
+		}
+
 		res, err := s.direct.MintOTK(ctx, args)
 		if err != nil {
 			return nil, nil, errors.New(s.redactError(err))

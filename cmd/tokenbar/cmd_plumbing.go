@@ -789,7 +789,7 @@ func cmdMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	g := addGlobalFlagsWithStderr(fs, stderr)
 	sockPath := fs.String("socket", "", "Optional daemon UDS path to proxy legacy/local MCP calls through")
 	tokenPath := fs.String("token-file", "", "Optional daemon capability token file")
-	legacyTools := fs.Bool("legacy-tools", false, "Deprecated: run local Go MCP tool handlers instead of the canonical Remote /mcp proxy")
+	legacyTools := fs.Bool("legacy-tools", false, "Deprecated: run v0.8.4 local grouped Go MCP tool handlers instead of the canonical Remote /mcp proxy")
 	const mcpHelp = `Usage: tokenbar mcp [--no-bar] [--socket PATH] [--token-file PATH] [--legacy-tools]
 
 Start stdio MCP JSON-RPC server (stdout is exclusive for JSON-RPC).
@@ -800,7 +800,7 @@ tokenbar_mint_otk), with automatic cold-start registration and silent 401 JWT re
 
 Options:
   --no-bar            Strip Bar tools from the exposed MCP surface
-  --legacy-tools      Deprecated: run local Go MCP tool handlers instead of Remote /mcp proxy
+  --legacy-tools      Deprecated: run v0.8.4 local grouped Go MCP tool handlers instead of Remote /mcp proxy
   --socket PATH       Proxy legacy/local MCP calls through a running daemon UDS socket
   --token-file PATH   Daemon capability token file for --socket`
 	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, mcpHelp); err != nil {
@@ -815,8 +815,7 @@ Options:
 		return err
 	}
 	mcpOpts := mcp.ServerOptions{
-		LegacyTools: *legacyTools,
-		NoBar:       g.noBar,
+		NoBar: g.noBar,
 	}
 
 	if *sockPath != "" {
@@ -859,12 +858,18 @@ Options:
 			return err
 		}
 		defer st.Close()
-		srv := mcp.NewServerWithOptions(&mcp.DirectBackend{
+		backend := &mcp.DirectBackend{
 			Client:          c,
 			Store:           st,
 			CredentialsPath: credsPath,
 			NotifyReload:    notifyReload,
-		}, binaryVersion, mcpOpts)
+		}
+		var srv *mcp.Server
+		if g.noBar {
+			srv = mcp.NewServerWithOptions(backend, binaryVersion, mcpOpts)
+		} else {
+			srv = mcp.NewServer(backend, binaryVersion)
+		}
 		return srv.ServeStdio(ctx, stdin, stdout)
 	}
 

@@ -978,7 +978,7 @@ func TestCLIMCPDefaultRemoteProxyAndLegacyToolsOptIn(t *testing.T) {
 		}
 	}
 
-	// 3. Explicit `tokenbar mcp --legacy-tools` preserves existing 45 legacy local Go tool handlers.
+	// 3. Explicit `tokenbar mcp --legacy-tools` preserves the v0.8.4 local grouped Go MCP surface (17 tools incl. tokenbar_tables).
 	{
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -999,8 +999,21 @@ func TestCLIMCPDefaultRemoteProxyAndLegacyToolsOptIn(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ListTools legacy mcp: %v", err)
 		}
-		if len(listRes.Tools) != 45 {
-			t.Fatalf("tokenbar mcp --legacy-tools returned %d tools, want 45", len(listRes.Tools))
+		if len(listRes.Tools) != 17 {
+			names := make([]string, 0, len(listRes.Tools))
+			for _, tl := range listRes.Tools {
+				names = append(names, tl.Name)
+			}
+			t.Fatalf("tokenbar mcp --legacy-tools returned %d tools, want 17: %v", len(listRes.Tools), names)
+		}
+		legacyGot := map[string]bool{}
+		for _, tl := range listRes.Tools {
+			legacyGot[tl.Name] = true
+		}
+		for _, want := range []string{"tokenbar_tables", "tokenbar_inbox", "tokenbar_send", "tokenbar_register"} {
+			if !legacyGot[want] {
+				t.Errorf("tokenbar mcp --legacy-tools missing v0.8.4 grouped tool %q (got %v)", want, legacyGot)
+			}
 		}
 		_ = sess.Close()
 		_ = c2sW.Close()

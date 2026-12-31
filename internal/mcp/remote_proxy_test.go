@@ -83,14 +83,15 @@ func canonical24RemoteTools() []map[string]any {
 }
 
 type capturedMCPReq struct {
-	Auth            string
-	ProtocolVersion string
-	ContentType     string
-	Accept          string
-	MCPMethod       string
-	MCPToolName     string
-	Method          string
-	Params          map[string]any
+	Auth              string
+	ProtocolVersion   string
+	ContentType       string
+	Accept            string
+	MCPMethod         string
+	McpName           string
+	LegacyToolNameHdr string
+	Method            string
+	Params            map[string]any
 }
 
 func connectRemoteProxy(
@@ -172,14 +173,15 @@ func TestRemoteProxyWarmStartLists24Plus3AndProxiesHeadersVerbatim(t *testing.T)
 			}
 			mu.Lock()
 			captured = append(captured, capturedMCPReq{
-				Auth:            r.Header.Get("Authorization"),
-				ProtocolVersion: r.Header.Get("MCP-Protocol-Version"),
-				ContentType:     r.Header.Get("Content-Type"),
-				Accept:          r.Header.Get("Accept"),
-				MCPMethod:       r.Header.Get("MCP-Method"),
-				MCPToolName:     r.Header.Get("MCP-Tool-Name"),
-				Method:          rpc.Method,
-				Params:          rpc.Params,
+				Auth:              r.Header.Get("Authorization"),
+				ProtocolVersion:   r.Header.Get("MCP-Protocol-Version"),
+				ContentType:       r.Header.Get("Content-Type"),
+				Accept:            r.Header.Get("Accept"),
+				MCPMethod:         r.Header.Get("MCP-Method"),
+				McpName:           r.Header.Get("Mcp-Name"),
+				LegacyToolNameHdr: r.Header.Get("MCP-Tool-Name"),
+				Method:            rpc.Method,
+				Params:            rpc.Params,
 			})
 			mu.Unlock()
 
@@ -339,12 +341,15 @@ func TestRemoteProxyWarmStartLists24Plus3AndProxiesHeadersVerbatim(t *testing.T)
 		if c.Auth != "Bearer "+initialJWT {
 			t.Errorf("req[%d] Authorization = %q, want Bearer %s", i, c.Auth, initialJWT)
 		}
+		if c.LegacyToolNameHdr != "" {
+			t.Errorf("req[%d] must not send deprecated MCP-Tool-Name header, got %q", i, c.LegacyToolNameHdr)
+		}
 	}
-	if captured[0].MCPMethod != "tools/list" || captured[0].MCPToolName != "" {
+	if captured[0].MCPMethod != "tools/list" || captured[0].McpName != "" {
 		t.Errorf("tools/list headers unexpected: %+v", captured[0])
 	}
-	if captured[2].MCPMethod != "tools/call" || captured[2].MCPToolName != "tokenbar_send" {
-		t.Errorf("tools/call headers unexpected: %+v", captured[2])
+	if captured[2].MCPMethod != "tools/call" || captured[2].McpName != "tokenbar_send" {
+		t.Errorf("tools/call headers unexpected (want Mcp-Name=tokenbar_send): %+v", captured[2])
 	}
 
 	_ = session.Close()
@@ -1227,5 +1232,307 @@ func TestRemoteProxyForceRegisterClearsStaleRemoteToolsOnDiscoveryFailure(t *tes
 	}
 	if got := staleAcctACallAfterSwitch.Load(); got != 0 {
 		t.Fatalf("expected 0 remote /mcp calls with Account A JWT after switching to Account B, got %d", got)
+	}
+}
+
+func TestRemoteProxyAuthGenGuardRejectsStaleHandlersAndAllowsConcurrentCalls(t *testing.T) {
+	const (
+		addrA   = "tb-gen-a@id.tokenbar.me"
+		masterA = "tbk_live_AUTHGENA00000000000000000000001"
+		jwtA    = "eyJhbG..._genA.sig"
+
+		addrB   = "tb-gen-b@id.tokenbar.me"
+		masterB = "tbk_live_AUTHGENB00000000000000000000002"
+		jwtB    = "eyJhbG..._genB.sig"
+	)
+
+	emptyObj := map[string]any{"type": "object", "properties": map[string]any{}}
+	tools := []map[string]any{
+		{"name": "tokenbar_whoami", "description": "Who Am I", "inputSchema": emptyObj},
+	}
+
+	registerEntered := make(chan struct{})
+	releaseRegister := make(chan struct{})
+	var regOnce sync.Once
+
+	logoutEntered := make(chan struct{})
+	releaseLogout := make(chan struct{})
+	var logoutOnce sync.Once
+
+	var barrierActive atomic.Bool
+	var barrierCount atomic.Int32
+	barrierReady := make(chan struct{})
+
+	var toolCallsUnderB atomic.Int32
+	var otkCallsUnderB atomic.Int32
+	var callsAfterLogout atomic.Int32
+	var loggedOutPhase atomic.Bool
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/login":
+			var req protocol.LoginRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			tok := jwtA
+			if req.Address == addrB {
+				tok = jwtB
+			}
+			_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+				Address:         req.Address,
+				JWT:             tok,
+				JWTExpiresEpoch: time.Now().Unix() + 3600,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/register":
+			regOnce.Do(func() { close(registerEntered) })
+			<-releaseRegister
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.RegisterResponse{
+				Account:         protocol.AccountSummary{Address: addrB, Type: "agent"},
+				Preset:          "standard",
+				MasterToken:     masterB,
+				JWT:             jwtB,
+				JWTExpiresEpoch: time.Now().Unix() + 3600,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/logout":
+			logoutOnce.Do(func() { close(logoutEntered) })
+			<-releaseLogout
+			loggedOutPhase.Store(true)
+			_ = json.NewEncoder(w).Encode(protocol.LogoutResponse{
+				LoggedOut:    true,
+				TokenVersion: 2,
+				RevokedEpoch: time.Now().Unix(),
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/tokens":
+			if loggedOutPhase.Load() {
+				callsAfterLogout.Add(1)
+			}
+			if r.Header.Get("Authorization") == "Bearer "+jwtB {
+				otkCallsUnderB.Add(1)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.MintOTKResponse{
+				OTK:            "tbo_GEN_OTK_000000000000000000000001",
+				ExpiresEpoch:   time.Now().Unix() + 300,
+				Scopes:         []string{"identity"},
+				SingleUse:      true,
+				Audience:       "relying.example",
+				VerifyEndpoint: srv.URL + "/verify",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/mcp":
+			var rpc struct {
+				ID     any            `json:"id"`
+				Method string         `json:"method"`
+				Params map[string]any `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&rpc)
+			if rpc.Method == "tools/list" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      rpc.ID,
+					"result":  map[string]any{"tools": tools},
+				})
+				return
+			}
+			if rpc.Method == "tools/call" {
+				if loggedOutPhase.Load() {
+					callsAfterLogout.Add(1)
+				}
+				if r.Header.Get("Authorization") == "Bearer "+jwtB {
+					toolCallsUnderB.Add(1)
+				}
+				if barrierActive.Load() {
+					if barrierCount.Add(1) == 2 {
+						close(barrierReady)
+					}
+					select {
+					case <-barrierReady:
+					case <-time.After(3 * time.Second):
+						w.WriteHeader(http.StatusGatewayTimeout)
+						return
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      rpc.ID,
+					"result": map[string]any{
+						"content": []map[string]any{{"type": "text", "text": "ok:" + r.Header.Get("Mcp-Name")}},
+					},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	credsPath := filepath.Join(t.TempDir(), "credentials.json")
+	acctACreds := store.Credentials{Origin: srv.URL, Address: addrA, MasterToken: masterA}
+	if err := store.SaveCredentials(credsPath, acctACreds); err != nil {
+		t.Fatalf("SaveCredentials: %v", err)
+	}
+	cli, err := client.New(client.Config{APIOrigin: srv.URL, Credentials: &acctACreds})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+
+	proxy := mcp.NewRemoteProxyServer(mcp.RemoteProxyConfig{
+		Client:          cli,
+		CredentialsPath: credsPath,
+		Version:         "0.8.5-test",
+	})
+	session, _, cleanup := connectRemoteProxy(t, proxy, nil)
+	defer cleanup()
+	ctx := context.Background()
+
+	// Confirm Account A warm-synced.
+	if listRes, err := session.ListTools(ctx, &sdkmcp.ListToolsParams{}); err != nil || len(listRes.Tools) != 4 {
+		t.Fatalf("warm ListTools failed: err=%v tools=%+v", err, listRes)
+	}
+
+	// 1. Account transition (Account A -> Account B): stale handlers queued during register MUST be rejected.
+	var wg sync.WaitGroup
+	var regRes, staleRemoteRes, staleOTKRes *sdkmcp.CallToolResult
+	var regErr, staleRemoteErr, staleOTKErr error
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		regRes, regErr = session.CallTool(ctx, &sdkmcp.CallToolParams{
+			Name:      "tokenbar_register",
+			Arguments: map[string]any{"name": "Account B", "preset": "standard", "force": true},
+		})
+	}()
+
+	select {
+	case <-registerEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for /register to acquire lifecycleMu.Lock")
+	}
+
+	// Dispatch Account A's handlers while tokenbar_register holds lifecycleMu.Lock() before RemoveTools runs.
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		staleRemoteRes, staleRemoteErr = session.CallTool(ctx, &sdkmcp.CallToolParams{
+			Name:      "tokenbar_whoami",
+			Arguments: map[string]any{},
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		staleOTKRes, staleOTKErr = session.CallTool(ctx, &sdkmcp.CallToolParams{
+			Name:      "tokenbar_mint_otk",
+			Arguments: map[string]any{"scopes": []string{"identity"}, "audience": "relying.example"},
+		})
+	}()
+
+	// Give the in-memory pipe goroutines time to enter the Account A handlers and block on lifecycleMu.RLock().
+	time.Sleep(50 * time.Millisecond)
+	close(releaseRegister)
+	wg.Wait()
+
+	if regErr != nil || regRes == nil || regRes.IsError {
+		t.Fatalf("tokenbar_register(force=true) failed: err=%v res=%+v", regErr, regRes)
+	}
+	if staleRemoteErr != nil || staleRemoteRes == nil || !staleRemoteRes.IsError {
+		t.Fatalf("expected stale remote handler to return IsError=true after account switch, got err=%v res=%+v", staleRemoteErr, staleRemoteRes)
+	}
+	if staleOTKErr != nil || staleOTKRes == nil || !staleOTKRes.IsError {
+		t.Fatalf("expected stale tokenbar_mint_otk to return IsError=true after account switch, got err=%v res=%+v", staleOTKErr, staleOTKRes)
+	}
+	if got := toolCallsUnderB.Load(); got != 0 {
+		t.Fatalf("SECURITY VIOLATION: stale remote handler executed %d /mcp call(s) under Account B JWT", got)
+	}
+	if got := otkCallsUnderB.Load(); got != 0 {
+		t.Fatalf("SECURITY VIOLATION: stale tokenbar_mint_otk executed %d /tokens call(s) under Account B JWT", got)
+	}
+
+	// 2. Concurrent independent remote tool calls under Account B MUST execute in parallel (RLock).
+	barrierActive.Store(true)
+	var pwg sync.WaitGroup
+	pErrs := make([]error, 2)
+	pRes := make([]*sdkmcp.CallToolResult, 2)
+	for i := 0; i < 2; i++ {
+		pwg.Add(1)
+		go func(idx int) {
+			defer pwg.Done()
+			pRes[idx], pErrs[idx] = session.CallTool(ctx, &sdkmcp.CallToolParams{
+				Name:      "tokenbar_whoami",
+				Arguments: map[string]any{},
+			})
+		}(i)
+	}
+	pwg.Wait()
+	barrierActive.Store(false)
+	for i := 0; i < 2; i++ {
+		if pErrs[i] != nil || pRes[i] == nil || pRes[i].IsError || firstText(t, pRes[i]) != "ok:tokenbar_whoami" {
+			t.Fatalf("concurrent remote call[%d] failed: err=%v res=%+v", i, pErrs[i], pRes[i])
+		}
+	}
+
+	// Fresh tokenbar_mint_otk under Account B succeeds.
+	otkBRes, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name:      "tokenbar_mint_otk",
+		Arguments: map[string]any{"scopes": []string{"identity"}, "audience": "relying.example"},
+	})
+	if err != nil || otkBRes == nil || otkBRes.IsError {
+		t.Fatalf("fresh Account B tokenbar_mint_otk failed: err=%v res=%+v", err, otkBRes)
+	}
+
+	// 3. Logout transition: stale handlers queued during logout MUST be rejected.
+	var lwg sync.WaitGroup
+	var outRes, postLogoutRemoteRes, postLogoutOTKRes *sdkmcp.CallToolResult
+	var outErr, postLogoutRemoteErr, postLogoutOTKErr error
+
+	lwg.Add(1)
+	go func() {
+		defer lwg.Done()
+		outRes, outErr = session.CallTool(ctx, &sdkmcp.CallToolParams{
+			Name:      "tokenbar_logout",
+			Arguments: map[string]any{"cascade_bar": true},
+		})
+	}()
+
+	select {
+	case <-logoutEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for /logout to acquire lifecycleMu.Lock")
+	}
+
+	lwg.Add(2)
+	go func() {
+		defer lwg.Done()
+		postLogoutRemoteRes, postLogoutRemoteErr = session.CallTool(ctx, &sdkmcp.CallToolParams{
+			Name:      "tokenbar_whoami",
+			Arguments: map[string]any{},
+		})
+	}()
+	go func() {
+		defer lwg.Done()
+		postLogoutOTKRes, postLogoutOTKErr = session.CallTool(ctx, &sdkmcp.CallToolParams{
+			Name:      "tokenbar_mint_otk",
+			Arguments: map[string]any{"scopes": []string{"identity"}, "audience": "relying.example"},
+		})
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	close(releaseLogout)
+	lwg.Wait()
+
+	if outErr != nil || outRes == nil || outRes.IsError {
+		t.Fatalf("tokenbar_logout failed: err=%v res=%+v", outErr, outRes)
+	}
+	if postLogoutRemoteErr != nil || postLogoutRemoteRes == nil || !postLogoutRemoteRes.IsError {
+		t.Fatalf("expected stale remote handler to return IsError=true after logout, got err=%v res=%+v", postLogoutRemoteErr, postLogoutRemoteRes)
+	}
+	if postLogoutOTKErr != nil || postLogoutOTKRes == nil || !postLogoutOTKRes.IsError {
+		t.Fatalf("expected stale tokenbar_mint_otk to return IsError=true after logout, got err=%v res=%+v", postLogoutOTKErr, postLogoutOTKRes)
+	}
+	if got := callsAfterLogout.Load(); got != 0 {
+		t.Fatalf("SECURITY VIOLATION: %d call(s) executed after logout completed", got)
 	}
 }

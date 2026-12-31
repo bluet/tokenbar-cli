@@ -27,7 +27,7 @@ func (c *Client) HasCredentials() bool {
 // Transport guarantees:
 //   - Pinned APIOrigin only (never follows redirects with credentials; master_token is never sent as Bearer).
 //   - Sends Authorization: Bearer <platform_jwt>, MCP-Protocol-Version: 2026-07-28,
-//     Content-Type: application/json, Accept: application/json, MCP-Method, and MCP-Tool-Name (for tools/call).
+//     Content-Type: application/json, Accept: application/json, MCP-Method, and Mcp-Name (for tools/call).
 //   - On HTTP 401 (excluding account_deleted / login_failed), invalidates the cached Platform JWT,
 //     refreshes it once via POST /login using the profile's master_token, and retries the request once.
 //   - NEVER blindly retries on 5xx, non-401 4xx, or network timeouts.
@@ -41,7 +41,7 @@ func (c *Client) CallRemoteMCP(ctx context.Context, mcpMethod, toolName string, 
 		"MCP-Method":           method,
 	}
 	if tn := strings.TrimSpace(toolName); tn != "" {
-		headers["MCP-Tool-Name"] = tn
+		headers["Mcp-Name"] = tn
 	}
 	return c.doPlatformAuth(ctx, http.MethodPost, "/mcp", headers, reqBody, out, http.StatusOK)
 }
