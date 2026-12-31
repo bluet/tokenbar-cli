@@ -3,7 +3,7 @@
 #   irm https://raw.githubusercontent.com/bluet/tokenbar-cli/main/scripts/install.ps1 | iex
 #
 # Parameters / environment overrides:
-#   -Version / TOKENBAR_VERSION         Release version (e.g. 0.8.5; default: 0.8.5)
+#   -Version / TOKENBAR_VERSION         Release version (e.g. 0.8.6; default: 0.8.6)
 #   -Repo / TOKENBAR_REPO               GitHub owner/repo (default: bluet/tokenbar-cli)
 #   -InstallDir / TOKENBAR_INSTALL_DIR  Destination directory (default: $env:LOCALAPPDATA\Tokenbar\bin)
 #   -BaseUrl / TOKENBAR_BASE_URL        Custom release download base URL (HTTPS only unless TOKENBAR_INSTALL_ALLOW_FILE=1)
@@ -11,7 +11,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Version = "0.8.5",
+    [string]$Version = "0.8.6",
     [string]$InstallDir = "",
     [string]$Repo = "bluet/tokenbar-cli",
     [string]$BaseUrl = ""
