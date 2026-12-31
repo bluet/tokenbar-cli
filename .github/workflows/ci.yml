@@ -51,6 +51,207 @@ jobs:
             $errors | ForEach-Object { Write-Error $_.ToString() }
             exit 1
           }
+      - name: Real installer E2E with non-clobbering alias check (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TEST_VER="0.9.0-ci"
+          case "$(uname -s)" in
+            Darwin) OS="darwin" ;;
+            Linux)  OS="linux" ;;
+            *) echo "unsupported OS: $(uname -s)" >&2; exit 1 ;;
+          esac
+          case "$(uname -m)" in
+            arm64|aarch64) ARCH="arm64" ;;
+            x86_64|amd64)  ARCH="amd64" ;;
+            *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;;
+          esac
+          ARCHIVE="tokenbar_${TEST_VER}_${OS}_${ARCH}.tar.gz"
+          TMP_E2E="$(mktemp -d)"
+          trap 'rm -rf "$TMP_E2E"' EXIT
+          mkdir -p "$TMP_E2E/stage" "$TMP_E2E/dist" "$TMP_E2E/foreign" "$TMP_E2E/install" "$TMP_E2E/noalias"
+
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+            -ldflags="-s -w -X main.binaryVersion=${TEST_VER}" \
+            -o "$TMP_E2E/stage/tokenbar" ./cmd/tokenbar
+          chmod 0755 "$TMP_E2E/stage/tokenbar"
+          COPYFILE_DISABLE=1 tar -C "$TMP_E2E/stage" -czf "$TMP_E2E/dist/${ARCHIVE}" tokenbar
+          (
+            cd "$TMP_E2E/dist"
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "${ARCHIVE}" > SHA256SUMS
+            else
+              shasum -a 256 "${ARCHIVE}" > SHA256SUMS
+            fi
+          )
+
+          # (a)-(b) Clean install: canonical tokenbar + unclaimed short alias `tbr` ONLY
+          OUT="$(
+            TOKENBAR_VERSION="${TEST_VER}" \
+            TOKENBAR_INSTALL_ALLOW_FILE=1 \
+            TOKENBAR_BASE_URL="file://$TMP_E2E/dist" \
+            TOKENBAR_INSTALL_DIR="$TMP_E2E/install" \
+            sh scripts/install.sh
+          )"
+          printf '%s\n' "$OUT"
+
+          "$TMP_E2E/install/tokenbar" version | grep -Fq "tokenbar ${TEST_VER}"
+          test -L "$TMP_E2E/install/tbr"
+          "$TMP_E2E/install/tbr" version | grep -Fq "tokenbar ${TEST_VER}"
+          test ! -e "$TMP_E2E/install/tkb"
+          test ! -e "$TMP_E2E/install/tb"
+
+          # (c) Idempotent re-run preserves own `tbr` symlink cleanly
+          PATH="$TMP_E2E/install:$PATH" \
+            TOKENBAR_VERSION="${TEST_VER}" \
+            TOKENBAR_INSTALL_ALLOW_FILE=1 \
+            TOKENBAR_BASE_URL="file://$TMP_E2E/dist" \
+            TOKENBAR_INSTALL_DIR="$TMP_E2E/install" \
+            sh scripts/install.sh
+          test -L "$TMP_E2E/install/tbr"
+
+          # (d) Non-clobbering positive control: foreign `tbr` on PATH is NOT overwritten or shadowed
+          mkdir -p "$TMP_E2E/conflict"
+          cat > "$TMP_E2E/foreign/tbr" <<'EOF'
+          #!/bin/sh
+          echo "FOREIGN_TBR_SENTINEL"
+          EOF
+          chmod 0755 "$TMP_E2E/foreign/tbr"
+          OUT_CONFLICT="$(
+            PATH="$TMP_E2E/foreign:$PATH" \
+            TOKENBAR_VERSION="${TEST_VER}" \
+            TOKENBAR_INSTALL_ALLOW_FILE=1 \
+            TOKENBAR_BASE_URL="file://$TMP_E2E/dist" \
+            TOKENBAR_INSTALL_DIR="$TMP_E2E/conflict" \
+            sh scripts/install.sh
+          )"
+          printf '%s\n' "$OUT_CONFLICT"
+          test ! -e "$TMP_E2E/conflict/tbr"
+          test ! -L "$TMP_E2E/conflict/tbr"
+          "$TMP_E2E/foreign/tbr" | grep -Fq "FOREIGN_TBR_SENTINEL"
+          PATH="$TMP_E2E/conflict:$TMP_E2E/foreign:$PATH" tbr | grep -Fq "FOREIGN_TBR_SENTINEL"
+          printf '%s\n' "$OUT_CONFLICT" | grep -Fq "skipped tbr (already provided by"
+
+          # (e) TOKENBAR_NO_ALIAS=1 disables the short alias
+          TOKENBAR_VERSION="${TEST_VER}" \
+            TOKENBAR_NO_ALIAS=1 \
+            TOKENBAR_INSTALL_ALLOW_FILE=1 \
+            TOKENBAR_BASE_URL="file://$TMP_E2E/dist" \
+            TOKENBAR_INSTALL_DIR="$TMP_E2E/noalias" \
+            sh scripts/install.sh
+          "$TMP_E2E/noalias/tokenbar" version | grep -Fq "tokenbar ${TEST_VER}"
+          test ! -e "$TMP_E2E/noalias/tbr"
+      - name: Real installer E2E with non-clobbering alias check (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $TestVer = "0.9.0-ci"
+          $OsArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+          $Arch = switch -Regex ($OsArch) {
+            '^X64$'   { "amd64" }
+            '^Arm64$' { "arm64" }
+            default   { throw "Unsupported Windows architecture: $OsArch" }
+          }
+          $Archive = "tokenbar_${TestVer}_windows_${Arch}.zip"
+          $TmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("tb-inst-e2e-" + [System.Guid]::NewGuid().ToString("N"))
+          $StageDir = Join-Path $TmpRoot "stage"
+          $DistDir = Join-Path $TmpRoot "dist"
+          $ForeignDir = Join-Path $TmpRoot "foreign"
+          $InstallDir = Join-Path $TmpRoot "install"
+          $NoAliasDir = Join-Path $TmpRoot "noalias"
+          New-Item -ItemType Directory -Path $StageDir,$DistDir,$ForeignDir,$InstallDir,$NoAliasDir -Force | Out-Null
+
+          $OrigPath = $env:Path
+          $OrigUserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+          try {
+            $env:CGO_ENABLED = "0"
+            go build -trimpath -buildvcs=false -ldflags="-s -w -X main.binaryVersion=$TestVer" -o (Join-Path $StageDir "tokenbar.exe") ./cmd/tokenbar
+            if ($LASTEXITCODE -ne 0) { throw "go build failed with exit code $LASTEXITCODE" }
+
+            $ArchivePath = Join-Path $DistDir $Archive
+            Compress-Archive -LiteralPath (Join-Path $StageDir "tokenbar.exe") -DestinationPath $ArchivePath -Force
+            $Sha = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            [System.IO.File]::WriteAllText((Join-Path $DistDir "SHA256SUMS"), "$Sha  $Archive`n", [System.Text.Encoding]::ASCII)
+
+            # (a)-(b) Clean install: canonical tokenbar.exe + native hard-linked short alias tbr.exe ONLY
+            $BaseUri = ([System.Uri]$DistDir).AbsoluteUri
+            $env:Path = $OrigPath
+            $env:TOKENBAR_INSTALL_ALLOW_FILE = "1"
+            $env:TOKENBAR_NO_ALIAS = ""
+            $env:TOKENBAR_ALIASES = ""
+
+            & .\scripts\install.ps1 -Version $TestVer -BaseUrl $BaseUri -InstallDir $InstallDir
+
+            $VerOut = (& (Join-Path $InstallDir "tokenbar.exe") version) | Out-String
+            if ($LASTEXITCODE -ne 0 -or $VerOut -notmatch [regex]::Escape("tokenbar $TestVer")) {
+              throw "Unexpected tokenbar.exe version output (exit=$LASTEXITCODE): $VerOut"
+            }
+
+            $tbrExe = Join-Path $InstallDir "tbr.exe"
+            if (-not (Test-Path -LiteralPath $tbrExe -PathType Leaf)) {
+              throw "Expected native hard-linked alias at $tbrExe"
+            }
+            $tbrOut = (& $tbrExe version) | Out-String
+            if ($LASTEXITCODE -ne 0 -or $tbrOut -notmatch [regex]::Escape("tokenbar $TestVer")) {
+              throw "Unexpected tbr.exe version output (exit=$LASTEXITCODE): $tbrOut"
+            }
+            # Verify BatBadBut immunity: `&` in an argument is NOT executed by cmd.exe!
+            $SentinelFile = Join-Path $TmpRoot "batbadbut-pwned.txt"
+            $PayloadArg = "x&echo_pwned>$SentinelFile"
+            $metaOut = (& $tbrExe $PayloadArg 2>&1) | Out-String
+            if (Test-Path -LiteralPath $SentinelFile) {
+              throw "Security failure: metacharacter argument executed via cmd.exe"
+            }
+            if ($metaOut -notmatch "x&echo_pwned") {
+              throw "Expected literal metacharacter argument to reach tokenbar.exe, got: $metaOut"
+            }
+            foreach ($unexpected in @("tbr.cmd", "tkb.exe", "tkb.cmd", "tb.exe", "tb.cmd")) {
+              if (Test-Path -LiteralPath (Join-Path $InstallDir $unexpected)) {
+                throw "Unexpected extra alias created: $unexpected"
+              }
+            }
+
+            # (c) Idempotent re-run preserves own tbr.exe hard link cleanly
+            & .\scripts\install.ps1 -Version $TestVer -BaseUrl $BaseUri -InstallDir $InstallDir
+            $tbrOut2 = (& $tbrExe version) | Out-String
+            if ($LASTEXITCODE -ne 0 -or $tbrOut2 -notmatch [regex]::Escape("tokenbar $TestVer")) {
+              throw "tbr.exe failed after idempotent re-run: $tbrOut2"
+            }
+
+            # (d) Non-clobbering positive control: foreign tbr.cmd on PATH is NOT overwritten or shadowed
+            $ConflictDir = Join-Path $TmpRoot "conflict"
+            New-Item -ItemType Directory -Path $ConflictDir -Force | Out-Null
+            $ForeignTbr = Join-Path $ForeignDir "tbr.cmd"
+            [System.IO.File]::WriteAllText($ForeignTbr, "@echo off`r`necho FOREIGN_TBR_SENTINEL`r`n", [System.Text.Encoding]::ASCII)
+            $env:Path = "$ForeignDir;$OrigPath"
+            & .\scripts\install.ps1 -Version $TestVer -BaseUrl $BaseUri -InstallDir $ConflictDir
+            if (Test-Path -LiteralPath (Join-Path $ConflictDir "tbr.exe")) {
+              throw "Non-clobbering violation: install.ps1 created tbr.exe despite foreign tbr.cmd on PATH"
+            }
+            $env:Path = "$ConflictDir;$ForeignDir;$OrigPath"
+            $resolvedTbr = (& tbr) | Out-String
+            if ($resolvedTbr -notmatch "FOREIGN_TBR_SENTINEL") {
+              throw "tbr on PATH did not resolve to foreign sentinel: $resolvedTbr"
+            }
+
+            # (e) TOKENBAR_NO_ALIAS=1 disables the short alias
+            $env:Path = $OrigPath
+            $env:TOKENBAR_NO_ALIAS = "1"
+            & .\scripts\install.ps1 -Version $TestVer -BaseUrl $BaseUri -InstallDir $NoAliasDir
+            $noAliasVer = (& (Join-Path $NoAliasDir "tokenbar.exe") version) | Out-String
+            if ($LASTEXITCODE -ne 0 -or $noAliasVer -notmatch [regex]::Escape("tokenbar $TestVer")) {
+              throw "tokenbar.exe failed with TOKENBAR_NO_ALIAS=1: $noAliasVer"
+            }
+            if (Test-Path -LiteralPath (Join-Path $NoAliasDir "tbr.exe")) {
+              throw "TOKENBAR_NO_ALIAS=1 violation: tbr.exe should not exist"
+            }
+          } finally {
+            $env:Path = $OrigPath
+            [Environment]::SetEnvironmentVariable("Path", $OrigUserPath, "User")
+            Remove-Item -LiteralPath $TmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+          }
 
   typescript-plugins:
     runs-on: ubuntu-latest

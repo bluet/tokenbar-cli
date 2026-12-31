@@ -33,9 +33,11 @@ class Tokenbar < Formula
 
   def install
     bin.install "tokenbar"
+    bin.install_symlink "tokenbar" => "tbr"
   end
 
   test do
     assert_match "tokenbar #{version}", shell_output("#{bin}/tokenbar version")
+    assert_match "tokenbar #{version}", shell_output("#{bin}/tbr version")
   end
 end

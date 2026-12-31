@@ -9,21 +9,23 @@ This repository ships the static Go CLI, local UDS JSON-RPC daemon, and stdio MC
 **One-line installer (macOS / Linux, SHA-256 verified):**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/bluet/tokenbar-cli/main/scripts/install.sh | sh
+curl -fsSL https://tokenbar.me/install.sh | sh
 ```
 
 **One-line installer (Windows PowerShell, SHA-256 verified):**
 
 ```powershell
-irm https://raw.githubusercontent.com/bluet/tokenbar-cli/main/scripts/install.ps1 | iex
+irm https://tokenbar.me/install.ps1 | iex
 ```
 
+> **Short alias (`tbr`, best-effort & non-clobbering):** Both installers keep `tokenbar` (`tokenbar.exe` on Windows) as the canonical command and automatically add the short alias `tbr` **only when unclaimed** — if `tbr` already exists in the install directory or anywhere on `PATH`, it is skipped without overwriting. Disable with `TOKENBAR_NO_ALIAS=1` (or customize with `TOKENBAR_ALIASES`).
+>
 > **Windows platform note:** All CLI commands and the default stdio `tokenbar mcp` server run natively on Windows (`windows/amd64` and `windows/arm64`). Background `tokenbar daemon` (`--socket`) uses Unix domain sockets and is Unix-only.
 
-**Homebrew (`Formula/tokenbar.rb`):**
+**Homebrew (`Formula/tokenbar.rb`, installs `tokenbar` and `tbr`):**
 
 ```sh
-brew install bluet/tokenbar-cli/tokenbar
+brew tap bluet/tokenbar-cli https://github.com/bluet/tokenbar-cli.git && brew install bluet/tokenbar-cli/tokenbar
 ```
 
 **From source (static `CGO_ENABLED=0` Go binary):**

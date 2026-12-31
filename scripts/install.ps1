@@ -1,5 +1,6 @@
 # One-line installer for Tokenbar CLI (`tokenbar.exe`) on Windows.
 # Usage:
+#   irm https://tokenbar.me/install.ps1 | iex
 #   irm https://raw.githubusercontent.com/bluet/tokenbar-cli/main/scripts/install.ps1 | iex
 #
 # Parameters / environment overrides:
@@ -7,6 +8,8 @@
 #   -Repo / TOKENBAR_REPO               GitHub owner/repo (default: bluet/tokenbar-cli)
 #   -InstallDir / TOKENBAR_INSTALL_DIR  Destination directory (default: $env:LOCALAPPDATA\Tokenbar\bin)
 #   -BaseUrl / TOKENBAR_BASE_URL        Custom release download base URL (HTTPS only unless TOKENBAR_INSTALL_ALLOW_FILE=1)
+#   -Aliases / TOKENBAR_ALIASES         Space-separated short aliases to best-effort shim (default: "tbr")
+#   -NoAlias / TOKENBAR_NO_ALIAS        Set to 1 (or pass -NoAlias) to disable creating the short alias
 #   TOKENBAR_INSTALL_ALLOW_FILE         Set to 1 to allow file:// BaseUrl for local offline verification
 
 [CmdletBinding()]
@@ -14,7 +17,9 @@ param(
     [string]$Version = "0.8.6",
     [string]$InstallDir = "",
     [string]$Repo = "bluet/tokenbar-cli",
-    [string]$BaseUrl = ""
+    [string]$BaseUrl = "",
+    [string]$Aliases = "",
+    [switch]$NoAlias
 )
 
 Set-StrictMode -Version Latest
@@ -48,6 +53,14 @@ if (-not $PSBoundParameters.ContainsKey("InstallDir") -or [string]::IsNullOrWhit
 
 $AllowFile = ($env:TOKENBAR_INSTALL_ALLOW_FILE -eq "1")
 $Version = $Version -replace '^v', ''
+if (-not $PSBoundParameters.ContainsKey("Aliases") -or [string]::IsNullOrWhiteSpace($Aliases)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:TOKENBAR_ALIASES)) {
+        $Aliases = $env:TOKENBAR_ALIASES
+    } else {
+        $Aliases = "tbr"
+    }
+}
+$DisableAliases = $NoAlias.IsPresent -or ($env:TOKENBAR_NO_ALIAS -eq "1")
 
 # Validate Repo and Version strictly before constructing URLs or filenames.
 if ($Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
@@ -237,10 +250,94 @@ try {
 
     Copy-Item -LiteralPath $ExtractedExe -Destination $DestExe -Force
 
-    # Verify the installed binary works BEFORE modifying persistent User PATH (PS 5.1 does not throw on non-zero exit).
+    # Verify the installed binary works BEFORE installing aliases or modifying persistent User PATH
+    # (PS 5.1 does not throw on non-zero exit).
     $InstalledVersion = & $DestExe version
     if ($LASTEXITCODE -ne 0) {
         throw "Installed tokenbar failed version verification (exit code $LASTEXITCODE)"
+    }
+
+    # Best-effort, strictly non-clobbering short CLI alias via native NTFS hard link (`<alias>.exe`).
+    # Using a native executable hard link instead of a `.cmd` batch shim avoids `cmd.exe` argument
+    # splitting (`&` / `|` command injection, BatBadBut class) and requires zero admin privileges.
+    $AliasSummary = New-Object System.Collections.Generic.List[string]
+    if ($DisableAliases) {
+        $AliasSummary.Add("disabled (TOKENBAR_NO_ALIAS=1)")
+    } else {
+        $DestSha = (Get-FileHash -LiteralPath $DestExe -Algorithm SHA256).Hash.ToLowerInvariant()
+        $SeenAliases = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $Candidates = @($Aliases -split '\s+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        foreach ($alias in $Candidates) {
+            if (-not $SeenAliases.Add($alias)) {
+                continue
+            }
+            if ($alias -eq "tokenbar") {
+                continue
+            }
+            if ($alias -cnotmatch '^[a-z0-9][a-z0-9_-]*$') {
+                $AliasSummary.Add("skipped $alias (invalid alias name)")
+                continue
+            }
+
+            $AliasExePath = Join-Path $ResolvedInstallDir "$alias.exe"
+            $ConflictPath = $null
+            foreach ($otherPath in @(
+                (Join-Path $ResolvedInstallDir "$alias.com"),
+                (Join-Path $ResolvedInstallDir "$alias.cmd"),
+                (Join-Path $ResolvedInstallDir "$alias.bat"),
+                (Join-Path $ResolvedInstallDir "$alias.ps1"),
+                (Join-Path $ResolvedInstallDir $alias)
+            )) {
+                if ($null -ne (Get-Item -LiteralPath $otherPath -Force -ErrorAction SilentlyContinue)) {
+                    $ConflictPath = $otherPath
+                    break
+                }
+            }
+            if ($null -ne $ConflictPath) {
+                $AliasSummary.Add("skipped $alias (existing file at $ConflictPath)")
+                continue
+            }
+
+            $existingAliasItem = Get-Item -LiteralPath $AliasExePath -Force -ErrorAction SilentlyContinue
+            if ($null -ne $existingAliasItem) {
+                $isReparse = (($existingAliasItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+                if ($existingAliasItem.PSIsContainer -or $isReparse) {
+                    $AliasSummary.Add("skipped $alias (existing file at $AliasExePath)")
+                    continue
+                }
+                $existingSha = $null
+                try {
+                    $existingSha = (Get-FileHash -LiteralPath $AliasExePath -Algorithm SHA256).Hash.ToLowerInvariant()
+                } catch {
+                    $existingSha = $null
+                }
+                if ($null -ne $existingSha -and $existingSha -eq $DestSha) {
+                    $AliasSummary.Add("linked $alias -> tokenbar.exe")
+                } else {
+                    $AliasSummary.Add("skipped $alias (existing file at $AliasExePath)")
+                }
+                continue
+            }
+
+            $existingCmds = @(Get-Command -Name $alias -CommandType Application,ExternalScript,Cmdlet,Function -ErrorAction SilentlyContinue)
+            if ($existingCmds.Count -gt 0) {
+                $provider = if (-not [string]::IsNullOrEmpty($existingCmds[0].Source)) {
+                    $existingCmds[0].Source
+                } else {
+                    $existingCmds[0].Name
+                }
+                $AliasSummary.Add("skipped $alias (already provided by $provider)")
+                continue
+            }
+
+            # CreateHardLink fails atomically if $AliasExePath already exists (non-clobbering).
+            try {
+                New-Item -ItemType HardLink -Path $AliasExePath -Target $DestExe -ErrorAction Stop | Out-Null
+                $AliasSummary.Add("linked $alias -> tokenbar.exe")
+            } catch {
+                $AliasSummary.Add("skipped $alias (could not safely create hard link)")
+            }
+        }
     }
 
     $NormalizedInstallDir = $ResolvedInstallDir
@@ -299,6 +396,9 @@ try {
     }
 
     Write-Host "Installed: $InstalledVersion"
+    if ($AliasSummary.Count -gt 0) {
+        Write-Host ("Aliases: " + ($AliasSummary -join ", "))
+    }
 } finally {
     if (Test-Path -LiteralPath $TmpDir) {
         Remove-Item -LiteralPath $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
