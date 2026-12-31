@@ -12,7 +12,7 @@
 #
 # Options:
 #   --formula PATH        Path to Formula/tokenbar.rb (default: Formula/tokenbar.rb)
-#   --tap-repo OWNER/REPO GitHub tap repository (default: $TOKENBAR_TAP_REPO or bluet/homebrew-tap)
+#   --tap-repo OWNER/REPO GitHub tap repository (default: $TOKENBAR_TAP_REPO or tokenbar-me/homebrew-tap)
 #   --dry-run             Validate, clone, and print diff without committing or pushing
 #   --skip-url-check      Skip live HTTP 200 verification (for local dry-run tests only)
 #   -h, --help            Show this help message
@@ -24,7 +24,7 @@ Usage: sync-homebrew-tap.sh [--formula PATH] [--tap-repo OWNER/REPO] [--dry-run]
 
 Options:
   --formula PATH        Path to Formula/tokenbar.rb (default: Formula/tokenbar.rb)
-  --tap-repo OWNER/REPO GitHub tap repository (default: bluet/homebrew-tap, or $TOKENBAR_TAP_REPO)
+  --tap-repo OWNER/REPO GitHub tap repository (default: tokenbar-me/homebrew-tap, or $TOKENBAR_TAP_REPO)
   --dry-run             Validate, clone, and show diff without committing or pushing
   --skip-url-check      Skip live HTTP 200 checks on the 4 release URLs (local dry-run only)
   -h, --help            Print this usage message
@@ -32,7 +32,7 @@ EOF
 }
 
 FORMULA_PATH="Formula/tokenbar.rb"
-TAP_REPO="${TOKENBAR_TAP_REPO:-bluet/homebrew-tap}"
+TAP_REPO="${TOKENBAR_TAP_REPO:-tokenbar-me/homebrew-tap}"
 DRY_RUN=0
 SKIP_URL_CHECK=0
 

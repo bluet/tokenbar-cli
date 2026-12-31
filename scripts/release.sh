@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/release.sh — Automated, drift-proof release helper for Tokenbar CLI (`bluet/tokenbar-cli`).
+# scripts/release.sh — Automated, drift-proof release helper for Tokenbar CLI (`tokenbar-me/cli`).
 #
 # Updates scripts/install.sh, scripts/install.ps1, scripts/build-release.sh, and
 # internal/client/http.go (single-SSOT Go fallback constant), builds all 6 static
@@ -11,7 +11,7 @@
 # Usage:
 #   bash scripts/release.sh <version> [--out-dir DIR] [--sync-tap]
 # Environment:
-#   TOKENBAR_TAP_REPO  Homebrew tap repo (default: bluet/homebrew-tap)
+#   TOKENBAR_TAP_REPO  Homebrew tap repo (default: tokenbar-me/homebrew-tap)
 # Example:
 #   bash scripts/release.sh 0.8.7
 #   bash scripts/release.sh 0.8.7 --sync-tap
@@ -33,7 +33,7 @@ VERSION="${1#v}"
 shift
 OUT_DIR=""
 SYNC_TAP=0
-TAP_REPO="${TOKENBAR_TAP_REPO:-bluet/homebrew-tap}"
+TAP_REPO="${TOKENBAR_TAP_REPO:-tokenbar-me/homebrew-tap}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --out-dir)

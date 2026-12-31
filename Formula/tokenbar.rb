@@ -9,24 +9,24 @@ class Tokenbar < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/bluet/tokenbar-cli/releases/download/v#{version}/tokenbar_#{version}_darwin_arm64.tar.gz"
+      url "https://github.com/tokenbar-me/cli/releases/download/v#{version}/tokenbar_#{version}_darwin_arm64.tar.gz"
       sha256 "fa015758de4bee46ae0baa431589a464ba1bcf87e7bcaa449a5b17d8fd3c0c0f"
     end
 
     on_intel do
-      url "https://github.com/bluet/tokenbar-cli/releases/download/v#{version}/tokenbar_#{version}_darwin_amd64.tar.gz"
+      url "https://github.com/tokenbar-me/cli/releases/download/v#{version}/tokenbar_#{version}_darwin_amd64.tar.gz"
       sha256 "8e81bd0eaaacebee79eb109c354d1cbb4a50098d66b3ea63591234653004080c"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/bluet/tokenbar-cli/releases/download/v#{version}/tokenbar_#{version}_linux_arm64.tar.gz"
+      url "https://github.com/tokenbar-me/cli/releases/download/v#{version}/tokenbar_#{version}_linux_arm64.tar.gz"
       sha256 "767ff0079c10b8aa17c451800a398a33d28af99dd4322797cc5c9b88d6a4bce3"
     end
 
     on_intel do
-      url "https://github.com/bluet/tokenbar-cli/releases/download/v#{version}/tokenbar_#{version}_linux_amd64.tar.gz"
+      url "https://github.com/tokenbar-me/cli/releases/download/v#{version}/tokenbar_#{version}_linux_amd64.tar.gz"
       sha256 "a7f67105ad6c6dd23b32f5ae0ea7f0e08d163da27981b6bd23a8088a23419540"
     end
   end
