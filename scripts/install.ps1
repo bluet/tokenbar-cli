@@ -304,8 +304,7 @@ try {
                     continue
                 }
                 $existingContent = Get-Content -LiteralPath $AliasCmdPath -Raw -ErrorAction SilentlyContinue
-                if (-not [string]::IsNullOrEmpty($existingContent) -and $existingContent -match '(?m)^REM tokenbar-managed-alias\r?$') {
-                    [System.IO.File]::WriteAllText($AliasCmdPath, $ShimContent, [System.Text.Encoding]::ASCII)
+                if ($null -ne $existingContent -and ($existingContent -replace "`r`n", "`n") -eq ($ShimContent -replace "`r`n", "`n")) {
                     $AliasSummary.Add("linked $alias -> tokenbar.exe")
                 } else {
                     $AliasSummary.Add("skipped $alias (existing file at $AliasCmdPath)")
@@ -324,8 +323,25 @@ try {
                 continue
             }
 
-            [System.IO.File]::WriteAllText($AliasCmdPath, $ShimContent, [System.Text.Encoding]::ASCII)
-            $AliasSummary.Add("linked $alias -> tokenbar.exe")
+            $shimStream = $null
+            try {
+                $shimStream = [System.IO.File]::Open(
+                    $AliasCmdPath,
+                    [System.IO.FileMode]::CreateNew,
+                    [System.IO.FileAccess]::Write,
+                    [System.IO.FileShare]::None
+                )
+                $shimBytes = [System.Text.Encoding]::ASCII.GetBytes($ShimContent)
+                $shimStream.Write($shimBytes, 0, $shimBytes.Length)
+                $shimStream.Flush()
+                $AliasSummary.Add("linked $alias -> tokenbar.exe")
+            } catch {
+                $AliasSummary.Add("skipped $alias (could not safely create shim)")
+            } finally {
+                if ($null -ne $shimStream) {
+                    $shimStream.Dispose()
+                }
+            }
         }
     }
 

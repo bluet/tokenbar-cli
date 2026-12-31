@@ -244,10 +244,6 @@ else
     alias_path="${INSTALL_DIR}/${name}"
     if [ -e "${alias_path}" ] || [ -L "${alias_path}" ]; then
       if is_own_alias_symlink "${alias_path}"; then
-        current_target="$(readlink "${alias_path}" 2>/dev/null || true)"
-        if [ "${current_target}" != "tokenbar" ]; then
-          ln -sf -- tokenbar "${alias_path}"
-        fi
         append_alias_note "linked ${name} -> tokenbar"
       else
         append_alias_note "skipped ${name} (existing file at ${alias_path})"
@@ -257,8 +253,11 @@ else
       if [ -n "${existing_cmd}" ]; then
         append_alias_note "skipped ${name} (already provided by ${existing_cmd})"
       else
-        ln -s -- tokenbar "${alias_path}"
-        append_alias_note "linked ${name} -> tokenbar"
+        if ln -s -- tokenbar "${alias_path}" 2>/dev/null; then
+          append_alias_note "linked ${name} -> tokenbar"
+        else
+          append_alias_note "skipped ${name} (could not safely create symlink)"
+        fi
       fi
     fi
   done
