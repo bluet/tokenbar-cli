@@ -59,7 +59,8 @@ type RemoteProxyServer struct {
 
 	reqID atomic.Int64
 
-	// syncMu serializes remote tool list sync & logout mutations without holding stateMu across I/O or SDK calls.
+	// syncMu serializes auth-lifecycle transitions (tokenbar_register, tokenbar_logout,
+	// and remote tools/list sync) without holding stateMu across I/O or SDK calls.
 	syncMu sync.Mutex
 
 	stateMu         sync.Mutex
@@ -261,12 +262,21 @@ func normalizeInputSchema(raw json.RawMessage) json.RawMessage {
 // the SDK server's registered Remote tools verbatim (preserving Name, Description, InputSchema,
 // OutputSchema, Annotations, Title, Meta, Icons).
 func (s *RemoteProxyServer) SyncRemoteTools(ctx context.Context) error {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	return s.syncRemoteToolsLocked(ctx)
+}
+
+func (s *RemoteProxyServer) syncRemoteToolsLocked(ctx context.Context) error {
+	s.stateMu.Lock()
+	loggedOut := s.loggedOut
+	s.stateMu.Unlock()
+	if loggedOut {
+		return nil
+	}
 	if s.client == nil || !s.client.HasCredentials() {
 		return client.ErrNotRegistered
 	}
-
-	s.syncMu.Lock()
-	defer s.syncMu.Unlock()
 
 	remoteTools, err := s.fetchAllRemoteTools(ctx)
 	if err != nil {
@@ -327,7 +337,6 @@ func (s *RemoteProxyServer) SyncRemoteTools(ctx context.Context) error {
 	s.stateMu.Lock()
 	s.remoteToolNames = nextNames
 	s.remoteSynced = true
-	s.loggedOut = false
 	s.stateMu.Unlock()
 	return nil
 }
@@ -446,18 +455,27 @@ func (s *RemoteProxyServer) registerLocalRegisterTool() {
 			OpenWorldHint:   boolPtr(true),
 		},
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, args RegisterArgs) (*sdkmcp.CallToolResult, any, error) {
+		s.syncMu.Lock()
+		defer s.syncMu.Unlock()
+
 		res, err := s.direct.Register(ctx, args)
 		if err != nil {
 			return nil, nil, errors.New(s.redactError(err))
 		}
+
+		// Credentials have switched/persisted for the new account; immediately drop any
+		// previously mounted remote tools before re-discovering so stale tools from a prior
+		// account never linger if remote /mcp discovery temporarily fails.
+		s.unregisterRemoteToolsLocked()
+
 		s.stateMu.Lock()
 		s.loggedOut = false
 		s.remoteSynced = false
 		s.stateMu.Unlock()
 
-		s.ensureLocalAuthTools()
+		s.ensureLocalAuthToolsLocked()
 		syncNote := ""
-		if syncErr := s.SyncRemoteTools(ctx); syncErr != nil {
+		if syncErr := s.syncRemoteToolsLocked(ctx); syncErr != nil {
 			s.logWarn("post-register remote /mcp tools/list failed: %s", s.redactError(syncErr))
 			syncNote = "\n\nNote: Remote /mcp tool discovery deferred (will retry on next tools/list)."
 		}
@@ -494,12 +512,15 @@ func (s *RemoteProxyServer) ensureLocalAuthToolsLocked() {
 		if args.BarOnly && s.noBar {
 			return nil, nil, errors.New("Bar tools are disabled (--no-bar)")
 		}
+		s.syncMu.Lock()
+		defer s.syncMu.Unlock()
+
 		res, err := s.direct.Logout(ctx, args)
 		if err != nil {
 			return nil, nil, errors.New(s.redactError(err))
 		}
 		if !args.BarOnly {
-			s.unregisterAfterLogout()
+			s.unregisterAfterLogoutLocked()
 		}
 		return jsonToolResult(res, nil)
 	})
@@ -523,10 +544,22 @@ func (s *RemoteProxyServer) ensureLocalAuthToolsLocked() {
 	})
 }
 
-func (s *RemoteProxyServer) unregisterAfterLogout() {
-	s.syncMu.Lock()
-	defer s.syncMu.Unlock()
+func (s *RemoteProxyServer) unregisterRemoteToolsLocked() {
+	s.stateMu.Lock()
+	names := make([]string, 0, len(s.remoteToolNames))
+	for n := range s.remoteToolNames {
+		names = append(names, n)
+	}
+	s.remoteToolNames = make(map[string]struct{})
+	s.remoteSynced = false
+	s.stateMu.Unlock()
 
+	if len(names) > 0 {
+		s.sdk.RemoveTools(names...)
+	}
+}
+
+func (s *RemoteProxyServer) unregisterAfterLogoutLocked() {
 	s.stateMu.Lock()
 	names := make([]string, 0, len(s.remoteToolNames)+2)
 	for n := range s.remoteToolNames {

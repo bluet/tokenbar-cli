@@ -737,3 +737,495 @@ func TestRemoteProxyRecoversWhenUnreachableAtBootAndNoBarFiltersBarTools(t *test
 		t.Fatalf("stderr warning leaked master_token: %s", stderr.String())
 	}
 }
+
+func toolNamesSet(tools []*sdkmcp.Tool) map[string]*sdkmcp.Tool {
+	m := make(map[string]*sdkmcp.Tool, len(tools))
+	for _, tl := range tools {
+		m[tl.Name] = tl
+	}
+	return m
+}
+
+func TestRemoteProxyConcurrentLogoutAndToolsListRace(t *testing.T) {
+	const testJWT = "eyJhbG..._race.sig"
+
+	t.Run("logout_in_flight_prevents_concurrent_tools_list_remount", func(t *testing.T) {
+		var mcpReady atomic.Bool
+		var mcpCallsAfterReady atomic.Int32
+		logoutEntered := make(chan struct{})
+		releaseLogout := make(chan struct{})
+		var logoutOnce sync.Once
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/login":
+				_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+					Address:         "tb-race-fox@id.tokenbar.me",
+					JWT:             testJWT,
+					JWTExpiresEpoch: time.Now().Unix() + 3600,
+				})
+			case "/mcp":
+				if !mcpReady.Load() {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"status":503,"title":"Service Unavailable"}`))
+					return
+				}
+				mcpCallsAfterReady.Add(1)
+				var rpc struct {
+					ID any `json:"id"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&rpc)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      rpc.ID,
+					"result":  map[string]any{"tools": canonical24RemoteTools()[:3]},
+				})
+			case "/logout":
+				logoutOnce.Do(func() { close(logoutEntered) })
+				<-releaseLogout
+				_ = json.NewEncoder(w).Encode(protocol.LogoutResponse{
+					LoggedOut:    true,
+					TokenVersion: 2,
+					RevokedEpoch: time.Now().Unix(),
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		cli, err := client.New(client.Config{
+			APIOrigin: srv.URL,
+			Credentials: &store.Credentials{
+				Origin:      srv.URL,
+				Address:     "tb-race-fox@id.tokenbar.me",
+				MasterToken: "tbk_live_RACELOGOUT000000000000000000001",
+			},
+		})
+		if err != nil {
+			t.Fatalf("client.New: %v", err)
+		}
+
+		proxy := mcp.NewRemoteProxyServer(mcp.RemoteProxyConfig{Client: cli, Version: "0.8.5-test"})
+		session, _, cleanup := connectRemoteProxy(t, proxy, nil)
+		defer cleanup()
+
+		// Warm sync failed with 503 during ServeStdio, so remoteSynced=false and local auth tools are mounted.
+		mcpReady.Store(true)
+		ctx := context.Background()
+
+		var wg sync.WaitGroup
+		var logoutErr, listErr, syncErr error
+		var logoutRes *sdkmcp.CallToolResult
+		var listRes *sdkmcp.ListToolsResult
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			logoutRes, logoutErr = session.CallTool(ctx, &sdkmcp.CallToolParams{
+				Name:      "tokenbar_logout",
+				Arguments: map[string]any{"cascade_bar": true},
+			})
+		}()
+
+		// Wait until tokenbar_logout is actively executing under syncMu.
+		select {
+		case <-logoutEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for /logout to start")
+		}
+
+		// Launch concurrent tools/list AND direct SyncRemoteTools while logout is in-flight.
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			listRes, listErr = session.ListTools(ctx, &sdkmcp.ListToolsParams{})
+		}()
+		go func() {
+			defer wg.Done()
+			syncErr = proxy.SyncRemoteTools(ctx)
+		}()
+
+		time.Sleep(30 * time.Millisecond)
+		close(releaseLogout)
+		wg.Wait()
+
+		if logoutErr != nil || logoutRes == nil || logoutRes.IsError {
+			t.Fatalf("tokenbar_logout failed: err=%v res=%+v", logoutErr, logoutRes)
+		}
+		if listErr != nil {
+			t.Fatalf("concurrent ListTools failed: %v", listErr)
+		}
+		if syncErr != nil {
+			t.Fatalf("concurrent SyncRemoteTools failed: %v", syncErr)
+		}
+		if got := mcpCallsAfterReady.Load(); got != 0 {
+			t.Fatalf("expected 0 remote /mcp calls when logout won syncMu, got %d", got)
+		}
+		if len(listRes.Tools) != 1 || listRes.Tools[0].Name != "tokenbar_register" {
+			t.Fatalf("concurrent post-logout ListTools = %+v, want only [tokenbar_register]", listRes.Tools)
+		}
+
+		// A subsequent SyncRemoteTools + ListTools must still respect loggedOut=true.
+		if err := proxy.SyncRemoteTools(ctx); err != nil {
+			t.Fatalf("post-logout SyncRemoteTools error: %v", err)
+		}
+		if got := mcpCallsAfterReady.Load(); got != 0 {
+			t.Fatalf("post-logout SyncRemoteTools must not call /mcp, got %d calls", got)
+		}
+		after, err := session.ListTools(ctx, &sdkmcp.ListToolsParams{})
+		if err != nil {
+			t.Fatalf("post-logout ListTools failed: %v", err)
+		}
+		if len(after.Tools) != 1 || after.Tools[0].Name != "tokenbar_register" {
+			t.Fatalf("post-logout tools = %+v, want only [tokenbar_register]", after.Tools)
+		}
+	})
+
+	t.Run("tools_list_sync_in_flight_serialized_before_logout_unregisters_all", func(t *testing.T) {
+		var mcpReady atomic.Bool
+		var mcpCallsAfterReady atomic.Int32
+		var logoutStarted atomic.Bool
+		mcpEntered := make(chan struct{})
+		releaseMCP := make(chan struct{})
+		var mcpOnce sync.Once
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/login":
+				_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+					Address:         "tb-race-owl@id.tokenbar.me",
+					JWT:             testJWT,
+					JWTExpiresEpoch: time.Now().Unix() + 3600,
+				})
+			case "/mcp":
+				if !mcpReady.Load() {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"status":503,"title":"Service Unavailable"}`))
+					return
+				}
+				mcpCallsAfterReady.Add(1)
+				mcpOnce.Do(func() { close(mcpEntered) })
+				<-releaseMCP
+				var rpc struct {
+					ID any `json:"id"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&rpc)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      rpc.ID,
+					"result":  map[string]any{"tools": canonical24RemoteTools()[:4]},
+				})
+			case "/logout":
+				logoutStarted.Store(true)
+				_ = json.NewEncoder(w).Encode(protocol.LogoutResponse{
+					LoggedOut:    true,
+					TokenVersion: 2,
+					RevokedEpoch: time.Now().Unix(),
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		cli, err := client.New(client.Config{
+			APIOrigin: srv.URL,
+			Credentials: &store.Credentials{
+				Origin:      srv.URL,
+				Address:     "tb-race-owl@id.tokenbar.me",
+				MasterToken: "tbk_live_RACESYNC00000000000000000000002",
+			},
+		})
+		if err != nil {
+			t.Fatalf("client.New: %v", err)
+		}
+
+		proxy := mcp.NewRemoteProxyServer(mcp.RemoteProxyConfig{Client: cli, Version: "0.8.5-test"})
+		session, _, cleanup := connectRemoteProxy(t, proxy, nil)
+		defer cleanup()
+
+		mcpReady.Store(true)
+		ctx := context.Background()
+
+		var wg sync.WaitGroup
+		var listErr, logoutErr error
+		var logoutRes *sdkmcp.CallToolResult
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, listErr = session.ListTools(ctx, &sdkmcp.ListToolsParams{})
+		}()
+
+		// Wait until tools/list discovery is in-flight under syncMu.
+		select {
+		case <-mcpEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for /mcp tools/list to start")
+		}
+
+		// Launch concurrent logout while discovery holds syncMu.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			logoutRes, logoutErr = session.CallTool(ctx, &sdkmcp.CallToolParams{
+				Name:      "tokenbar_logout",
+				Arguments: map[string]any{"cascade_bar": true},
+			})
+		}()
+
+		time.Sleep(30 * time.Millisecond)
+		if logoutStarted.Load() {
+			t.Fatal("expected /logout to wait on syncMu while tools/list discovery is in-flight")
+		}
+
+		close(releaseMCP)
+		wg.Wait()
+
+		if listErr != nil {
+			t.Fatalf("ListTools failed: %v", listErr)
+		}
+		if logoutErr != nil || logoutRes == nil || logoutRes.IsError {
+			t.Fatalf("tokenbar_logout failed: err=%v res=%+v", logoutErr, logoutRes)
+		}
+
+		// After both complete, zero remote tools may remain and loggedOut must stay true.
+		after, err := session.ListTools(ctx, &sdkmcp.ListToolsParams{})
+		if err != nil {
+			t.Fatalf("post-logout ListTools failed: %v", err)
+		}
+		if len(after.Tools) != 1 || after.Tools[0].Name != "tokenbar_register" {
+			t.Fatalf("post-logout tools = %+v, want only [tokenbar_register]", after.Tools)
+		}
+
+		callsBefore := mcpCallsAfterReady.Load()
+		if err := proxy.SyncRemoteTools(ctx); err != nil {
+			t.Fatalf("post-logout SyncRemoteTools error: %v", err)
+		}
+		if mcpCallsAfterReady.Load() != callsBefore {
+			t.Fatalf("post-logout SyncRemoteTools called /mcp after logout (loggedOut was reset!)")
+		}
+	})
+}
+
+func TestRemoteProxyForceRegisterClearsStaleRemoteToolsOnDiscoveryFailure(t *testing.T) {
+	const (
+		addrA   = "tb-acct-a@id.tokenbar.me"
+		masterA = "tbk_live_ACCOUNTAMASTER00000000000000001"
+		jwtA    = "eyJhbG..._acctA.sig"
+
+		addrB   = "tb-acct-b@id.tokenbar.me"
+		masterB = "tbk_live_ACCOUNTBMASTER00000000000000002"
+		jwtB    = "eyJhbG..._acctB.sig"
+	)
+
+	emptyObj := map[string]any{"type": "object", "properties": map[string]any{}}
+	acctATools := []map[string]any{
+		{"name": "tokenbar_whoami", "description": "Account A whoami", "inputSchema": emptyObj},
+		{"name": "tokenbar_account_a_only", "description": "Account A exclusive tool", "inputSchema": emptyObj},
+	}
+	acctBTools := []map[string]any{
+		{"name": "tokenbar_whoami", "description": "Account B whoami", "inputSchema": emptyObj},
+		{"name": "tokenbar_account_b_only", "description": "Account B exclusive tool", "inputSchema": emptyObj},
+	}
+
+	var registeredB atomic.Bool
+	var acctBMCPReady atomic.Bool
+	var staleAcctACallAfterSwitch atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/login":
+			var req protocol.LoginRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			switch req.Address {
+			case addrA:
+				_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+					Address:         addrA,
+					JWT:             jwtA,
+					JWTExpiresEpoch: time.Now().Unix() + 3600,
+				})
+			case addrB:
+				_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+					Address:         addrB,
+					JWT:             jwtB,
+					JWTExpiresEpoch: time.Now().Unix() + 3600,
+				})
+			default:
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/register":
+			registeredB.Store(true)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.RegisterResponse{
+				Account:         protocol.AccountSummary{Address: addrB, Type: "agent"},
+				Preset:          "standard",
+				MasterToken:     masterB,
+				JWT:             jwtB,
+				JWTExpiresEpoch: time.Now().Unix() + 3600,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/mcp":
+			var rpc struct {
+				ID     any            `json:"id"`
+				Method string         `json:"method"`
+				Params map[string]any `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&rpc)
+
+			auth := r.Header.Get("Authorization")
+			if auth == "Bearer "+jwtA {
+				if registeredB.Load() {
+					staleAcctACallAfterSwitch.Add(1)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      rpc.ID,
+					"result":  map[string]any{"tools": acctATools},
+				})
+				return
+			}
+			if auth == "Bearer "+jwtB {
+				if !acctBMCPReady.Load() {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"status":503,"title":"Service Unavailable"}`))
+					return
+				}
+				switch rpc.Method {
+				case "tools/list":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      rpc.ID,
+						"result":  map[string]any{"tools": acctBTools},
+					})
+				case "tools/call":
+					name, _ := rpc.Params["name"].(string)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      rpc.ID,
+						"result": map[string]any{
+							"content": []map[string]any{{"type": "text", "text": "acctB:" + name}},
+						},
+					})
+				default:
+					w.WriteHeader(http.StatusBadRequest)
+				}
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	profileDir := filepath.Join(t.TempDir(), "switch-profile")
+	credsPath := filepath.Join(profileDir, "credentials.json")
+	acctACreds := store.Credentials{
+		Origin:      srv.URL,
+		Address:     addrA,
+		MasterToken: masterA,
+	}
+	if err := store.SaveCredentials(credsPath, acctACreds); err != nil {
+		t.Fatalf("SaveCredentials(Account A): %v", err)
+	}
+
+	cli, err := client.New(client.Config{
+		APIOrigin:   srv.URL,
+		Credentials: &acctACreds,
+	})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+
+	var stderr bytes.Buffer
+	proxy := mcp.NewRemoteProxyServer(mcp.RemoteProxyConfig{
+		Client:          cli,
+		CredentialsPath: credsPath,
+		Version:         "0.8.5-test",
+		Stderr:          &stderr,
+	})
+	session, _, cleanup := connectRemoteProxy(t, proxy, nil)
+	defer cleanup()
+	ctx := context.Background()
+
+	// 1. Account A is warm-synced: 2 Account A remote tools + 3 local profile tools = 5.
+	warmA, err := session.ListTools(ctx, &sdkmcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("Account A ListTools: %v", err)
+	}
+	byNameA := toolNamesSet(warmA.Tools)
+	if len(byNameA) != 5 || byNameA["tokenbar_account_a_only"] == nil || byNameA["tokenbar_whoami"] == nil {
+		t.Fatalf("expected Account A remote tools + 3 local tools, got %+v", warmA.Tools)
+	}
+
+	// 2. tokenbar_register(force=true) succeeds for Account B while Remote /mcp returns 503.
+	regRes, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name:      "tokenbar_register",
+		Arguments: map[string]any{"name": "Account B", "preset": "standard", "force": true},
+	})
+	if err != nil || regRes.IsError {
+		t.Fatalf("tokenbar_register(force=true) failed: err=%v res=%+v", err, regRes)
+	}
+	regText := firstText(t, regRes)
+	if !strings.Contains(regText, addrB) || !strings.Contains(regText, "deferred") {
+		t.Fatalf("unexpected force-register output: %s", regText)
+	}
+
+	// Account A's remote tools MUST be removed immediately (only 3 local profile tools remain).
+	duringOutage, err := session.ListTools(ctx, &sdkmcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools during 503 outage: %v", err)
+	}
+	byNameOutage := toolNamesSet(duringOutage.Tools)
+	if len(byNameOutage) != 3 {
+		names := make([]string, 0, len(duringOutage.Tools))
+		for _, tl := range duringOutage.Tools {
+			names = append(names, tl.Name)
+		}
+		t.Fatalf("expected ONLY 3 local profile tools during 503 outage, got %d: %v", len(names), names)
+	}
+	for _, localName := range []string{"tokenbar_register", "tokenbar_logout", "tokenbar_mint_otk"} {
+		if byNameOutage[localName] == nil {
+			t.Errorf("missing local profile tool %q during 503 outage", localName)
+		}
+	}
+	if byNameOutage["tokenbar_account_a_only"] != nil || byNameOutage["tokenbar_whoami"] != nil {
+		t.Fatalf("stale Account A remote tools lingered after force-register: %+v", duringOutage.Tools)
+	}
+
+	// 3. Remote /mcp recovers -> next tools/list cleanly mounts Account B's remote tools!
+	acctBMCPReady.Store(true)
+	recoveredB, err := session.ListTools(ctx, &sdkmcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools after recovery: %v", err)
+	}
+	byNameB := toolNamesSet(recoveredB.Tools)
+	if len(byNameB) != 5 {
+		t.Fatalf("expected 5 tools after Account B recovery (2 remote + 3 local), got %d", len(byNameB))
+	}
+	if byNameB["tokenbar_account_a_only"] != nil {
+		t.Fatal("Account A exclusive tool still present after Account B recovery")
+	}
+	if byNameB["tokenbar_account_b_only"] == nil {
+		t.Fatal("missing Account B exclusive tool after recovery")
+	}
+	if byNameB["tokenbar_whoami"] == nil || byNameB["tokenbar_whoami"].Description != "Account B whoami" {
+		t.Fatalf("tokenbar_whoami was not refreshed to Account B definition: %+v", byNameB["tokenbar_whoami"])
+	}
+
+	// Calling Account B's newly mounted remote tool proxies cleanly under Account B's JWT.
+	callRes, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name:      "tokenbar_account_b_only",
+		Arguments: map[string]any{},
+	})
+	if err != nil || callRes.IsError || firstText(t, callRes) != "acctB:tokenbar_account_b_only" {
+		t.Fatalf("Account B remote tool call failed: err=%v res=%+v", err, callRes)
+	}
+	if got := staleAcctACallAfterSwitch.Load(); got != 0 {
+		t.Fatalf("expected 0 remote /mcp calls with Account A JWT after switching to Account B, got %d", got)
+	}
+}
