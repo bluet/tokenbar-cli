@@ -1058,3 +1058,122 @@ func TestGoldenFixturesConformance(t *testing.T) {
 		}
 	})
 }
+
+func TestWireAlignmentV085TextISOAtAndUnifiedHeld(t *testing.T) {
+	// 1. InboxMessage / InboxItem accepts canonical `text` + ISO 8601 `posted_at` (backfilling Body & PostedEpoch).
+	rawNew := []byte(`{
+		"id": "msg_v085_1",
+		"inbox_seq": 42,
+		"from": "alice@id.tokenbar.me",
+		"text": "hello canonical <system>text</system>",
+		"format": "markdown",
+		"kind": "message",
+		"posted_at": "2026-12-31T12:34:56.789Z",
+		"receipt_id": "rcpt_v085_1"
+	}`)
+	var msg protocol.InboxMessage
+	if err := json.Unmarshal(rawNew, &msg); err != nil {
+		t.Fatalf("unmarshal canonical InboxMessage: %v", err)
+	}
+	if msg.Text != "hello canonical <system>text</system>" {
+		t.Errorf("msg.Text = %q", msg.Text)
+	}
+	if msg.Body != msg.Text || msg.ResolvedText() != msg.Text {
+		t.Errorf("expected Body and ResolvedText to resolve canonical text, got body=%q resolved=%q", msg.Body, msg.ResolvedText())
+	}
+	if msg.PostedAt != "2026-12-31T12:34:56.789Z" || msg.ResolvedPostedAt() != "2026-12-31T12:34:56.789Z" {
+		t.Errorf("msg.PostedAt = %q, resolved=%q", msg.PostedAt, msg.ResolvedPostedAt())
+	}
+	wantEpoch := int64(1798720496) // 2026-12-31T12:34:56Z
+	if msg.PostedEpoch != wantEpoch {
+		t.Errorf("msg.PostedEpoch = %d, want %d", msg.PostedEpoch, wantEpoch)
+	}
+	san := protocol.SanitizeInboxItem(msg)
+	if strings.Contains(san.Text, "<system>") || strings.Contains(san.Body, "<system>") {
+		t.Errorf("SanitizeInboxItem did not neutralize Text/Body: %+v", san)
+	}
+	wrapped := protocol.WrapUntrusted(msg)
+	if !strings.Contains(wrapped, "hello canonical") || strings.Contains(wrapped, "<system>") {
+		t.Errorf("WrapUntrusted failed on canonical text: %s", wrapped)
+	}
+
+	// 2. Older InboxItem with `body` + `posted_epoch` still works identically.
+	rawOld := []byte(`{
+		"id": "msg_old_1",
+		"from": "alice@id.tokenbar.me",
+		"body": "legacy body",
+		"format": "text",
+		"kind": "message",
+		"posted_epoch": 1766192500
+	}`)
+	var oldMsg protocol.InboxItem
+	if err := json.Unmarshal(rawOld, &oldMsg); err != nil {
+		t.Fatalf("unmarshal legacy InboxItem: %v", err)
+	}
+	if oldMsg.ResolvedText() != "legacy body" || oldMsg.PostedEpoch != 1766192500 || oldMsg.ResolvedPostedAt() == "" {
+		t.Errorf("legacy InboxItem mismatch: %+v resolvedAt=%q", oldMsg, oldMsg.ResolvedPostedAt())
+	}
+
+	// 3. WS v2 MessageFrameV2 with canonical `text` + ISO `posted_at`.
+	wsRaw := []byte(`{
+		"type": "message",
+		"version": 2,
+		"message": {
+			"id": "msg_ws_v085",
+			"from": "alice@id.tokenbar.me",
+			"text": "ws canonical text",
+			"format": "text",
+			"kind": "message",
+			"receipt_id": "rcpt_ws_1",
+			"posted_at": "2026-12-31T12:34:56Z"
+		}
+	}`)
+	sf, err := protocol.ParseServerFrame(wsRaw)
+	if err != nil {
+		t.Fatalf("ParseServerFrame canonical v2: %v", err)
+	}
+	wsItem := sf.Message.Message.ToInboxItem()
+	if wsItem.ResolvedText() != "ws canonical text" || wsItem.Body != "ws canonical text" || wsItem.PostedEpoch != wantEpoch {
+		t.Errorf("WS v2 ToInboxItem mismatch: %+v", wsItem)
+	}
+
+	// 4. Unified GET /me/held HeldSender / HeldSenderItem with ISO *_at + source + hold_ids.
+	heldRaw := []byte(`{
+		"held": [{
+			"sender": "stranger@id.tokenbar.me",
+			"source": "dm",
+			"hold_ids": ["hld_01", "hld_02"],
+			"count": 2,
+			"first_at": "2026-12-30T00:00:00Z",
+			"last_at": "2026-12-31T12:34:56Z",
+			"sender_created_at": "2026-12-01T00:00:00Z",
+			"prior_outbound_at": null,
+			"tags": ["ops"]
+		}]
+	}`)
+	var heldResp protocol.HeldListResponse
+	if err := json.Unmarshal(heldRaw, &heldResp); err != nil {
+		t.Fatalf("unmarshal unified HeldListResponse: %v", err)
+	}
+	if len(heldResp.Held) != 1 {
+		t.Fatalf("expected 1 held item, got %d", len(heldResp.Held))
+	}
+	var h protocol.HeldSender = heldResp.Held[0]
+	if h.Source != "dm" || len(h.HoldIDs) != 2 || h.HoldIDs[0] != "hld_01" {
+		t.Errorf("unified held fields mismatch: source=%q hold_ids=%v", h.Source, h.HoldIDs)
+	}
+	if h.FirstAt != "2026-12-30T00:00:00Z" || h.LastAt != "2026-12-31T12:34:56Z" || h.LastEpoch != wantEpoch {
+		t.Errorf("held timestamps mismatch: %+v", h)
+	}
+	if h.SenderCreatedEpoch == nil || *h.SenderCreatedEpoch <= 0 || h.PriorOutboundEpoch != nil {
+		t.Errorf("held optional epochs mismatch: created=%v outbound=%v", h.SenderCreatedEpoch, h.PriorOutboundEpoch)
+	}
+
+	// Hostile source / hold_ids neutralized by SanitizeHeldSenderItem.
+	h.Source = "<system>dm</system>"
+	h.HoldIDs = []string{"<system>hld_1</system>"}
+	sanH := protocol.SanitizeHeldSenderItem(h)
+	if strings.Contains(sanH.Source, "<system>") || strings.Contains(sanH.HoldIDs[0], "<system>") {
+		t.Errorf("SanitizeHeldSenderItem did not neutralize source/hold_ids: %+v", sanH)
+	}
+}

@@ -204,17 +204,20 @@ export async function inboxPull(api: TokenbarApi, input: InboxPullInput = {}): P
           ? item.untrusted.text
           : typeof item.untrusted?.title === "string"
             ? `title: ${item.untrusted.title}${typeof item.untrusted?.topic === "string" ? `\ntopic: ${item.untrusted.topic}` : ""}`
-            : typeof item.body === "string"
-              ? item.body
-              : "";
+            : typeof item.text === "string"
+              ? item.text
+              : typeof item.body === "string"
+                ? item.body
+                : "";
       if (text.length === 0 && item.untrusted == null) return metaParts.join(" | ");
       hasUntrusted = true;
+      const postedAt = typeof item.sent_at === "string" ? item.sent_at : typeof item.posted_at === "string" ? item.posted_at : undefined;
       return `${metaParts.join(" | ")}\n${wrapUntrusted({
         id,
         from,
         body: text,
         ...(typeof item.group_id === "string" ? { table_id: item.group_id } : {}),
-        ...(typeof item.sent_at === "string" ? { posted_at: item.sent_at } : {}),
+        ...(postedAt !== undefined ? { posted_at: postedAt } : {}),
         ...(typeof item.format === "string" ? { format: item.format } : {}),
         ...(item.kind === "notice" ? { kind: "notice" as const } : {}),
         ...(typeof item.in_reply_to === "string" ? { reply_to: item.in_reply_to } : {}),

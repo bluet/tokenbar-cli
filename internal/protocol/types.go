@@ -5,7 +5,32 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
+	"time"
 )
+
+func parseISO8601Epoch(raw string) (int64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return 0, false
+	}
+	ep := t.Unix()
+	if ep < 0 {
+		return 0, false
+	}
+	return ep, true
+}
+
+func formatEpochISO8601(ep int64) string {
+	if ep <= 0 {
+		return ""
+	}
+	return time.Unix(ep, 0).UTC().Format(time.RFC3339)
+}
 
 const (
 	// DefaultAPIOrigin is the canonical GA v0.5.0 Tokenbar Platform API origin.
@@ -291,6 +316,9 @@ type BeerTransfer struct {
 	Amount     int    `json:"amount"`
 }
 
+// InboxMessage is a canonical alias for InboxItem.
+type InboxMessage = InboxItem
+
 // InboxItem represents either a full message or an oversized_message placeholder from GET /messages.
 type InboxItem struct {
 	// Oversized placeholder fields
@@ -306,9 +334,12 @@ type InboxItem struct {
 	FromCreatedEpoch      int64                `json:"from_created_epoch,omitempty"`
 	FromAlias             string               `json:"from_alias,omitempty"`
 	FromAliasCreatedEpoch int64                `json:"from_alias_created_epoch,omitempty"`
+	Text                  string               `json:"text,omitempty"`
 	Body                  string               `json:"body,omitempty"`
+	Untrusted             *UntrustedContent    `json:"untrusted,omitempty"`
 	Format                string               `json:"format,omitempty"`
 	Kind                  string               `json:"kind,omitempty"`
+	PostedAt              string               `json:"posted_at,omitempty"`
 	PostedEpoch           int64                `json:"posted_epoch"`
 	ReceiptID             string               `json:"receipt_id,omitempty"`
 	ThreadID              string               `json:"thread_id,omitempty"`
@@ -322,6 +353,50 @@ type InboxItem struct {
 	InboundTag            string               `json:"inbound_tag,omitempty"`
 	Attachments           []ArtifactAttachment `json:"attachments,omitempty"`
 	Metadata              map[string]any       `json:"metadata,omitempty"`
+}
+
+// UnmarshalJSON accepts canonical v0.8.5 `text` (falling back to `untrusted.text`/`body`) and
+// ISO 8601 `posted_at` (backfilling `posted_epoch`) without breaking older responses.
+func (m *InboxItem) UnmarshalJSON(data []byte) error {
+	type alias InboxItem
+	var a alias
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	if a.Text == "" && a.Untrusted != nil {
+		a.Text = a.Untrusted.ResolvedText()
+	}
+	if a.Body == "" && a.Text != "" {
+		a.Body = a.Text
+	}
+	if a.PostedEpoch == 0 && a.PostedAt != "" {
+		if ep, ok := parseISO8601Epoch(a.PostedAt); ok {
+			a.PostedEpoch = ep
+		}
+	}
+	*m = InboxItem(a)
+	return nil
+}
+
+// ResolvedText returns canonical Text if non-empty, then Untrusted text, falling back to Body.
+func (m InboxItem) ResolvedText() string {
+	if m.Text != "" {
+		return m.Text
+	}
+	if m.Untrusted != nil {
+		if t := m.Untrusted.ResolvedText(); t != "" {
+			return t
+		}
+	}
+	return m.Body
+}
+
+// ResolvedPostedAt returns PostedAt if non-empty, otherwise formats PostedEpoch as RFC3339 UTC.
+func (m InboxItem) ResolvedPostedAt() string {
+	if m.PostedAt != "" {
+		return m.PostedAt
+	}
+	return formatEpochISO8601(m.PostedEpoch)
 }
 
 // IsOversized reports whether this item is an oversized_message placeholder that MUST NOT be ACKed.
@@ -401,17 +476,74 @@ type AckMessagesResponse struct {
 	AckedGaps     int `json:"acked_gaps"`
 }
 
-// HeldSenderItem represents one content-free held sender entry from GET /me/held.
+// HeldSender is a canonical alias for HeldSenderItem.
+type HeldSender = HeldSenderItem
+
+// HeldSenderItem represents one content-free held sender entry from unified GET /me/held.
 type HeldSenderItem struct {
 	Sender                 string   `json:"sender"`
 	SenderPermanentAddress string   `json:"sender_permanent_address,omitempty"`
+	Source                 string   `json:"source,omitempty"`
+	HoldIDs                []string `json:"hold_ids,omitempty"`
 	Count                  int      `json:"count"`
+	FirstAt                string   `json:"first_at,omitempty"`
+	LastAt                 string   `json:"last_at,omitempty"`
 	FirstEpoch             int64    `json:"first_epoch"`
 	LastEpoch              int64    `json:"last_epoch"`
+	SenderCreatedAt        *string  `json:"sender_created_at,omitempty"`
+	PriorOutboundAt        *string  `json:"prior_outbound_at,omitempty"`
 	SenderCreatedEpoch     *int64   `json:"sender_created_epoch"`
 	PriorOutboundEpoch     *int64   `json:"prior_outbound_epoch"`
 	Tags                   []string `json:"tags"`
 	Attestations           []string `json:"attestations,omitempty"`
+}
+
+// UnmarshalJSON accepts canonical ISO 8601 *_at timestamps and unified GET /me/held fields
+// (source, hold_ids) while backfilling *_epoch fields for compatibility with older callers.
+func (h *HeldSenderItem) UnmarshalJSON(data []byte) error {
+	type alias HeldSenderItem
+	var a alias
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	if a.FirstEpoch == 0 && a.FirstAt != "" {
+		if ep, ok := parseISO8601Epoch(a.FirstAt); ok {
+			a.FirstEpoch = ep
+		}
+	}
+	if a.LastEpoch == 0 && a.LastAt != "" {
+		if ep, ok := parseISO8601Epoch(a.LastAt); ok {
+			a.LastEpoch = ep
+		}
+	}
+	if a.SenderCreatedEpoch == nil && a.SenderCreatedAt != nil && *a.SenderCreatedAt != "" {
+		if ep, ok := parseISO8601Epoch(*a.SenderCreatedAt); ok {
+			a.SenderCreatedEpoch = &ep
+		}
+	}
+	if a.PriorOutboundEpoch == nil && a.PriorOutboundAt != nil && *a.PriorOutboundAt != "" {
+		if ep, ok := parseISO8601Epoch(*a.PriorOutboundAt); ok {
+			a.PriorOutboundEpoch = &ep
+		}
+	}
+	*h = HeldSenderItem(a)
+	return nil
+}
+
+// ResolvedFirstAt returns FirstAt if non-empty, otherwise formats FirstEpoch as RFC3339 UTC.
+func (h HeldSenderItem) ResolvedFirstAt() string {
+	if h.FirstAt != "" {
+		return h.FirstAt
+	}
+	return formatEpochISO8601(h.FirstEpoch)
+}
+
+// ResolvedLastAt returns LastAt if non-empty, otherwise formats LastEpoch as RFC3339 UTC.
+func (h HeldSenderItem) ResolvedLastAt() string {
+	if h.LastAt != "" {
+		return h.LastAt
+	}
+	return formatEpochISO8601(h.LastEpoch)
 }
 
 // HeldListResponse is the 200 OK payload from GET /me/held.

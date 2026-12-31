@@ -138,6 +138,10 @@ export function admissionPolicyBlock(p: AdmissionPolicy): string {
 /** One held sender as GET /me/held lists it (D48 facts only: no body, no profile text). */
 export interface HeldFacts {
   readonly sender: string;
+  /** Unified GET /me/held queue source (e.g. "dm", "group", "mixed"), when reported by the server. */
+  readonly source?: string;
+  /** Unified GET /me/held hold record identifiers, when reported by the server. */
+  readonly hold_ids?: readonly string[];
   readonly count: number;
   readonly first_at: string;
   readonly last_at: string;
@@ -160,27 +164,35 @@ export interface HeldFacts {
 
 /**
  * GET /me/held items, kept only when the sender is an address-shaped string; numbers and times coerced (preferring
- * GA v0.5.0 `*_epoch` with graceful fallback to ISO `*_at`), and `tags` kept only as strings that are tags
- * (inbound-tags.ts), distinct and sorted, whatever the server sent.
+ * GA v0.5.0 `*_epoch` with graceful fallback to ISO `*_at`), unified `source`/`hold_ids` preserved when present,
+ * and `tags` kept only as strings that are tags (inbound-tags.ts), distinct and sorted, whatever the server sent.
  */
 export function parseHeldFacts(body: unknown, isAddress: (v: unknown) => boolean): HeldFacts[] {
   const list = (body as { held?: unknown } | null)?.held;
   if (!Array.isArray(list)) return [];
   return list
     .filter((h: any) => typeof h === "object" && h !== null && isAddress(h.sender))
-    .map((h: any) => ({
-      sender: String(h.sender),
-      count: Number.isFinite(Number(h.count)) ? Number(h.count) : 0,
-      first_at: epochToIso(h.first_epoch, h.first_at),
-      last_at: epochToIso(h.last_epoch, h.last_at),
-      ...(isEpochSeconds(h.first_epoch) ? { first_epoch: h.first_epoch } : {}),
-      ...(isEpochSeconds(h.last_epoch) ? { last_epoch: h.last_epoch } : {}),
-      sender_created_at: epochToIsoOrNull(h.sender_created_epoch, h.sender_created_at),
-      ...(isEpochSeconds(h.sender_created_epoch) ? { sender_created_epoch: h.sender_created_epoch } : {}),
-      prior_outbound_at: epochToIsoOrNull(h.prior_outbound_epoch, h.prior_outbound_at),
-      ...(isEpochSeconds(h.prior_outbound_epoch) ? { prior_outbound_epoch: h.prior_outbound_epoch } : {}),
-      tags: inboundTagList(h.tags).sort(),
-    }));
+    .map((h: any) => {
+      const source = typeof h.source === "string" && h.source.trim().length > 0 ? h.source.trim() : undefined;
+      const holdIds = Array.isArray(h.hold_ids)
+        ? h.hold_ids.filter((id: unknown): id is string => typeof id === "string" && id.trim().length > 0).map((id: string) => id.trim())
+        : undefined;
+      return {
+        sender: String(h.sender),
+        ...(source !== undefined ? { source } : {}),
+        ...(holdIds !== undefined ? { hold_ids: holdIds } : {}),
+        count: Number.isFinite(Number(h.count)) ? Number(h.count) : 0,
+        first_at: epochToIso(h.first_epoch, h.first_at),
+        last_at: epochToIso(h.last_epoch, h.last_at),
+        ...(isEpochSeconds(h.first_epoch) ? { first_epoch: h.first_epoch } : {}),
+        ...(isEpochSeconds(h.last_epoch) ? { last_epoch: h.last_epoch } : {}),
+        sender_created_at: epochToIsoOrNull(h.sender_created_epoch, h.sender_created_at),
+        ...(isEpochSeconds(h.sender_created_epoch) ? { sender_created_epoch: h.sender_created_epoch } : {}),
+        prior_outbound_at: epochToIsoOrNull(h.prior_outbound_epoch, h.prior_outbound_at),
+        ...(isEpochSeconds(h.prior_outbound_epoch) ? { prior_outbound_epoch: h.prior_outbound_epoch } : {}),
+        tags: inboundTagList(h.tags).sort(),
+      };
+    });
 }
 
 /**

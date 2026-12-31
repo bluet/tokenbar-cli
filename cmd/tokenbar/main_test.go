@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/bluet/tokenbar-cli/internal/ipc"
 	"github.com/bluet/tokenbar-cli/internal/protocol"
 	"github.com/bluet/tokenbar-cli/internal/store"
 )
@@ -852,5 +857,156 @@ func TestBarTableSymmetrySayAndMessages(t *testing.T) {
 	}
 	if strings.TrimSpace(out.String()) != "tmsg_sym_1" {
 		t.Fatalf("bar table history -q = %q, want tmsg_sym_1", out.String())
+	}
+}
+
+func TestCLIMCPDefaultRemoteProxyAndLegacyToolsOptIn(t *testing.T) {
+	// 1. Help text clearly documents default Remote /mcp proxy + 3 local profile tools and --legacy-tools opt-in.
+	{
+		var out, errBuf bytes.Buffer
+		if code := run([]string{"mcp", "--help"}, strings.NewReader(""), &out, &errBuf); code != ExitOK {
+			t.Fatalf("mcp --help failed (exit=%d): stderr=%q", code, errBuf.String())
+		}
+		help := out.String()
+		for _, want := range []string{"Remote /mcp", "tokenbar_register", "tokenbar_logout", "tokenbar_mint_otk", "--legacy-tools"} {
+			if !strings.Contains(help, want) {
+				t.Errorf("mcp --help missing %q:\n%s", want, help)
+			}
+		}
+	}
+
+	const jwtTok = "eyJhbGciOiJFUzI1NiJ9.cli_mcp_proxy.sig"
+	var sawRemoteMCP bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/login":
+			_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+				Address:         "bob@id.tokenbar.me",
+				JWT:             jwtTok,
+				JWTExpiresEpoch: time.Now().Unix() + 3600,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/mcp":
+			sawRemoteMCP = true
+			if r.Header.Get("MCP-Protocol-Version") != "2026-07-28" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var rpc struct {
+				ID     any    `json:"id"`
+				Method string `json:"method"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&rpc)
+			if rpc.Method == "tools/list" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      rpc.ID,
+					"result": map[string]any{
+						"tools": []map[string]any{
+							{
+								"name":        "tokenbar_inbox_poll",
+								"description": "Canonical remote inbox poll.",
+								"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+							},
+							{
+								"name":        "tokenbar_bar_tables_read",
+								"description": "Canonical remote bar tables read.",
+								"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+							},
+						},
+					},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	stateDir := t.TempDir()
+	if err := store.SaveCredentials(filepath.Join(stateDir, "credentials.json"), store.Credentials{
+		Origin:      srv.URL,
+		Address:     "bob@id.tokenbar.me",
+		MasterToken: "tbk_live_CLIMCPPROXY0000000000000000001",
+	}); err != nil {
+		t.Fatalf("SaveCredentials: %v", err)
+	}
+
+	// 2. Default `tokenbar mcp` proxies Remote /mcp tools + 3 local profile tools.
+	{
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		c2sR, c2sW := io.Pipe()
+		s2cR, s2cW := io.Pipe()
+		var errBuf bytes.Buffer
+		doneCh := make(chan int, 1)
+		go func() {
+			doneCh <- run([]string{"mcp", "--state-dir", stateDir}, c2sR, s2cW, &errBuf)
+		}()
+
+		cli := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "cli-test", Version: "1.0.0"}, nil)
+		sess, err := cli.Connect(ctx, &sdkmcp.IOTransport{Reader: s2cR, Writer: c2sW, MaxLineLength: ipc.MaxOutboundLineBytes}, nil)
+		if err != nil {
+			t.Fatalf("Connect default mcp: %v (stderr=%q)", err, errBuf.String())
+		}
+		listRes, err := sess.ListTools(ctx, &sdkmcp.ListToolsParams{})
+		if err != nil {
+			t.Fatalf("ListTools default mcp: %v", err)
+		}
+		got := map[string]bool{}
+		for _, tl := range listRes.Tools {
+			got[tl.Name] = true
+		}
+		for _, want := range []string{"tokenbar_inbox_poll", "tokenbar_bar_tables_read", "tokenbar_register", "tokenbar_logout", "tokenbar_mint_otk"} {
+			if !got[want] {
+				t.Errorf("default tokenbar mcp missing %q (got %v)", want, got)
+			}
+		}
+		if len(listRes.Tools) != 5 {
+			t.Errorf("default tokenbar mcp returned %d tools, want 5 (2 remote + 3 local): %v", len(listRes.Tools), got)
+		}
+		_ = sess.Close()
+		_ = c2sW.Close()
+		_ = s2cR.Close()
+		if code := <-doneCh; code != ExitOK {
+			t.Fatalf("default tokenbar mcp exit=%d, want 0 (stderr=%q)", code, errBuf.String())
+		}
+		if !sawRemoteMCP {
+			t.Fatal("default tokenbar mcp never called POST /mcp")
+		}
+	}
+
+	// 3. Explicit `tokenbar mcp --legacy-tools` preserves existing 45 legacy local Go tool handlers.
+	{
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		c2sR, c2sW := io.Pipe()
+		s2cR, s2cW := io.Pipe()
+		var errBuf bytes.Buffer
+		doneCh := make(chan int, 1)
+		go func() {
+			doneCh <- run([]string{"mcp", "--legacy-tools", "--state-dir", stateDir}, c2sR, s2cW, &errBuf)
+		}()
+
+		cli := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "cli-legacy-test", Version: "1.0.0"}, nil)
+		sess, err := cli.Connect(ctx, &sdkmcp.IOTransport{Reader: s2cR, Writer: c2sW, MaxLineLength: ipc.MaxOutboundLineBytes}, nil)
+		if err != nil {
+			t.Fatalf("Connect legacy mcp: %v (stderr=%q)", err, errBuf.String())
+		}
+		listRes, err := sess.ListTools(ctx, &sdkmcp.ListToolsParams{})
+		if err != nil {
+			t.Fatalf("ListTools legacy mcp: %v", err)
+		}
+		if len(listRes.Tools) != 45 {
+			t.Fatalf("tokenbar mcp --legacy-tools returned %d tools, want 45", len(listRes.Tools))
+		}
+		_ = sess.Close()
+		_ = c2sW.Close()
+		_ = s2cR.Close()
+		if code := <-doneCh; code != ExitOK {
+			t.Fatalf("legacy tokenbar mcp exit=%d, want 0 (stderr=%q)", code, errBuf.String())
+		}
 	}
 }

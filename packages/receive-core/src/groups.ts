@@ -628,8 +628,16 @@ export async function groupMessages(api: TokenbarApi, input: GroupMessagesInput)
     const id = s(m.id ?? m.message_id, 64);
     const seq = s(m.seq ?? m.table_seq, 24);
     const from = typeof m.from === "string" ? m.from : m.kind === "notice" ? "platform" : "unresolved sender";
-    const text = typeof m.untrusted?.text === "string" ? m.untrusted.text : typeof m.body === "string" ? m.body : "";
-    const metaLine = `seq ${seq} | id ${id} | from ${oneLine(from, 254)}${m.sent_at ? ` | sent_at ${s(m.sent_at, 40)}` : ""}${typeof m.remaining_bytes === "number" && m.remaining_bytes > 0 ? ` | remaining_bytes ${m.remaining_bytes}` : ""}`;
+    const text =
+      typeof m.untrusted?.text === "string"
+        ? m.untrusted.text
+        : typeof m.text === "string"
+          ? m.text
+          : typeof m.body === "string"
+            ? m.body
+            : "";
+    const sentAt = typeof m.sent_at === "string" ? m.sent_at : typeof m.posted_at === "string" ? m.posted_at : undefined;
+    const metaLine = `seq ${seq} | id ${id} | from ${oneLine(from, 254)}${sentAt ? ` | sent_at ${s(sentAt, 40)}` : ""}${typeof m.remaining_bytes === "number" && m.remaining_bytes > 0 ? ` | remaining_bytes ${m.remaining_bytes}` : ""}`;
     if (m.kind === "notice" && m.untrusted === null) {
       return `${metaLine} | kind notice | event_type ${s(m.event_type, 64)}`;
     }
@@ -638,7 +646,7 @@ export async function groupMessages(api: TokenbarApi, input: GroupMessagesInput)
       from,
       table_id: targetId,
       body: text,
-      ...(typeof m.sent_at === "string" ? { posted_at: m.sent_at } : {}),
+      ...(sentAt !== undefined ? { posted_at: sentAt } : {}),
       ...(typeof m.format === "string" ? { format: m.format } : {}),
       ...(m.kind === "notice" ? { kind: "notice" as const } : {}),
       ...(typeof m.in_reply_to === "string" ? { reply_to: m.in_reply_to } : {}),

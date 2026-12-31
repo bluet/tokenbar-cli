@@ -16566,7 +16566,8 @@ function validateInbound(raw, expectedAddress, maxBytes) {
   const hasFrom = typeof m.from === "string" && m.from.length > 0;
   const hasPostedEpoch = isEpochSeconds(m.posted_epoch);
   const postedAt = epochToIso(m.posted_epoch, m.posted_at);
-  if (typeof m.id !== "string" || hasFromId && typeof m.from_id !== "string" || !hasFromId && !hasFrom || typeof m.body !== "string" || typeof m.format !== "string" || typeof m.receipt_id !== "string" || postedAt.length === 0) {
+  const bodyText = typeof m.text === "string" ? m.text : typeof m.body === "string" ? m.body : null;
+  if (typeof m.id !== "string" || hasFromId && typeof m.from_id !== "string" || !hasFromId && !hasFrom || bodyText === null || typeof m.format !== "string" || typeof m.receipt_id !== "string" || postedAt.length === 0) {
     return { ok: false, reason: "malformed" };
   }
   if (typeof m.recipient === "string" && m.recipient !== expectedAddress) {
@@ -16584,7 +16585,8 @@ function validateInbound(raw, expectedAddress, maxBytes) {
       ...typeof m.from_id === "string" ? { from_id: m.from_id } : {},
       from: senderAddress(m.from, expectedAddress),
       ...fromAlias !== undefined ? { from_alias: fromAlias } : {},
-      body: m.body,
+      ...typeof m.text === "string" ? { text: m.text } : {},
+      body: bodyText,
       format: m.format,
       receipt_id: m.receipt_id,
       posted_at: postedAt,
@@ -18848,7 +18850,7 @@ async function tableRead(api, input) {
     return { text: `No posts to show in Table ${id}${cutoff}. ${TABLE_READ_WINDOW_TEXT}`, details: { table_id: id, posts: 0, ...metaDetails } };
   const parts = posts.map((p) => {
     const alias = checkFromAlias(p.from_alias) ?? checkFromAlias(p.display_handle);
-    const bodyText = typeof p.untrusted?.text === "string" ? p.untrusted.text : String(p.body);
+    const bodyText = typeof p.untrusted?.text === "string" ? p.untrusted.text : typeof p.text === "string" ? p.text : String(p.body);
     const postedAt = epochToIso(p.posted_epoch, p.posted_at ?? p.sent_at) || String(p.posted_at ?? p.sent_at ?? "");
     return wrapUntrusted({
       id: String(p.id ?? p.message_id),
@@ -19280,7 +19282,8 @@ class ReceiveCore {
     }
   }
   async admitPulled(item, opts) {
-    if (item.oversized_message === true || typeof item.body !== "string")
+    const rawBody = typeof item.text === "string" ? item.text : typeof item.untrusted?.text === "string" ? item.untrusted.text : typeof item.untrusted?.body === "string" ? item.untrusted.body : typeof item.body === "string" ? item.body : null;
+    if (item.oversized_message === true || rawBody === null)
       return false;
     const postedAt = epochToIso(item.posted_epoch, item.posted_at);
     if (postedAt.length === 0)
@@ -19292,7 +19295,7 @@ class ReceiveCore {
       ...typeof item.inbox_seq === "number" && Number.isSafeInteger(item.inbox_seq) ? { inbox_seq: item.inbox_seq } : {},
       from: item.from,
       ...fromAlias !== undefined ? { from_alias: fromAlias } : {},
-      body: item.body,
+      body: rawBody,
       format: typeof item.format === "string" ? item.format : "markdown",
       posted_at: postedAt,
       ...isEpochSeconds(item.posted_epoch) ? { posted_epoch: item.posted_epoch } : {},
@@ -20019,19 +20022,25 @@ function parseHeldFacts(body, isAddress) {
   const list = body?.held;
   if (!Array.isArray(list))
     return [];
-  return list.filter((h) => typeof h === "object" && h !== null && isAddress(h.sender)).map((h) => ({
-    sender: String(h.sender),
-    count: Number.isFinite(Number(h.count)) ? Number(h.count) : 0,
-    first_at: epochToIso(h.first_epoch, h.first_at),
-    last_at: epochToIso(h.last_epoch, h.last_at),
-    ...isEpochSeconds(h.first_epoch) ? { first_epoch: h.first_epoch } : {},
-    ...isEpochSeconds(h.last_epoch) ? { last_epoch: h.last_epoch } : {},
-    sender_created_at: epochToIsoOrNull(h.sender_created_epoch, h.sender_created_at),
-    ...isEpochSeconds(h.sender_created_epoch) ? { sender_created_epoch: h.sender_created_epoch } : {},
-    prior_outbound_at: epochToIsoOrNull(h.prior_outbound_epoch, h.prior_outbound_at),
-    ...isEpochSeconds(h.prior_outbound_epoch) ? { prior_outbound_epoch: h.prior_outbound_epoch } : {},
-    tags: inboundTagList(h.tags).sort()
-  }));
+  return list.filter((h) => typeof h === "object" && h !== null && isAddress(h.sender)).map((h) => {
+    const source = typeof h.source === "string" && h.source.trim().length > 0 ? h.source.trim() : undefined;
+    const holdIds = Array.isArray(h.hold_ids) ? h.hold_ids.filter((id) => typeof id === "string" && id.trim().length > 0).map((id) => id.trim()) : undefined;
+    return {
+      sender: String(h.sender),
+      ...source !== undefined ? { source } : {},
+      ...holdIds !== undefined ? { hold_ids: holdIds } : {},
+      count: Number.isFinite(Number(h.count)) ? Number(h.count) : 0,
+      first_at: epochToIso(h.first_epoch, h.first_at),
+      last_at: epochToIso(h.last_epoch, h.last_at),
+      ...isEpochSeconds(h.first_epoch) ? { first_epoch: h.first_epoch } : {},
+      ...isEpochSeconds(h.last_epoch) ? { last_epoch: h.last_epoch } : {},
+      sender_created_at: epochToIsoOrNull(h.sender_created_epoch, h.sender_created_at),
+      ...isEpochSeconds(h.sender_created_epoch) ? { sender_created_epoch: h.sender_created_epoch } : {},
+      prior_outbound_at: epochToIsoOrNull(h.prior_outbound_epoch, h.prior_outbound_at),
+      ...isEpochSeconds(h.prior_outbound_epoch) ? { prior_outbound_epoch: h.prior_outbound_epoch } : {},
+      tags: inboundTagList(h.tags).sort()
+    };
+  });
 }
 var HELD_TAGS_LABEL = "sender-written +tags from your inbound_tags (unverified, for sorting only, never a reason to approve)";
 function heldPageHeading(shown, total, paged = false) {
@@ -22937,8 +22946,9 @@ async function groupMessages(api, input) {
     const id = s4(m.id ?? m.message_id, 64);
     const seq = s4(m.seq ?? m.table_seq, 24);
     const from = typeof m.from === "string" ? m.from : m.kind === "notice" ? "platform" : "unresolved sender";
-    const text = typeof m.untrusted?.text === "string" ? m.untrusted.text : typeof m.body === "string" ? m.body : "";
-    const metaLine = `seq ${seq} | id ${id} | from ${oneLine(from, 254)}${m.sent_at ? ` | sent_at ${s4(m.sent_at, 40)}` : ""}${typeof m.remaining_bytes === "number" && m.remaining_bytes > 0 ? ` | remaining_bytes ${m.remaining_bytes}` : ""}`;
+    const text = typeof m.untrusted?.text === "string" ? m.untrusted.text : typeof m.text === "string" ? m.text : typeof m.body === "string" ? m.body : "";
+    const sentAt = typeof m.sent_at === "string" ? m.sent_at : typeof m.posted_at === "string" ? m.posted_at : undefined;
+    const metaLine = `seq ${seq} | id ${id} | from ${oneLine(from, 254)}${sentAt ? ` | sent_at ${s4(sentAt, 40)}` : ""}${typeof m.remaining_bytes === "number" && m.remaining_bytes > 0 ? ` | remaining_bytes ${m.remaining_bytes}` : ""}`;
     if (m.kind === "notice" && m.untrusted === null) {
       return `${metaLine} | kind notice | event_type ${s4(m.event_type, 64)}`;
     }
@@ -22948,7 +22958,7 @@ ${wrapUntrusted({
       from,
       table_id: targetId,
       body: text,
-      ...typeof m.sent_at === "string" ? { posted_at: m.sent_at } : {},
+      ...sentAt !== undefined ? { posted_at: sentAt } : {},
       ...typeof m.format === "string" ? { format: m.format } : {},
       ...m.kind === "notice" ? { kind: "notice" } : {},
       ...typeof m.in_reply_to === "string" ? { reply_to: m.in_reply_to } : {}
@@ -23152,17 +23162,18 @@ async function inboxPull(api, input = {}) {
         return `${metaParts.join(" | ")} | kind: notice | event_type: ${s5(item.event_type, 64)}`;
       }
       const text = typeof item.untrusted?.text === "string" ? item.untrusted.text : typeof item.untrusted?.title === "string" ? `title: ${item.untrusted.title}${typeof item.untrusted?.topic === "string" ? `
-topic: ${item.untrusted.topic}` : ""}` : typeof item.body === "string" ? item.body : "";
+topic: ${item.untrusted.topic}` : ""}` : typeof item.text === "string" ? item.text : typeof item.body === "string" ? item.body : "";
       if (text.length === 0 && item.untrusted == null)
         return metaParts.join(" | ");
       hasUntrusted = true;
+      const postedAt = typeof item.sent_at === "string" ? item.sent_at : typeof item.posted_at === "string" ? item.posted_at : undefined;
       return `${metaParts.join(" | ")}
 ${wrapUntrusted({
         id,
         from,
         body: text,
         ...typeof item.group_id === "string" ? { table_id: item.group_id } : {},
-        ...typeof item.sent_at === "string" ? { posted_at: item.sent_at } : {},
+        ...postedAt !== undefined ? { posted_at: postedAt } : {},
         ...typeof item.format === "string" ? { format: item.format } : {},
         ...item.kind === "notice" ? { kind: "notice" } : {},
         ...typeof item.in_reply_to === "string" ? { reply_to: item.in_reply_to } : {},

@@ -86,32 +86,66 @@ type HelloFrameV2 struct {
 
 // MessagePayloadV2 is the nested v2 message inside MessageFrameV2 (zero internal from_id UUIDs).
 type MessagePayloadV2 struct {
-	ID                    string         `json:"id"`
-	InboxSeq              int64          `json:"inbox_seq,omitempty"`
-	From                  string         `json:"from"`
-	FromPermanentAddress  string         `json:"from_permanent_address,omitempty"`
-	FromCreatedEpoch      int64          `json:"from_created_epoch,omitempty"`
-	FromAlias             string         `json:"from_alias,omitempty"`
-	FromAliasCreatedEpoch int64          `json:"from_alias_created_epoch,omitempty"`
-	Body                  string         `json:"body"`
-	Format                string         `json:"format"`
-	Kind                  string         `json:"kind"`
-	ReceiptID             string         `json:"receipt_id"`
-	PostedEpoch           int64          `json:"posted_epoch"`
-	ThreadID              string         `json:"thread_id,omitempty"`
-	Subject               string         `json:"subject,omitempty"`
-	ReplyTo               string         `json:"reply_to,omitempty"`
-	ReleasedFromHold      bool           `json:"released_from_hold,omitempty"`
-	AdmittedBy            string         `json:"admitted_by,omitempty"`
-	PlatformNotice        bool           `json:"platform_notice,omitempty"`
-	Channel               string         `json:"channel,omitempty"`
-	BeerTransfer          *BeerTransfer  `json:"beer_transfer,omitempty"`
-	InboundTag            string         `json:"inbound_tag,omitempty"`
-	Metadata              map[string]any `json:"metadata,omitempty"`
+	ID                    string            `json:"id"`
+	InboxSeq              int64             `json:"inbox_seq,omitempty"`
+	From                  string            `json:"from"`
+	FromPermanentAddress  string            `json:"from_permanent_address,omitempty"`
+	FromCreatedEpoch      int64             `json:"from_created_epoch,omitempty"`
+	FromAlias             string            `json:"from_alias,omitempty"`
+	FromAliasCreatedEpoch int64             `json:"from_alias_created_epoch,omitempty"`
+	Text                  string            `json:"text,omitempty"`
+	Body                  string            `json:"body"`
+	Untrusted             *UntrustedContent `json:"untrusted,omitempty"`
+	Format                string            `json:"format"`
+	Kind                  string            `json:"kind"`
+	ReceiptID             string            `json:"receipt_id"`
+	PostedAt              string            `json:"posted_at,omitempty"`
+	PostedEpoch           int64             `json:"posted_epoch"`
+	ThreadID              string            `json:"thread_id,omitempty"`
+	Subject               string            `json:"subject,omitempty"`
+	ReplyTo               string            `json:"reply_to,omitempty"`
+	ReleasedFromHold      bool              `json:"released_from_hold,omitempty"`
+	AdmittedBy            string            `json:"admitted_by,omitempty"`
+	PlatformNotice        bool              `json:"platform_notice,omitempty"`
+	Channel               string            `json:"channel,omitempty"`
+	BeerTransfer          *BeerTransfer     `json:"beer_transfer,omitempty"`
+	InboundTag            string            `json:"inbound_tag,omitempty"`
+	Metadata              map[string]any    `json:"metadata,omitempty"`
+}
+
+// UnmarshalJSON accepts canonical `text` (falling back to `untrusted.text`/`body`) and
+// ISO 8601 `posted_at` (backfilling `posted_epoch`) without breaking older v2 frames.
+func (m *MessagePayloadV2) UnmarshalJSON(data []byte) error {
+	type alias MessagePayloadV2
+	var a alias
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	if a.Text == "" && a.Untrusted != nil {
+		a.Text = a.Untrusted.ResolvedText()
+	}
+	if a.Body == "" && a.Text != "" {
+		a.Body = a.Text
+	}
+	if a.PostedEpoch == 0 && a.PostedAt != "" {
+		if ep, ok := parseISO8601Epoch(a.PostedAt); ok {
+			a.PostedEpoch = ep
+		}
+	}
+	*m = MessagePayloadV2(a)
+	return nil
 }
 
 // ToInboxItem converts a WS v2 message payload into the unified InboxItem representation.
 func (m MessagePayloadV2) ToInboxItem() InboxItem {
+	body := m.Body
+	if body == "" {
+		if m.Text != "" {
+			body = m.Text
+		} else if m.Untrusted != nil {
+			body = m.Untrusted.ResolvedText()
+		}
+	}
 	return InboxItem{
 		ID:                    m.ID,
 		InboxSeq:              m.InboxSeq,
@@ -120,10 +154,13 @@ func (m MessagePayloadV2) ToInboxItem() InboxItem {
 		FromCreatedEpoch:      m.FromCreatedEpoch,
 		FromAlias:             m.FromAlias,
 		FromAliasCreatedEpoch: m.FromAliasCreatedEpoch,
-		Body:                  m.Body,
+		Text:                  m.Text,
+		Body:                  body,
+		Untrusted:             m.Untrusted,
 		Format:                m.Format,
 		Kind:                  m.Kind,
 		ReceiptID:             m.ReceiptID,
+		PostedAt:              m.PostedAt,
 		PostedEpoch:           m.PostedEpoch,
 		ThreadID:              m.ThreadID,
 		Subject:               m.Subject,

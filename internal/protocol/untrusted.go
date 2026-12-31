@@ -192,6 +192,8 @@ func WrapUntrusted(m InboxItem) string {
 	}
 	if m.PostedEpoch > 0 {
 		attrs = append(attrs, fmt.Sprintf(`posted_epoch="%d"`, m.PostedEpoch))
+	} else if m.PostedAt != "" {
+		attrs = append(attrs, fmt.Sprintf(`posted_at="%s"`, Attr(m.PostedAt)))
 	}
 	if m.Format != "" {
 		attrs = append(attrs, fmt.Sprintf(`format="%s"`, Attr(m.Format)))
@@ -202,9 +204,9 @@ func WrapUntrusted(m InboxItem) string {
 	if m.Kind == "notice" {
 		attrs = append(attrs, `kind="notice"`)
 	}
-	content := m.Body
+	content := m.ResolvedText()
 	if m.Subject != "" {
-		content = fmt.Sprintf("subject: %s\n\n%s", OneLine(m.Subject, 200), m.Body)
+		content = fmt.Sprintf("subject: %s\n\n%s", OneLine(m.Subject, 200), content)
 	}
 	if len(m.Attachments) > 0 {
 		content = appendAttachmentLines(content, m.Attachments)
@@ -369,7 +371,21 @@ func SanitizeInboxItem(m InboxItem) InboxItem {
 	if m.FromPermanentAddress != "" {
 		m.FromPermanentAddress = Neutralize(m.FromPermanentAddress)
 	}
+	if m.Text != "" {
+		m.Text = Neutralize(m.Text)
+	}
 	m.Body = Neutralize(m.Body)
+	if m.Untrusted != nil {
+		u := *m.Untrusted
+		u.Text = Neutralize(u.Text)
+		u.Body = Neutralize(u.Body)
+		u.Subject = Neutralize(u.Subject)
+		u.Title = Neutralize(u.Title)
+		u.Topic = Neutralize(u.Topic)
+		u.DisplayName = Neutralize(u.DisplayName)
+		u.Filename = Neutralize(u.Filename)
+		m.Untrusted = &u
+	}
 	if m.Subject != "" {
 		m.Subject = Neutralize(m.Subject)
 	}
@@ -684,11 +700,21 @@ func SanitizeCoupon(c Coupon) Coupon {
 	return c
 }
 
-// SanitizeHeldSenderItem returns a copy of h with untrusted sender, tags, and attestations neutralized.
+// SanitizeHeldSenderItem returns a copy of h with untrusted sender, source, hold_ids, tags, and attestations neutralized.
 func SanitizeHeldSenderItem(h HeldSenderItem) HeldSenderItem {
 	h.Sender = Neutralize(h.Sender)
 	if h.SenderPermanentAddress != "" {
 		h.SenderPermanentAddress = Neutralize(h.SenderPermanentAddress)
+	}
+	if h.Source != "" {
+		h.Source = Neutralize(h.Source)
+	}
+	if len(h.HoldIDs) > 0 {
+		hids := make([]string, len(h.HoldIDs))
+		for i, id := range h.HoldIDs {
+			hids[i] = Neutralize(id)
+		}
+		h.HoldIDs = hids
 	}
 	if len(h.Tags) > 0 {
 		tags := make([]string, len(h.Tags))
