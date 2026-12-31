@@ -163,8 +163,8 @@ for plat in expected_plats:
         raise SystemExit(f"error: missing expected platform URL for {plat} in Formula")
 
 print(f"VERSION={version}")
-for u in resolved_urls:
-    print(f"URL={u}")
+for u, s in zip(resolved_urls, sha_values):
+    print(f"ENTRY={u}|{s}")
 PY
 )"
 
@@ -172,23 +172,28 @@ VERSION=""
 URL_COUNT=0
 FAILURES=0
 
-echo "[sync-tap] 3/4 Verifying release tarball URLs (zero-404-window check)..."
+echo "[sync-tap] 3/4 Verifying release tarball URLs and SHA-256 digests (zero-404-window + integrity check)..."
 while IFS= read -r line; do
   case "$line" in
     VERSION=*)
       VERSION="${line#VERSION=}"
       ;;
-    URL=*)
-      url="${line#URL=}"
+    ENTRY=*)
+      entry="${line#ENTRY=}"
+      url="${entry%%|*}"
+      expected_sha="${entry##*|}"
       URL_COUNT=$((URL_COUNT + 1))
       if [ "$SKIP_URL_CHECK" -eq 1 ]; then
-        echo "[sync-tap] SKIP URL check (${URL_COUNT}/4): ${url}"
+        echo "[sync-tap] SKIP URL/SHA check (${URL_COUNT}/4): ${url}"
       else
-        http_code="$(curl -sSLI -o /dev/null -w '%{http_code}' --connect-timeout 15 --max-time 30 "$url" || true)"
-        if [ "$http_code" = "200" ]; then
-          echo "[sync-tap] OK (HTTP 200, ${URL_COUNT}/4): ${url}"
+        actual_sha="$(curl -fsSL --connect-timeout 15 --max-time 60 "$url" | python3 -c 'import hashlib, sys; h=hashlib.sha256(); [h.update(c) for c in iter(lambda: sys.stdin.buffer.read(65536), b"")]; print(h.hexdigest())' 2>/dev/null || true)"
+        if [ -n "$actual_sha" ] && [ "$actual_sha" = "$expected_sha" ]; then
+          echo "[sync-tap] OK (HTTP 200 + SHA-256 match, ${URL_COUNT}/4): ${url}"
+        elif [ -z "$actual_sha" ]; then
+          echo "error: failed to download published release tarball (non-200 or network error): ${url}" >&2
+          FAILURES=$((FAILURES + 1))
         else
-          echo "error: release URL returned HTTP ${http_code:-000} (expected 200): ${url}" >&2
+          echo "error: SHA-256 mismatch for ${url}: formula=${expected_sha} published=${actual_sha}" >&2
           FAILURES=$((FAILURES + 1))
         fi
       fi
