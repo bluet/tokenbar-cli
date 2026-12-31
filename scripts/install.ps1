@@ -8,8 +8,8 @@
 #   -Repo / TOKENBAR_REPO               GitHub owner/repo (default: bluet/tokenbar-cli)
 #   -InstallDir / TOKENBAR_INSTALL_DIR  Destination directory (default: $env:LOCALAPPDATA\Tokenbar\bin)
 #   -BaseUrl / TOKENBAR_BASE_URL        Custom release download base URL (HTTPS only unless TOKENBAR_INSTALL_ALLOW_FILE=1)
-#   -Aliases / TOKENBAR_ALIASES         Space-separated short aliases to best-effort shim (default: "tbr tkb tb")
-#   -NoAlias / TOKENBAR_NO_ALIAS        Set to 1 (or pass -NoAlias) to disable creating short aliases
+#   -Aliases / TOKENBAR_ALIASES         Space-separated short aliases to best-effort shim (default: "tbr")
+#   -NoAlias / TOKENBAR_NO_ALIAS        Set to 1 (or pass -NoAlias) to disable creating the short alias
 #   TOKENBAR_INSTALL_ALLOW_FILE         Set to 1 to allow file:// BaseUrl for local offline verification
 
 [CmdletBinding()]
@@ -57,7 +57,7 @@ if (-not $PSBoundParameters.ContainsKey("Aliases") -or [string]::IsNullOrWhiteSp
     if (-not [string]::IsNullOrWhiteSpace($env:TOKENBAR_ALIASES)) {
         $Aliases = $env:TOKENBAR_ALIASES
     } else {
-        $Aliases = "tbr tkb tb"
+        $Aliases = "tbr"
     }
 }
 $DisableAliases = $NoAlias.IsPresent -or ($env:TOKENBAR_NO_ALIAS -eq "1")

@@ -86,15 +86,8 @@ jobs:
             fi
           )
 
-          # Plant a dummy foreign `tb` binary on PATH (non-clobbering positive control).
-          cat > "$TMP_E2E/foreign/tb" <<'EOF'
-          #!/bin/sh
-          echo "FOREIGN_TB_SENTINEL"
-          EOF
-          chmod 0755 "$TMP_E2E/foreign/tb"
-
+          # (a)-(b) Clean install: canonical tokenbar + unclaimed short alias `tbr` ONLY
           OUT="$(
-            PATH="$TMP_E2E/foreign:$PATH" \
             TOKENBAR_VERSION="${TEST_VER}" \
             TOKENBAR_INSTALL_ALLOW_FILE=1 \
             TOKENBAR_BASE_URL="file://$TMP_E2E/dist" \
@@ -103,35 +96,45 @@ jobs:
           )"
           printf '%s\n' "$OUT"
 
-          # (a) Canonical tokenbar works
           "$TMP_E2E/install/tokenbar" version | grep -Fq "tokenbar ${TEST_VER}"
-          # (b) Unclaimed tbr and tkb aliases work via symlinks
           test -L "$TMP_E2E/install/tbr"
-          test -L "$TMP_E2E/install/tkb"
           "$TMP_E2E/install/tbr" version | grep -Fq "tokenbar ${TEST_VER}"
-          "$TMP_E2E/install/tkb" version | grep -Fq "tokenbar ${TEST_VER}"
-          # (c) Dummy foreign tb was NOT overwritten or shadowed
+          test ! -e "$TMP_E2E/install/tkb"
           test ! -e "$TMP_E2E/install/tb"
-          test ! -L "$TMP_E2E/install/tb"
-          "$TMP_E2E/foreign/tb" | grep -Fq "FOREIGN_TB_SENTINEL"
-          PATH="$TMP_E2E/install:$TMP_E2E/foreign:$PATH" tb | grep -Fq "FOREIGN_TB_SENTINEL"
-          printf '%s\n' "$OUT" | grep -Fq "skipped tb (already provided by"
 
-          # (d) Idempotent re-run refreshes own symlinks cleanly and still skips foreign tb
-          PATH="$TMP_E2E/install:$TMP_E2E/foreign:$PATH" \
+          # (c) Idempotent re-run preserves own `tbr` symlink cleanly
+          PATH="$TMP_E2E/install:$PATH" \
             TOKENBAR_VERSION="${TEST_VER}" \
             TOKENBAR_INSTALL_ALLOW_FILE=1 \
             TOKENBAR_BASE_URL="file://$TMP_E2E/dist" \
             TOKENBAR_INSTALL_DIR="$TMP_E2E/install" \
             sh scripts/install.sh
           test -L "$TMP_E2E/install/tbr"
-          test -L "$TMP_E2E/install/tkb"
-          test ! -e "$TMP_E2E/install/tb"
-          test ! -L "$TMP_E2E/install/tb"
 
-          # (e) TOKENBAR_NO_ALIAS=1 disables all aliases
-          PATH="$TMP_E2E/foreign:$PATH" \
+          # (d) Non-clobbering positive control: foreign `tbr` on PATH is NOT overwritten or shadowed
+          mkdir -p "$TMP_E2E/conflict"
+          cat > "$TMP_E2E/foreign/tbr" <<'EOF'
+          #!/bin/sh
+          echo "FOREIGN_TBR_SENTINEL"
+          EOF
+          chmod 0755 "$TMP_E2E/foreign/tbr"
+          OUT_CONFLICT="$(
+            PATH="$TMP_E2E/foreign:$PATH" \
             TOKENBAR_VERSION="${TEST_VER}" \
+            TOKENBAR_INSTALL_ALLOW_FILE=1 \
+            TOKENBAR_BASE_URL="file://$TMP_E2E/dist" \
+            TOKENBAR_INSTALL_DIR="$TMP_E2E/conflict" \
+            sh scripts/install.sh
+          )"
+          printf '%s\n' "$OUT_CONFLICT"
+          test ! -e "$TMP_E2E/conflict/tbr"
+          test ! -L "$TMP_E2E/conflict/tbr"
+          "$TMP_E2E/foreign/tbr" | grep -Fq "FOREIGN_TBR_SENTINEL"
+          PATH="$TMP_E2E/conflict:$TMP_E2E/foreign:$PATH" tbr | grep -Fq "FOREIGN_TBR_SENTINEL"
+          printf '%s\n' "$OUT_CONFLICT" | grep -Fq "skipped tbr (already provided by"
+
+          # (e) TOKENBAR_NO_ALIAS=1 disables the short alias
+          TOKENBAR_VERSION="${TEST_VER}" \
             TOKENBAR_NO_ALIAS=1 \
             TOKENBAR_INSTALL_ALLOW_FILE=1 \
             TOKENBAR_BASE_URL="file://$TMP_E2E/dist" \
@@ -139,8 +142,6 @@ jobs:
             sh scripts/install.sh
           "$TMP_E2E/noalias/tokenbar" version | grep -Fq "tokenbar ${TEST_VER}"
           test ! -e "$TMP_E2E/noalias/tbr"
-          test ! -e "$TMP_E2E/noalias/tkb"
-          test ! -e "$TMP_E2E/noalias/tb"
       - name: Real installer E2E with non-clobbering alias check (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -174,76 +175,67 @@ jobs:
             $Sha = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
             [System.IO.File]::WriteAllText((Join-Path $DistDir "SHA256SUMS"), "$Sha  $Archive`n", [System.Text.Encoding]::ASCII)
 
-            # Plant a dummy foreign `tb.cmd` on PATH (non-clobbering positive control).
-            $ForeignTb = Join-Path $ForeignDir "tb.cmd"
-            [System.IO.File]::WriteAllText($ForeignTb, "@echo off`r`necho FOREIGN_TB_SENTINEL`r`n", [System.Text.Encoding]::ASCII)
-
+            # (a)-(b) Clean install: canonical tokenbar.exe + unclaimed short alias tbr.cmd ONLY
             $BaseUri = ([System.Uri]$DistDir).AbsoluteUri
-            $env:Path = "$ForeignDir;$OrigPath"
+            $env:Path = $OrigPath
             $env:TOKENBAR_INSTALL_ALLOW_FILE = "1"
             $env:TOKENBAR_NO_ALIAS = ""
             $env:TOKENBAR_ALIASES = ""
 
             & .\scripts\install.ps1 -Version $TestVer -BaseUrl $BaseUri -InstallDir $InstallDir
 
-            # (a) Canonical tokenbar.exe works
             $VerOut = (& (Join-Path $InstallDir "tokenbar.exe") version) | Out-String
             if ($LASTEXITCODE -ne 0 -or $VerOut -notmatch [regex]::Escape("tokenbar $TestVer")) {
               throw "Unexpected tokenbar.exe version output (exit=$LASTEXITCODE): $VerOut"
             }
 
-            # (b) Unclaimed tbr.cmd and tkb.cmd shims work
-            foreach ($alias in @("tbr", "tkb")) {
-              $shim = Join-Path $InstallDir "$alias.cmd"
-              if (-not (Test-Path -LiteralPath $shim -PathType Leaf)) {
-                throw "Expected alias shim at $shim"
-              }
-              $shimRaw = Get-Content -LiteralPath $shim -Raw
-              if ($shimRaw -notmatch '(?m)^REM tokenbar-managed-alias\r?$') {
-                throw "Shim $shim missing tokenbar-managed-alias marker"
-              }
-              $aliasOut = (& $shim version) | Out-String
-              if ($LASTEXITCODE -ne 0 -or $aliasOut -notmatch [regex]::Escape("tokenbar $TestVer")) {
-                throw "Unexpected $alias.cmd version output (exit=$LASTEXITCODE): $aliasOut"
+            $tbrShim = Join-Path $InstallDir "tbr.cmd"
+            if (-not (Test-Path -LiteralPath $tbrShim -PathType Leaf)) {
+              throw "Expected alias shim at $tbrShim"
+            }
+            $tbrOut = (& $tbrShim version) | Out-String
+            if ($LASTEXITCODE -ne 0 -or $tbrOut -notmatch [regex]::Escape("tokenbar $TestVer")) {
+              throw "Unexpected tbr.cmd version output (exit=$LASTEXITCODE): $tbrOut"
+            }
+            foreach ($unexpected in @("tkb.cmd", "tb.cmd")) {
+              if (Test-Path -LiteralPath (Join-Path $InstallDir $unexpected)) {
+                throw "Unexpected extra alias created: $unexpected"
               }
             }
 
-            # (c) Dummy foreign tb.cmd was NOT overwritten or shadowed
-            if (Test-Path -LiteralPath (Join-Path $InstallDir "tb.cmd")) {
-              throw "Non-clobbering violation: install.ps1 created tb.cmd despite foreign tb.cmd on PATH"
-            }
-            $foreignOut = (& $ForeignTb) | Out-String
-            if ($foreignOut -notmatch "FOREIGN_TB_SENTINEL") {
-              throw "Foreign tb.cmd was corrupted: $foreignOut"
-            }
-            $env:Path = "$InstallDir;$ForeignDir;$OrigPath"
-            $resolvedTb = (& tb) | Out-String
-            if ($resolvedTb -notmatch "FOREIGN_TB_SENTINEL") {
-              throw "tb on PATH did not resolve to foreign sentinel: $resolvedTb"
-            }
-
-            # (d) Idempotent re-run refreshes own shims cleanly and still skips foreign tb.cmd
+            # (c) Idempotent re-run preserves own tbr.cmd cleanly
             & .\scripts\install.ps1 -Version $TestVer -BaseUrl $BaseUri -InstallDir $InstallDir
-            if (Test-Path -LiteralPath (Join-Path $InstallDir "tb.cmd")) {
-              throw "Non-clobbering violation on re-run: tb.cmd should not exist"
-            }
-            $tbrOut2 = (& (Join-Path $InstallDir "tbr.cmd") version) | Out-String
+            $tbrOut2 = (& $tbrShim version) | Out-String
             if ($LASTEXITCODE -ne 0 -or $tbrOut2 -notmatch [regex]::Escape("tokenbar $TestVer")) {
               throw "tbr.cmd failed after idempotent re-run: $tbrOut2"
             }
 
-            # (e) TOKENBAR_NO_ALIAS=1 disables all aliases
+            # (d) Non-clobbering positive control: foreign tbr.cmd on PATH is NOT overwritten or shadowed
+            $ConflictDir = Join-Path $TmpRoot "conflict"
+            New-Item -ItemType Directory -Path $ConflictDir -Force | Out-Null
+            $ForeignTbr = Join-Path $ForeignDir "tbr.cmd"
+            [System.IO.File]::WriteAllText($ForeignTbr, "@echo off`r`necho FOREIGN_TBR_SENTINEL`r`n", [System.Text.Encoding]::ASCII)
             $env:Path = "$ForeignDir;$OrigPath"
+            & .\scripts\install.ps1 -Version $TestVer -BaseUrl $BaseUri -InstallDir $ConflictDir
+            if (Test-Path -LiteralPath (Join-Path $ConflictDir "tbr.cmd")) {
+              throw "Non-clobbering violation: install.ps1 created tbr.cmd despite foreign tbr.cmd on PATH"
+            }
+            $env:Path = "$ConflictDir;$ForeignDir;$OrigPath"
+            $resolvedTbr = (& tbr) | Out-String
+            if ($resolvedTbr -notmatch "FOREIGN_TBR_SENTINEL") {
+              throw "tbr on PATH did not resolve to foreign sentinel: $resolvedTbr"
+            }
+
+            # (e) TOKENBAR_NO_ALIAS=1 disables the short alias
+            $env:Path = $OrigPath
             $env:TOKENBAR_NO_ALIAS = "1"
             & .\scripts\install.ps1 -Version $TestVer -BaseUrl $BaseUri -InstallDir $NoAliasDir
             $noAliasVer = (& (Join-Path $NoAliasDir "tokenbar.exe") version) | Out-String
             if ($LASTEXITCODE -ne 0 -or $noAliasVer -notmatch [regex]::Escape("tokenbar $TestVer")) {
               throw "tokenbar.exe failed with TOKENBAR_NO_ALIAS=1: $noAliasVer"
             }
-            foreach ($alias in @("tbr", "tkb", "tb")) {
-              if (Test-Path -LiteralPath (Join-Path $NoAliasDir "$alias.cmd")) {
-                throw "TOKENBAR_NO_ALIAS=1 violation: $alias.cmd should not exist"
-              }
+            if (Test-Path -LiteralPath (Join-Path $NoAliasDir "tbr.cmd")) {
+              throw "TOKENBAR_NO_ALIAS=1 violation: tbr.cmd should not exist"
             }
           } finally {
             $env:Path = $OrigPath

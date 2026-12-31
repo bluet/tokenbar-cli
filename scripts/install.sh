@@ -10,8 +10,8 @@
 #   TOKENBAR_INSTALL_DIR         Destination directory (default: $HOME/.local/bin)
 #   TOKENBAR_BASE_URL            Custom release download base URL (HTTPS only unless TOKENBAR_INSTALL_ALLOW_FILE=1)
 #   TOKENBAR_INSTALL_ALLOW_FILE  Set to 1 to allow file:// TOKENBAR_BASE_URL for local offline verification
-#   TOKENBAR_ALIASES             Space-separated short aliases to best-effort link (default: "tbr tkb tb")
-#   TOKENBAR_NO_ALIAS            Set to 1 to disable creating short aliases
+#   TOKENBAR_ALIASES             Space-separated short aliases to best-effort link (default: "tbr")
+#   TOKENBAR_NO_ALIAS            Set to 1 to disable creating the short alias
 set -eu
 
 REPO="${TOKENBAR_REPO:-bluet/tokenbar-cli}"
@@ -19,7 +19,7 @@ VERSION="${TOKENBAR_VERSION:-0.8.6}"
 VERSION="${VERSION#v}"
 INSTALL_DIR="${TOKENBAR_INSTALL_DIR:-${HOME}/.local/bin}"
 ALLOW_FILE="${TOKENBAR_INSTALL_ALLOW_FILE:-0}"
-ALIASES="${TOKENBAR_ALIASES:-tbr tkb tb}"
+ALIASES="${TOKENBAR_ALIASES:-tbr}"
 NO_ALIAS="${TOKENBAR_NO_ALIAS:-0}"
 
 # Validate REPO and VERSION strictly before constructing URLs or filenames.

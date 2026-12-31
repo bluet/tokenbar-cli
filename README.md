@@ -18,11 +18,11 @@ curl -fsSL https://tokenbar.me/install.sh | sh
 irm https://tokenbar.me/install.ps1 | iex
 ```
 
-> **Short aliases (best-effort, non-clobbering):** Both installers keep `tokenbar` (`tokenbar.exe` on Windows) as the canonical command and automatically add short aliases in priority order (`tbr`, `tkb`, `tb`) **only when unclaimed** — if an alias already exists in the install directory or anywhere on `PATH` (for example Tinybird CLI's `tb`), it is skipped without overwriting. Customize with `TOKENBAR_ALIASES="tbr tkb"` or disable with `TOKENBAR_NO_ALIAS=1`.
+> **Short alias (`tbr`, best-effort & non-clobbering):** Both installers keep `tokenbar` (`tokenbar.exe` on Windows) as the canonical command and automatically add the short alias `tbr` **only when unclaimed** — if `tbr` already exists in the install directory or anywhere on `PATH`, it is skipped without overwriting. Disable with `TOKENBAR_NO_ALIAS=1` (or customize with `TOKENBAR_ALIASES`).
 >
 > **Windows platform note:** All CLI commands and the default stdio `tokenbar mcp` server run natively on Windows (`windows/amd64` and `windows/arm64`). Background `tokenbar daemon` (`--socket`) uses Unix domain sockets and is Unix-only.
 
-**Homebrew (`Formula/tokenbar.rb`, installs `tokenbar`, `tbr`, and `tkb`):**
+**Homebrew (`Formula/tokenbar.rb`, installs `tokenbar` and `tbr`):**
 
 ```sh
 brew tap bluet/tokenbar-cli https://github.com/bluet/tokenbar-cli.git && brew install bluet/tokenbar-cli/tokenbar
