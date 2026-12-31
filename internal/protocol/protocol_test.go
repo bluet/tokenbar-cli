@@ -1137,6 +1137,28 @@ func TestWireAlignmentV085TextISOAtAndUnifiedHeld(t *testing.T) {
 		t.Errorf("WS v2 ToInboxItem mismatch: %+v", wsItem)
 	}
 
+	// 3b. WS v2 ToInboxItem resolves canonical text -> untrusted.text -> body (legacy body never overrides canonical text).
+	bothPayload := protocol.MessagePayloadV2{
+		ID:   "msg_ws_both",
+		From: "alice@id.tokenbar.me",
+		Text: "canonical text wins",
+		Body: "legacy body loses",
+	}
+	bothItem := bothPayload.ToInboxItem()
+	if bothItem.Body != "canonical text wins" || bothItem.ResolvedText() != "canonical text wins" {
+		t.Errorf("ToInboxItem let legacy body override canonical text: body=%q resolved=%q", bothItem.Body, bothItem.ResolvedText())
+	}
+	untrustedPayload := protocol.MessagePayloadV2{
+		ID:        "msg_ws_untrusted",
+		From:      "alice@id.tokenbar.me",
+		Untrusted: &protocol.UntrustedContent{Text: "untrusted text wins"},
+		Body:      "legacy body loses",
+	}
+	untrustedItem := untrustedPayload.ToInboxItem()
+	if untrustedItem.Body != "untrusted text wins" || untrustedItem.ResolvedText() != "untrusted text wins" {
+		t.Errorf("ToInboxItem let legacy body override untrusted.text: body=%q resolved=%q", untrustedItem.Body, untrustedItem.ResolvedText())
+	}
+
 	// 4. Unified GET /me/held HeldSender / HeldSenderItem with ISO *_at + source + hold_ids.
 	heldRaw := []byte(`{
 		"held": [{

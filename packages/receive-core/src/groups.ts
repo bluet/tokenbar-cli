@@ -629,13 +629,15 @@ export async function groupMessages(api: TokenbarApi, input: GroupMessagesInput)
     const seq = s(m.seq ?? m.table_seq, 24);
     const from = typeof m.from === "string" ? m.from : m.kind === "notice" ? "platform" : "unresolved sender";
     const text =
-      typeof m.untrusted?.text === "string"
+      typeof m.untrusted?.text === "string" && m.untrusted.text.length > 0
         ? m.untrusted.text
-        : typeof m.text === "string"
-          ? m.text
-          : typeof m.body === "string"
-            ? m.body
-            : "";
+        : typeof m.untrusted?.body === "string" && m.untrusted.body.length > 0
+          ? m.untrusted.body
+          : typeof m.text === "string" && m.text.length > 0
+            ? m.text
+            : typeof m.body === "string"
+              ? m.body
+              : "";
     const sentAt = typeof m.sent_at === "string" ? m.sent_at : typeof m.posted_at === "string" ? m.posted_at : undefined;
     const metaLine = `seq ${seq} | id ${id} | from ${oneLine(from, 254)}${sentAt ? ` | sent_at ${s(sentAt, 40)}` : ""}${typeof m.remaining_bytes === "number" && m.remaining_bytes > 0 ? ` | remaining_bytes ${m.remaining_bytes}` : ""}`;
     if (m.kind === "notice" && m.untrusted === null) {

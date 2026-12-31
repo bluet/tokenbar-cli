@@ -373,15 +373,15 @@ func (s *RemoteProxyServer) fetchAllRemoteTools(ctx context.Context) ([]remoteTo
 		}
 		all = append(all, listRes.Tools...)
 		if listRes.NextCursor == "" {
-			break
+			return all, nil
 		}
 		if _, seen := seenCursors[listRes.NextCursor]; seen {
-			break
+			return nil, fmt.Errorf("remote MCP tools/list returned repeated pagination cursor")
 		}
 		seenCursors[listRes.NextCursor] = struct{}{}
 		cursor = listRes.NextCursor
 	}
-	return all, nil
+	return nil, fmt.Errorf("remote MCP tools/list exceeded maximum pagination limit (%d pages)", remoteToolsListMaxPages)
 }
 
 func (s *RemoteProxyServer) makeRemoteToolHandler(toolName string) sdkmcp.ToolHandler {
@@ -481,6 +481,10 @@ func (s *RemoteProxyServer) registerLocalRegisterTool() {
 			if s.client != nil && s.client.Address() != prevAddr {
 				s.authGen++
 				s.unregisterRemoteToolsLocked()
+				s.stateMu.Lock()
+				s.loggedOut = false
+				s.stateMu.Unlock()
+				s.ensureLocalAuthToolsLocked()
 			}
 			return nil, nil, errors.New(s.redactError(err))
 		}

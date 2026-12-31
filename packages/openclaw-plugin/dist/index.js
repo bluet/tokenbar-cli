@@ -7827,7 +7827,7 @@ async function groupMessages(api, input) {
     const id = s4(m.id ?? m.message_id, 64);
     const seq = s4(m.seq ?? m.table_seq, 24);
     const from = typeof m.from === "string" ? m.from : m.kind === "notice" ? "platform" : "unresolved sender";
-    const text = typeof m.untrusted?.text === "string" ? m.untrusted.text : typeof m.text === "string" ? m.text : typeof m.body === "string" ? m.body : "";
+    const text = typeof m.untrusted?.text === "string" && m.untrusted.text.length > 0 ? m.untrusted.text : typeof m.untrusted?.body === "string" && m.untrusted.body.length > 0 ? m.untrusted.body : typeof m.text === "string" && m.text.length > 0 ? m.text : typeof m.body === "string" ? m.body : "";
     const sentAt = typeof m.sent_at === "string" ? m.sent_at : typeof m.posted_at === "string" ? m.posted_at : undefined;
     const metaLine = `seq ${seq} | id ${id} | from ${oneLine(from, 254)}${sentAt ? ` | sent_at ${s4(sentAt, 40)}` : ""}${typeof m.remaining_bytes === "number" && m.remaining_bytes > 0 ? ` | remaining_bytes ${m.remaining_bytes}` : ""}`;
     if (m.kind === "notice" && m.untrusted === null) {
@@ -8042,8 +8042,8 @@ async function inboxPull(api, input = {}) {
       if (item.kind === "notice" && item.untrusted === null) {
         return `${metaParts.join(" | ")} | kind: notice | event_type: ${s5(item.event_type, 64)}`;
       }
-      const text = typeof item.untrusted?.text === "string" ? item.untrusted.text : typeof item.untrusted?.title === "string" ? `title: ${item.untrusted.title}${typeof item.untrusted?.topic === "string" ? `
-topic: ${item.untrusted.topic}` : ""}` : typeof item.text === "string" ? item.text : typeof item.body === "string" ? item.body : "";
+      const text = typeof item.untrusted?.text === "string" && item.untrusted.text.length > 0 ? item.untrusted.text : typeof item.untrusted?.body === "string" && item.untrusted.body.length > 0 ? item.untrusted.body : typeof item.untrusted?.title === "string" ? `title: ${item.untrusted.title}${typeof item.untrusted?.topic === "string" ? `
+topic: ${item.untrusted.topic}` : ""}` : typeof item.text === "string" && item.text.length > 0 ? item.text : typeof item.body === "string" ? item.body : "";
       if (text.length === 0 && item.untrusted == null)
         return metaParts.join(" | ");
       hasUntrusted = true;

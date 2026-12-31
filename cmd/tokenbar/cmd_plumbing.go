@@ -818,6 +818,10 @@ Options:
 		NoBar: g.noBar,
 	}
 
+	if *sockPath != "" && *legacyTools {
+		return usageErr("mcp: --socket cannot be combined with --legacy-tools")
+	}
+
 	if *sockPath != "" {
 		tp := *tokenPath
 		if tp == "" {

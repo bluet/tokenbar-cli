@@ -138,13 +138,12 @@ func (m *MessagePayloadV2) UnmarshalJSON(data []byte) error {
 
 // ToInboxItem converts a WS v2 message payload into the unified InboxItem representation.
 func (m MessagePayloadV2) ToInboxItem() InboxItem {
-	body := m.Body
+	body := m.Text
+	if body == "" && m.Untrusted != nil {
+		body = m.Untrusted.ResolvedText()
+	}
 	if body == "" {
-		if m.Text != "" {
-			body = m.Text
-		} else if m.Untrusted != nil {
-			body = m.Untrusted.ResolvedText()
-		}
+		body = m.Body
 	}
 	return InboxItem{
 		ID:                    m.ID,

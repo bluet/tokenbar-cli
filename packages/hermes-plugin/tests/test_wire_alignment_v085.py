@@ -49,6 +49,22 @@ def test_validate_inbound_accepts_canonical_text_and_iso_posted_at():
     assert legacy["posted_epoch"] == 1798718400
     assert legacy["posted_at"] == "2026-12-31T12:00:00.000Z"
 
+    both, reason3 = rc.validate_inbound(
+        {
+            "id": "msg_v085_ws_both",
+            "from": PEER,
+            "text": "canonical wins",
+            "body": "legacy fallback",
+            "format": "markdown",
+            "receipt_id": "rcpt_v085_both",
+            "posted_at": "2026-12-31T12:00:00.000Z",
+        },
+        ME,
+        1 << 20,
+    )
+    assert reason3 == "" and both is not None
+    assert both["body"] == "canonical wins"
+
 
 async def test_admit_pulled_accepts_canonical_text_untrusted_text_and_legacy_body(tmp_path):
     store = rc.InboxStore(tmp_path / "inbox.jsonl")
@@ -94,6 +110,8 @@ async def test_admit_pulled_accepts_canonical_text_untrusted_text_and_legacy_bod
         push=False,
     ) is True
     assert store.get("msg_pull_legacy")["body"] == "pulled legacy body"
+    assert store.get("msg_pull_legacy")["posted_epoch"] == 1798718400
+    assert store.get("msg_pull_legacy")["posted_at"] == "2026-12-31T12:00:00.000Z"
 
 
 def test_parse_held_facts_preserves_unified_source_hold_ids_and_iso_timestamps():

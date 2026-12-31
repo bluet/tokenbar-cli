@@ -1536,3 +1536,265 @@ func TestRemoteProxyAuthGenGuardRejectsStaleHandlersAndAllowsConcurrentCalls(t *
 		t.Fatalf("SECURITY VIOLATION: %d call(s) executed after logout completed", got)
 	}
 }
+
+func TestRemoteProxyFetchAllRemoteToolsRejectsRepeatedCursorAndPageLimit(t *testing.T) {
+	const jwt = "eyJhbG..._PAGINATION.sig"
+	remoteTools := canonical24RemoteTools()
+
+	t.Run("repeated cursor returns error and leaves remoteSynced false", func(t *testing.T) {
+		var mode atomic.Int32 // 0 = repeated cursor loop, 1 = healthy single page
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/login":
+				_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+					Address:         "tb-page-fox@id.tokenbar.me",
+					JWT:             jwt,
+					JWTExpiresEpoch: time.Now().Unix() + 3600,
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/mcp":
+				var rpc struct {
+					ID     any            `json:"id"`
+					Method string         `json:"method"`
+					Params map[string]any `json:"params"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&rpc)
+				if mode.Load() == 0 {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      rpc.ID,
+						"result": map[string]any{
+							"tools":      remoteTools[:2],
+							"nextCursor": "stuck-cursor",
+						},
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      rpc.ID,
+					"result": map[string]any{
+						"tools": remoteTools[:3],
+					},
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		cli, err := client.New(client.Config{
+			APIOrigin: srv.URL,
+			Credentials: &store.Credentials{
+				Origin:      srv.URL,
+				Address:     "tb-page-fox@id.tokenbar.me",
+				MasterToken: "tbm_page_secret",
+			},
+		})
+		if err != nil {
+			t.Fatalf("client.New: %v", err)
+		}
+		var errBuf bytes.Buffer
+		proxy := mcp.NewRemoteProxyServer(mcp.RemoteProxyConfig{
+			Client:  cli,
+			Version: "0.8.5-test",
+			Stderr:  &errBuf,
+		})
+		if err := proxy.SyncRemoteTools(context.Background()); err == nil || !strings.Contains(err.Error(), "repeated pagination cursor") {
+			t.Fatalf("expected repeated pagination cursor error, got %v", err)
+		}
+		// Connect and verify partial tools were NOT mounted, then recover once server stops looping.
+		session, _, cleanup := connectRemoteProxy(t, proxy, nil)
+		defer cleanup()
+		ctx := context.Background()
+		list1, err := session.ListTools(ctx, &sdkmcp.ListToolsParams{})
+		if err != nil {
+			t.Fatalf("ListTools during loop: %v", err)
+		}
+		for _, tl := range list1.Tools {
+			if tl.Name == "tokenbar_whoami" {
+				t.Fatalf("partial remote tool %q should not be mounted when pagination looped", tl.Name)
+			}
+		}
+		mode.Store(1)
+		list2, err := session.ListTools(ctx, &sdkmcp.ListToolsParams{})
+		if err != nil {
+			t.Fatalf("ListTools after recovery: %v", err)
+		}
+		found := false
+		for _, tl := range list2.Tools {
+			if tl.Name == "tokenbar_whoami" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected remote tools to sync after transient pagination loop resolved (remoteSynced must have stayed false)")
+		}
+	})
+
+	t.Run("page limit exhaustion returns error and does not mount partial tools", func(t *testing.T) {
+		var pageNum atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/login":
+				_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+					Address:         "tb-limit-fox@id.tokenbar.me",
+					JWT:             jwt,
+					JWTExpiresEpoch: time.Now().Unix() + 3600,
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/mcp":
+				var rpc struct {
+					ID any `json:"id"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&rpc)
+				n := pageNum.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      rpc.ID,
+					"result": map[string]any{
+						"tools":      remoteTools[:1],
+						"nextCursor": "cursor-" + string(rune('a'+(n%26))) + "-" + time.Now().Format("150405.000000000"),
+					},
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		cli, err := client.New(client.Config{
+			APIOrigin: srv.URL,
+			Credentials: &store.Credentials{
+				Origin:      srv.URL,
+				Address:     "tb-limit-fox@id.tokenbar.me",
+				MasterToken: "tbm_limit_secret",
+			},
+		})
+		if err != nil {
+			t.Fatalf("client.New: %v", err)
+		}
+		proxy := mcp.NewRemoteProxyServer(mcp.RemoteProxyConfig{
+			Client:  cli,
+			Version: "0.8.5-test",
+		})
+		if err := proxy.SyncRemoteTools(context.Background()); err == nil || !strings.Contains(err.Error(), "maximum pagination limit") {
+			t.Fatalf("expected maximum pagination limit error, got %v", err)
+		}
+	})
+}
+
+func TestRemoteProxyRegisterPersistenceFailureRemountsLocalAuthTools(t *testing.T) {
+	const jwtA = "eyJhbG..._A.sig"
+	const jwtB = "eyJhbG..._B.sig"
+	remoteTools := canonical24RemoteTools()[:2]
+	var logoutUnderB atomic.Int32
+
+	// Create credsPath as a directory DURING POST /register so preflight checks pass,
+	// POST /register switches cli.Address() in memory, and then SaveCredentials fails with EISDIR.
+	credsDir := t.TempDir()
+	credsPath := filepath.Join(credsDir, "credentials.json")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/login":
+			var req protocol.LoginRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			tok := jwtA
+			if req.Address == "tb-new-otter@id.tokenbar.me" {
+				tok = jwtB
+			}
+			_ = json.NewEncoder(w).Encode(protocol.LoginResponse{
+				Address:         req.Address,
+				JWT:             tok,
+				JWTExpiresEpoch: time.Now().Unix() + 3600,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/register":
+			_ = os.Mkdir(credsPath, 0o700)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.RegisterResponse{
+				Account:         protocol.AccountSummary{Address: "tb-new-otter@id.tokenbar.me", Type: "agent"},
+				Preset:          "standard",
+				MasterToken:     "tbm_new_otter_secret",
+				JWT:             jwtB,
+				JWTExpiresEpoch: time.Now().Unix() + 3600,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/logout":
+			if r.Header.Get("Authorization") == "Bearer "+jwtB {
+				logoutUnderB.Add(1)
+			}
+			_ = json.NewEncoder(w).Encode(protocol.LogoutResponse{
+				LoggedOut:    true,
+				TokenVersion: 2,
+				RevokedEpoch: time.Now().Unix(),
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/mcp":
+			var rpc struct {
+				ID any `json:"id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&rpc)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rpc.ID,
+				"result":  map[string]any{"tools": remoteTools},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cli, err := client.New(client.Config{
+		APIOrigin: srv.URL,
+		Credentials: &store.Credentials{
+			Origin:      srv.URL,
+			Address:     "tb-old-fox@id.tokenbar.me",
+			MasterToken: "tbm_old_fox_secret",
+		},
+	})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	proxy := mcp.NewRemoteProxyServer(mcp.RemoteProxyConfig{
+		Client:          cli,
+		CredentialsPath: credsPath,
+		Version:         "0.8.5-test",
+	})
+	session, _, cleanup := connectRemoteProxy(t, proxy, nil)
+	defer cleanup()
+	ctx := context.Background()
+
+	// First log out Account A so loggedOut=true before attempting registration.
+	outA, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name:      "tokenbar_logout",
+		Arguments: map[string]any{},
+	})
+	if err != nil || outA == nil || outA.IsError {
+		t.Fatalf("initial logout failed: err=%v res=%+v", err, outA)
+	}
+
+	// Register new account: remote POST /register succeeds and switches cli.Address(), then SaveCredentials fails.
+	regRes, regErr := session.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name:      "tokenbar_register",
+		Arguments: map[string]any{"force": true},
+	})
+	if regErr == nil && (regRes == nil || !regRes.IsError) {
+		t.Fatalf("expected tokenbar_register to fail on unwritable credentials path, got res=%+v", regRes)
+	}
+	if cli.Address() != "tb-new-otter@id.tokenbar.me" {
+		t.Fatalf("expected client address to have switched to new account, got %q", cli.Address())
+	}
+
+	// Local auth tools (tokenbar_logout, tokenbar_mint_otk) MUST be remounted for the new generation and loggedOut cleared.
+	outB, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name:      "tokenbar_logout",
+		Arguments: map[string]any{},
+	})
+	if err != nil || outB == nil || outB.IsError {
+		t.Fatalf("expected tokenbar_logout to succeed after persistence failure, got err=%v res=%+v", err, outB)
+	}
+	if logoutUnderB.Load() != 1 {
+		t.Fatalf("expected POST /logout under new account B JWT, got %d", logoutUnderB.Load())
+	}
+}

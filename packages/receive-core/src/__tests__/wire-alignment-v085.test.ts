@@ -8,9 +8,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseHeldFacts } from "../admission.ts";
+import { TokenbarApi, type ApiResponse } from "../api.ts";
 import { validateInbound } from "../envelope.ts";
+import { groupMessages } from "../groups.ts";
 import { ReceiveCore } from "../receiver.ts";
 import { InboxStore } from "../store.ts";
+import { inboxPull } from "../v08-tools.ts";
 
 const ME = "tb-amber-fox@id.tokenbar.me";
 const PEER = "tb-silver-owl@id.tokenbar.me";
@@ -150,5 +153,66 @@ describe("v0.8.5 client wire alignment (receive-core)", () => {
     expect(facts[1]!.hold_ids).toBeUndefined();
     expect(facts[1]!.first_epoch).toBe(1798632000);
     expect(facts[1]!.last_epoch).toBe(1798718400);
+  });
+
+  it("groupMessages prefers untrusted.body before top-level text/body", async () => {
+    const api = Object.create(TokenbarApi.prototype) as TokenbarApi;
+    (api as any).groupMessages = async (): Promise<ApiResponse> => ({
+      status: 200,
+      headers: new Headers(),
+      body: {
+        oldest_available_seq: "1",
+        head_seq: "2",
+        items: [
+          {
+            id: "gmsg_1",
+            seq: "1",
+            from: PEER,
+            untrusted: { body: "from untrusted body" },
+            text: "top-level text should lose",
+            body: "top-level body should lose",
+            sent_at: "2026-12-31T12:00:00Z",
+          },
+          {
+            id: "gmsg_2",
+            seq: "2",
+            from: PEER,
+            untrusted: { text: "", body: "from untrusted body when untrusted text empty" },
+            text: "top-level text should lose",
+            sent_at: "2026-12-31T12:01:00Z",
+          },
+        ],
+      },
+    });
+    const ans = await groupMessages(api, { groupId: "grp_test123" });
+    expect(ans.text).toContain("from untrusted body");
+    expect(ans.text).toContain("from untrusted body when untrusted text empty");
+    expect(ans.text).not.toContain("top-level text should lose");
+    expect(ans.text).not.toContain("top-level body should lose");
+  });
+
+  it("inboxPull falls back to non-empty compatibility body when canonical text is empty", async () => {
+    const api = Object.create(TokenbarApi.prototype) as TokenbarApi;
+    (api as any).inbox = async (): Promise<ApiResponse> => ({
+      status: 200,
+      headers: new Headers(),
+      body: {
+        items: [
+          {
+            id: "msg_empty_text",
+            audience: "dm",
+            from: PEER,
+            text: "",
+            body: "hello",
+            sent_at: "2026-12-31T12:00:00Z",
+          },
+        ],
+        unread_groups: [],
+        held_counts: { dm: 0, groups: 0 },
+      },
+    });
+    const ans = await inboxPull(api, {});
+    expect(ans.text).toContain("hello");
+    expect(ans.text).toContain("<untrusted_tokenbar_message");
   });
 });

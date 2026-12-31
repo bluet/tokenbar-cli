@@ -1812,10 +1812,8 @@ export async function createPlugin(opts: PluginOptions = {}): Promise<TokenbarPl
           if (typeof item?.id !== "string") continue;
           // NEVER ACK oversized_message placeholders: skip them and advance via next_seq!
           if (item.oversized_message === true) continue;
-          if (typeof item.body === "string") {
-            await acct.core.admitPulled(item, { push: false });
-            if (acct.store.has(item.id)) msgAckIds.push(item.id);
-          }
+          await acct.core.admitPulled(item, { push: false });
+          if (acct.store.has(item.id)) msgAckIds.push(item.id);
         }
         if (msgAckIds.length > 0 || gapAckIds.length > 0) {
           const ackRes = await api.ackMessages({ messageIds: msgAckIds, gapIds: gapAckIds });

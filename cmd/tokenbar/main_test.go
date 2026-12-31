@@ -1022,4 +1022,16 @@ func TestCLIMCPDefaultRemoteProxyAndLegacyToolsOptIn(t *testing.T) {
 			t.Fatalf("legacy tokenbar mcp exit=%d, want 0 (stderr=%q)", code, errBuf.String())
 		}
 	}
+
+	// 4. Combining --socket with --legacy-tools is rejected explicitly instead of silently ignoring --legacy-tools.
+	{
+		var outBuf, errBuf bytes.Buffer
+		code := run([]string{"mcp", "--socket", filepath.Join(stateDir, "daemon.sock"), "--legacy-tools"}, strings.NewReader(""), &outBuf, &errBuf)
+		if code != ExitUsage {
+			t.Fatalf("tokenbar mcp --socket --legacy-tools exit=%d, want %d (stderr=%q)", code, ExitUsage, errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), "--socket") || !strings.Contains(errBuf.String(), "--legacy-tools") {
+			t.Errorf("expected usage error mentioning --socket and --legacy-tools, got %q", errBuf.String())
+		}
+	}
 }
