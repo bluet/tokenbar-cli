@@ -257,13 +257,14 @@ try {
         throw "Installed tokenbar failed version verification (exit code $LASTEXITCODE)"
     }
 
-    # Best-effort, strictly non-clobbering short CLI aliases via zero-privilege .cmd shims.
+    # Best-effort, strictly non-clobbering short CLI alias via native NTFS hard link (`<alias>.exe`).
+    # Using a native executable hard link instead of a `.cmd` batch shim avoids `cmd.exe` argument
+    # splitting (`&` / `|` command injection, BatBadBut class) and requires zero admin privileges.
     $AliasSummary = New-Object System.Collections.Generic.List[string]
     if ($DisableAliases) {
         $AliasSummary.Add("disabled (TOKENBAR_NO_ALIAS=1)")
     } else {
-        $ShimMarker = "REM tokenbar-managed-alias"
-        $ShimContent = "@echo off`r`n$ShimMarker`r`n`"%~dp0tokenbar.exe`" %*`r`n"
+        $DestSha = (Get-FileHash -LiteralPath $DestExe -Algorithm SHA256).Hash.ToLowerInvariant()
         $SeenAliases = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
         $Candidates = @($Aliases -split '\s+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         foreach ($alias in $Candidates) {
@@ -278,10 +279,11 @@ try {
                 continue
             }
 
-            $AliasCmdPath = Join-Path $ResolvedInstallDir "$alias.cmd"
+            $AliasExePath = Join-Path $ResolvedInstallDir "$alias.exe"
             $ConflictPath = $null
             foreach ($otherPath in @(
-                (Join-Path $ResolvedInstallDir "$alias.exe"),
+                (Join-Path $ResolvedInstallDir "$alias.com"),
+                (Join-Path $ResolvedInstallDir "$alias.cmd"),
                 (Join-Path $ResolvedInstallDir "$alias.bat"),
                 (Join-Path $ResolvedInstallDir "$alias.ps1"),
                 (Join-Path $ResolvedInstallDir $alias)
@@ -296,18 +298,23 @@ try {
                 continue
             }
 
-            $existingAliasItem = Get-Item -LiteralPath $AliasCmdPath -Force -ErrorAction SilentlyContinue
+            $existingAliasItem = Get-Item -LiteralPath $AliasExePath -Force -ErrorAction SilentlyContinue
             if ($null -ne $existingAliasItem) {
                 $isReparse = (($existingAliasItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
                 if ($existingAliasItem.PSIsContainer -or $isReparse) {
-                    $AliasSummary.Add("skipped $alias (existing file at $AliasCmdPath)")
+                    $AliasSummary.Add("skipped $alias (existing file at $AliasExePath)")
                     continue
                 }
-                $existingContent = Get-Content -LiteralPath $AliasCmdPath -Raw -ErrorAction SilentlyContinue
-                if ($null -ne $existingContent -and ($existingContent -replace "`r`n", "`n") -eq ($ShimContent -replace "`r`n", "`n")) {
+                $existingSha = $null
+                try {
+                    $existingSha = (Get-FileHash -LiteralPath $AliasExePath -Algorithm SHA256).Hash.ToLowerInvariant()
+                } catch {
+                    $existingSha = $null
+                }
+                if ($null -ne $existingSha -and $existingSha -eq $DestSha) {
                     $AliasSummary.Add("linked $alias -> tokenbar.exe")
                 } else {
-                    $AliasSummary.Add("skipped $alias (existing file at $AliasCmdPath)")
+                    $AliasSummary.Add("skipped $alias (existing file at $AliasExePath)")
                 }
                 continue
             }
@@ -323,24 +330,12 @@ try {
                 continue
             }
 
-            $shimStream = $null
+            # CreateHardLink fails atomically if $AliasExePath already exists (non-clobbering).
             try {
-                $shimStream = [System.IO.File]::Open(
-                    $AliasCmdPath,
-                    [System.IO.FileMode]::CreateNew,
-                    [System.IO.FileAccess]::Write,
-                    [System.IO.FileShare]::None
-                )
-                $shimBytes = [System.Text.Encoding]::ASCII.GetBytes($ShimContent)
-                $shimStream.Write($shimBytes, 0, $shimBytes.Length)
-                $shimStream.Flush()
+                New-Item -ItemType HardLink -Path $AliasExePath -Target $DestExe -ErrorAction Stop | Out-Null
                 $AliasSummary.Add("linked $alias -> tokenbar.exe")
             } catch {
-                $AliasSummary.Add("skipped $alias (could not safely create shim)")
-            } finally {
-                if ($null -ne $shimStream) {
-                    $shimStream.Dispose()
-                }
+                $AliasSummary.Add("skipped $alias (could not safely create hard link)")
             }
         }
     }

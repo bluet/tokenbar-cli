@@ -175,7 +175,7 @@ jobs:
             $Sha = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
             [System.IO.File]::WriteAllText((Join-Path $DistDir "SHA256SUMS"), "$Sha  $Archive`n", [System.Text.Encoding]::ASCII)
 
-            # (a)-(b) Clean install: canonical tokenbar.exe + unclaimed short alias tbr.cmd ONLY
+            # (a)-(b) Clean install: canonical tokenbar.exe + native hard-linked short alias tbr.exe ONLY
             $BaseUri = ([System.Uri]$DistDir).AbsoluteUri
             $env:Path = $OrigPath
             $env:TOKENBAR_INSTALL_ALLOW_FILE = "1"
@@ -189,25 +189,35 @@ jobs:
               throw "Unexpected tokenbar.exe version output (exit=$LASTEXITCODE): $VerOut"
             }
 
-            $tbrShim = Join-Path $InstallDir "tbr.cmd"
-            if (-not (Test-Path -LiteralPath $tbrShim -PathType Leaf)) {
-              throw "Expected alias shim at $tbrShim"
+            $tbrExe = Join-Path $InstallDir "tbr.exe"
+            if (-not (Test-Path -LiteralPath $tbrExe -PathType Leaf)) {
+              throw "Expected native hard-linked alias at $tbrExe"
             }
-            $tbrOut = (& $tbrShim version) | Out-String
+            $tbrOut = (& $tbrExe version) | Out-String
             if ($LASTEXITCODE -ne 0 -or $tbrOut -notmatch [regex]::Escape("tokenbar $TestVer")) {
-              throw "Unexpected tbr.cmd version output (exit=$LASTEXITCODE): $tbrOut"
+              throw "Unexpected tbr.exe version output (exit=$LASTEXITCODE): $tbrOut"
             }
-            foreach ($unexpected in @("tkb.cmd", "tb.cmd")) {
+            # Verify BatBadBut immunity: `&` in an argument is NOT executed by cmd.exe!
+            $SentinelFile = Join-Path $TmpRoot "batbadbut-pwned.txt"
+            $PayloadArg = "x&echo_pwned>$SentinelFile"
+            $metaOut = (& $tbrExe $PayloadArg 2>&1) | Out-String
+            if (Test-Path -LiteralPath $SentinelFile) {
+              throw "Security failure: metacharacter argument executed via cmd.exe"
+            }
+            if ($metaOut -notmatch "x&echo_pwned") {
+              throw "Expected literal metacharacter argument to reach tokenbar.exe, got: $metaOut"
+            }
+            foreach ($unexpected in @("tbr.cmd", "tkb.exe", "tkb.cmd", "tb.exe", "tb.cmd")) {
               if (Test-Path -LiteralPath (Join-Path $InstallDir $unexpected)) {
                 throw "Unexpected extra alias created: $unexpected"
               }
             }
 
-            # (c) Idempotent re-run preserves own tbr.cmd cleanly
+            # (c) Idempotent re-run preserves own tbr.exe hard link cleanly
             & .\scripts\install.ps1 -Version $TestVer -BaseUrl $BaseUri -InstallDir $InstallDir
-            $tbrOut2 = (& $tbrShim version) | Out-String
+            $tbrOut2 = (& $tbrExe version) | Out-String
             if ($LASTEXITCODE -ne 0 -or $tbrOut2 -notmatch [regex]::Escape("tokenbar $TestVer")) {
-              throw "tbr.cmd failed after idempotent re-run: $tbrOut2"
+              throw "tbr.exe failed after idempotent re-run: $tbrOut2"
             }
 
             # (d) Non-clobbering positive control: foreign tbr.cmd on PATH is NOT overwritten or shadowed
@@ -217,8 +227,8 @@ jobs:
             [System.IO.File]::WriteAllText($ForeignTbr, "@echo off`r`necho FOREIGN_TBR_SENTINEL`r`n", [System.Text.Encoding]::ASCII)
             $env:Path = "$ForeignDir;$OrigPath"
             & .\scripts\install.ps1 -Version $TestVer -BaseUrl $BaseUri -InstallDir $ConflictDir
-            if (Test-Path -LiteralPath (Join-Path $ConflictDir "tbr.cmd")) {
-              throw "Non-clobbering violation: install.ps1 created tbr.cmd despite foreign tbr.cmd on PATH"
+            if (Test-Path -LiteralPath (Join-Path $ConflictDir "tbr.exe")) {
+              throw "Non-clobbering violation: install.ps1 created tbr.exe despite foreign tbr.cmd on PATH"
             }
             $env:Path = "$ConflictDir;$ForeignDir;$OrigPath"
             $resolvedTbr = (& tbr) | Out-String
@@ -234,8 +244,8 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $noAliasVer -notmatch [regex]::Escape("tokenbar $TestVer")) {
               throw "tokenbar.exe failed with TOKENBAR_NO_ALIAS=1: $noAliasVer"
             }
-            if (Test-Path -LiteralPath (Join-Path $NoAliasDir "tbr.cmd")) {
-              throw "TOKENBAR_NO_ALIAS=1 violation: tbr.cmd should not exist"
+            if (Test-Path -LiteralPath (Join-Path $NoAliasDir "tbr.exe")) {
+              throw "TOKENBAR_NO_ALIAS=1 violation: tbr.exe should not exist"
             }
           } finally {
             $env:Path = $OrigPath
