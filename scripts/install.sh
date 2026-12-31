@@ -1,6 +1,7 @@
 #!/bin/sh
 # One-line installer for Tokenbar CLI (`tokenbar`).
 # Usage:
+#   curl -fsSL https://tokenbar.me/install.sh | sh
 #   curl -fsSL https://raw.githubusercontent.com/bluet/tokenbar-cli/main/scripts/install.sh | sh
 #
 # Environment overrides:
@@ -9,6 +10,8 @@
 #   TOKENBAR_INSTALL_DIR         Destination directory (default: $HOME/.local/bin)
 #   TOKENBAR_BASE_URL            Custom release download base URL (HTTPS only unless TOKENBAR_INSTALL_ALLOW_FILE=1)
 #   TOKENBAR_INSTALL_ALLOW_FILE  Set to 1 to allow file:// TOKENBAR_BASE_URL for local offline verification
+#   TOKENBAR_ALIASES             Space-separated short aliases to best-effort link (default: "tbr tkb tb")
+#   TOKENBAR_NO_ALIAS            Set to 1 to disable creating short aliases
 set -eu
 
 REPO="${TOKENBAR_REPO:-bluet/tokenbar-cli}"
@@ -16,6 +19,8 @@ VERSION="${TOKENBAR_VERSION:-0.8.6}"
 VERSION="${VERSION#v}"
 INSTALL_DIR="${TOKENBAR_INSTALL_DIR:-${HOME}/.local/bin}"
 ALLOW_FILE="${TOKENBAR_INSTALL_ALLOW_FILE:-0}"
+ALIASES="${TOKENBAR_ALIASES:-tbr tkb tb}"
+NO_ALIAS="${TOKENBAR_NO_ALIAS:-0}"
 
 # Validate REPO and VERSION strictly before constructing URLs or filenames.
 if ! printf '%s\n' "${REPO}" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
@@ -186,7 +191,84 @@ mkdir -p "${INSTALL_DIR}"
 chmod 0755 "${EXTRACTED}"
 mv -f "${EXTRACTED}" "${INSTALL_DIR}/tokenbar"
 
+RESOLVED_INSTALL_DIR="$(cd "${INSTALL_DIR}" && pwd -P)"
+
+is_own_alias_symlink() {
+  ap="$1"
+  [ -L "${ap}" ] || return 1
+  lt="$(readlink "${ap}" 2>/dev/null || true)"
+  case "${lt}" in
+    tokenbar|./tokenbar|"${INSTALL_DIR}/tokenbar"|"${RESOLVED_INSTALL_DIR}/tokenbar")
+      return 0
+      ;;
+  esac
+  if [ -e "${ap}" ] && [ -n "${lt}" ]; then
+    target_dir="$(cd "$(dirname -- "${ap}")" && cd "$(dirname -- "${lt}")" 2>/dev/null && pwd -P || true)"
+    target_base="$(basename -- "${lt}")"
+    if [ -n "${target_dir}" ] && [ "${target_dir}/${target_base}" = "${RESOLVED_INSTALL_DIR}/tokenbar" ]; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+append_alias_note() {
+  note="$1"
+  if [ -z "${ALIAS_SUMMARY}" ]; then
+    ALIAS_SUMMARY="${note}"
+  else
+    ALIAS_SUMMARY="${ALIAS_SUMMARY}, ${note}"
+  fi
+}
+
+ALIAS_SUMMARY=""
+if [ "${NO_ALIAS}" = "1" ]; then
+  ALIAS_SUMMARY="disabled (TOKENBAR_NO_ALIAS=1)"
+else
+  SEEN_ALIASES=" "
+  set -f
+  for name in ${ALIASES}; do
+    case "${SEEN_ALIASES}" in
+      *" ${name} "*) continue ;;
+    esac
+    SEEN_ALIASES="${SEEN_ALIASES}${name} "
+
+    if [ "${name}" = "tokenbar" ]; then
+      continue
+    fi
+    if ! printf '%s\n' "${name}" | grep -Eq '^[a-z0-9][a-z0-9_-]*$'; then
+      append_alias_note "skipped ${name} (invalid alias name)"
+      continue
+    fi
+
+    alias_path="${INSTALL_DIR}/${name}"
+    if [ -e "${alias_path}" ] || [ -L "${alias_path}" ]; then
+      if is_own_alias_symlink "${alias_path}"; then
+        current_target="$(readlink "${alias_path}" 2>/dev/null || true)"
+        if [ "${current_target}" != "tokenbar" ]; then
+          ln -sf -- tokenbar "${alias_path}"
+        fi
+        append_alias_note "linked ${name} -> tokenbar"
+      else
+        append_alias_note "skipped ${name} (existing file at ${alias_path})"
+      fi
+    else
+      existing_cmd="$(command -v "${name}" 2>/dev/null || true)"
+      if [ -n "${existing_cmd}" ]; then
+        append_alias_note "skipped ${name} (already provided by ${existing_cmd})"
+      else
+        ln -s -- tokenbar "${alias_path}"
+        append_alias_note "linked ${name} -> tokenbar"
+      fi
+    fi
+  done
+  set +f
+fi
+
 echo "Installed: $("${INSTALL_DIR}/tokenbar" version)"
+if [ -n "${ALIAS_SUMMARY}" ]; then
+  echo "Aliases: ${ALIAS_SUMMARY}"
+fi
 case ":${PATH}:" in
   *":${INSTALL_DIR}:"*) ;;
   *)

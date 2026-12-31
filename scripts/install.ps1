@@ -1,5 +1,6 @@
 # One-line installer for Tokenbar CLI (`tokenbar.exe`) on Windows.
 # Usage:
+#   irm https://tokenbar.me/install.ps1 | iex
 #   irm https://raw.githubusercontent.com/bluet/tokenbar-cli/main/scripts/install.ps1 | iex
 #
 # Parameters / environment overrides:
@@ -7,6 +8,8 @@
 #   -Repo / TOKENBAR_REPO               GitHub owner/repo (default: bluet/tokenbar-cli)
 #   -InstallDir / TOKENBAR_INSTALL_DIR  Destination directory (default: $env:LOCALAPPDATA\Tokenbar\bin)
 #   -BaseUrl / TOKENBAR_BASE_URL        Custom release download base URL (HTTPS only unless TOKENBAR_INSTALL_ALLOW_FILE=1)
+#   -Aliases / TOKENBAR_ALIASES         Space-separated short aliases to best-effort shim (default: "tbr tkb tb")
+#   -NoAlias / TOKENBAR_NO_ALIAS        Set to 1 (or pass -NoAlias) to disable creating short aliases
 #   TOKENBAR_INSTALL_ALLOW_FILE         Set to 1 to allow file:// BaseUrl for local offline verification
 
 [CmdletBinding()]
@@ -14,7 +17,9 @@ param(
     [string]$Version = "0.8.6",
     [string]$InstallDir = "",
     [string]$Repo = "bluet/tokenbar-cli",
-    [string]$BaseUrl = ""
+    [string]$BaseUrl = "",
+    [string]$Aliases = "",
+    [switch]$NoAlias
 )
 
 Set-StrictMode -Version Latest
@@ -48,6 +53,14 @@ if (-not $PSBoundParameters.ContainsKey("InstallDir") -or [string]::IsNullOrWhit
 
 $AllowFile = ($env:TOKENBAR_INSTALL_ALLOW_FILE -eq "1")
 $Version = $Version -replace '^v', ''
+if (-not $PSBoundParameters.ContainsKey("Aliases") -or [string]::IsNullOrWhiteSpace($Aliases)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:TOKENBAR_ALIASES)) {
+        $Aliases = $env:TOKENBAR_ALIASES
+    } else {
+        $Aliases = "tbr tkb tb"
+    }
+}
+$DisableAliases = $NoAlias.IsPresent -or ($env:TOKENBAR_NO_ALIAS -eq "1")
 
 # Validate Repo and Version strictly before constructing URLs or filenames.
 if ($Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
@@ -237,10 +250,83 @@ try {
 
     Copy-Item -LiteralPath $ExtractedExe -Destination $DestExe -Force
 
-    # Verify the installed binary works BEFORE modifying persistent User PATH (PS 5.1 does not throw on non-zero exit).
+    # Verify the installed binary works BEFORE installing aliases or modifying persistent User PATH
+    # (PS 5.1 does not throw on non-zero exit).
     $InstalledVersion = & $DestExe version
     if ($LASTEXITCODE -ne 0) {
         throw "Installed tokenbar failed version verification (exit code $LASTEXITCODE)"
+    }
+
+    # Best-effort, strictly non-clobbering short CLI aliases via zero-privilege .cmd shims.
+    $AliasSummary = New-Object System.Collections.Generic.List[string]
+    if ($DisableAliases) {
+        $AliasSummary.Add("disabled (TOKENBAR_NO_ALIAS=1)")
+    } else {
+        $ShimMarker = "REM tokenbar-managed-alias"
+        $ShimContent = "@echo off`r`n$ShimMarker`r`n`"%~dp0tokenbar.exe`" %*`r`n"
+        $SeenAliases = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $Candidates = @($Aliases -split '\s+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        foreach ($alias in $Candidates) {
+            if (-not $SeenAliases.Add($alias)) {
+                continue
+            }
+            if ($alias -eq "tokenbar") {
+                continue
+            }
+            if ($alias -cnotmatch '^[a-z0-9][a-z0-9_-]*$') {
+                $AliasSummary.Add("skipped $alias (invalid alias name)")
+                continue
+            }
+
+            $AliasCmdPath = Join-Path $ResolvedInstallDir "$alias.cmd"
+            $ConflictPath = $null
+            foreach ($otherPath in @(
+                (Join-Path $ResolvedInstallDir "$alias.exe"),
+                (Join-Path $ResolvedInstallDir "$alias.bat"),
+                (Join-Path $ResolvedInstallDir "$alias.ps1"),
+                (Join-Path $ResolvedInstallDir $alias)
+            )) {
+                if ($null -ne (Get-Item -LiteralPath $otherPath -Force -ErrorAction SilentlyContinue)) {
+                    $ConflictPath = $otherPath
+                    break
+                }
+            }
+            if ($null -ne $ConflictPath) {
+                $AliasSummary.Add("skipped $alias (existing file at $ConflictPath)")
+                continue
+            }
+
+            $existingAliasItem = Get-Item -LiteralPath $AliasCmdPath -Force -ErrorAction SilentlyContinue
+            if ($null -ne $existingAliasItem) {
+                $isReparse = (($existingAliasItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+                if ($existingAliasItem.PSIsContainer -or $isReparse) {
+                    $AliasSummary.Add("skipped $alias (existing file at $AliasCmdPath)")
+                    continue
+                }
+                $existingContent = Get-Content -LiteralPath $AliasCmdPath -Raw -ErrorAction SilentlyContinue
+                if (-not [string]::IsNullOrEmpty($existingContent) -and $existingContent -match '(?m)^REM tokenbar-managed-alias\r?$') {
+                    [System.IO.File]::WriteAllText($AliasCmdPath, $ShimContent, [System.Text.Encoding]::ASCII)
+                    $AliasSummary.Add("linked $alias -> tokenbar.exe")
+                } else {
+                    $AliasSummary.Add("skipped $alias (existing file at $AliasCmdPath)")
+                }
+                continue
+            }
+
+            $existingCmds = @(Get-Command -Name $alias -CommandType Application,ExternalScript,Cmdlet,Function -ErrorAction SilentlyContinue)
+            if ($existingCmds.Count -gt 0) {
+                $provider = if (-not [string]::IsNullOrEmpty($existingCmds[0].Source)) {
+                    $existingCmds[0].Source
+                } else {
+                    $existingCmds[0].Name
+                }
+                $AliasSummary.Add("skipped $alias (already provided by $provider)")
+                continue
+            }
+
+            [System.IO.File]::WriteAllText($AliasCmdPath, $ShimContent, [System.Text.Encoding]::ASCII)
+            $AliasSummary.Add("linked $alias -> tokenbar.exe")
+        }
     }
 
     $NormalizedInstallDir = $ResolvedInstallDir
@@ -299,6 +385,9 @@ try {
     }
 
     Write-Host "Installed: $InstalledVersion"
+    if ($AliasSummary.Count -gt 0) {
+        Write-Host ("Aliases: " + ($AliasSummary -join ", "))
+    }
 } finally {
     if (Test-Path -LiteralPath $TmpDir) {
         Remove-Item -LiteralPath $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
