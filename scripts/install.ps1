@@ -199,11 +199,47 @@ try {
         throw "Extracted 'tokenbar.exe' is a symlink or reparse point"
     }
 
-    New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-    $DestExe = Join-Path $InstallDir "tokenbar.exe"
+    if (Test-Path -LiteralPath $InstallDir) {
+        $ExistingDir = Get-Item -LiteralPath $InstallDir -Force
+        if (($ExistingDir.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refused symlink or reparse point at InstallDir: $InstallDir"
+        }
+        if (-not $ExistingDir.PSIsContainer) {
+            throw "InstallDir exists and is not a directory: $InstallDir"
+        }
+    } else {
+        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+    }
+
+    $ResolvedInstallDir = (Resolve-Path -LiteralPath $InstallDir).ProviderPath.TrimEnd('\', '/')
+    $ResolvedDirItem = Get-Item -LiteralPath $ResolvedInstallDir -Force
+    if (($ResolvedDirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refused symlink or reparse point at resolved InstallDir: $ResolvedInstallDir"
+    }
+    if ($ResolvedInstallDir.Contains(';')) {
+        throw "InstallDir must not contain semicolons: $ResolvedInstallDir"
+    }
+
+    $DestExe = Join-Path $ResolvedInstallDir "tokenbar.exe"
+    if (Test-Path -LiteralPath $DestExe) {
+        $ExistingDest = Get-Item -LiteralPath $DestExe -Force
+        if (($ExistingDest.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refused symlink or reparse point at destination binary: $DestExe"
+        }
+        if ($ExistingDest.PSIsContainer) {
+            throw "Destination binary path is a directory: $DestExe"
+        }
+    }
+
     Copy-Item -LiteralPath $ExtractedExe -Destination $DestExe -Force
 
-    $NormalizedInstallDir = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\', '/')
+    # Verify the installed binary works BEFORE modifying persistent User PATH (PS 5.1 does not throw on non-zero exit).
+    $InstalledVersion = & $DestExe version
+    if ($LASTEXITCODE -ne 0) {
+        throw "Installed tokenbar failed version verification (exit code $LASTEXITCODE)"
+    }
+
+    $NormalizedInstallDir = $ResolvedInstallDir
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
     $UserEntries = @()
     if (-not [string]::IsNullOrEmpty($UserPath)) {
@@ -251,7 +287,6 @@ try {
         }
     }
 
-    $InstalledVersion = (& $DestExe version)
     Write-Host "Installed: $InstalledVersion"
 } finally {
     if (Test-Path -LiteralPath $TmpDir) {

@@ -148,11 +148,8 @@ with zipfile.ZipFile(out_archive, "w", compression=zipfile.ZIP_DEFLATED, compres
         zi.external_attr = (0o100000 | mode) << 16
         zf.writestr(zi, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
 PY
-  elif command -v zip >/dev/null 2>&1; then
-    rm -f "${out_archive}"
-    (cd "${stage_dir}" && zip -q -X -9 "${out_archive}" LICENSE README.md tokenbar.exe)
   else
-    echo "error: neither python3 nor zip is available to build ${out_archive}" >&2
+    echo "error: python3 is required to build deterministic archive ${out_archive}" >&2
     exit 1
   fi
 }
