@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1017,6 +1018,9 @@ func TestMCPOfficialSDKClientDirectBackendAll44Tools(t *testing.T) {
 }
 
 func TestMCPOfficialSDKClientIPCBackendAll44Tools(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket daemon IPC is Unix-only")
+	}
 	c, st, ackedIDs, ackMu := setupMCPServers(t)
 
 	dir, err := os.MkdirTemp("/tmp", "tbmcp-*")

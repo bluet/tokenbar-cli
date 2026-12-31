@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -618,7 +619,7 @@ func TestRemoteProxyColdStartRegisterDynamicToolsAndLogout(t *testing.T) {
 		t.Fatalf("expected NotifyReload called once, got %d", reloaded.Load())
 	}
 	st, err := os.Stat(credsPath)
-	if err != nil || st.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 		t.Fatalf("credentials.json mode = %o (err=%v), want 0600", st.Mode().Perm(), err)
 	}
 

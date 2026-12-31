@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -35,7 +36,7 @@ func TestCredentialsPermissionsAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat dir: %v", err)
 	}
-	if dirInfo.Mode().Perm() != 0o700 {
+	if runtime.GOOS != "windows" && dirInfo.Mode().Perm() != 0o700 {
 		t.Errorf("dir perm = %o, want 0700", dirInfo.Mode().Perm())
 	}
 
@@ -43,7 +44,7 @@ func TestCredentialsPermissionsAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat file: %v", err)
 	}
-	if fileInfo.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && fileInfo.Mode().Perm() != 0o600 {
 		t.Errorf("credentials file perm = %o, want 0600", fileInfo.Mode().Perm())
 	}
 
@@ -224,11 +225,13 @@ func TestSQLiteStoreDurabilityPragmasDedupeAndPermissions(t *testing.T) {
 	}
 
 	// Verify 0700 dir and 0600 SQLite DB file.
-	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
-		t.Errorf("store dir perm = %o (err=%v), want 0700", info.Mode().Perm(), err)
-	}
-	if info, err := os.Stat(st.DBPath()); err != nil || info.Mode().Perm() != 0o600 {
-		t.Errorf("state.db perm = %o (err=%v), want 0600", info.Mode().Perm(), err)
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+			t.Errorf("store dir perm = %o (err=%v), want 0700", info.Mode().Perm(), err)
+		}
+		if info, err := os.Stat(st.DBPath()); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("state.db perm = %o (err=%v), want 0600", info.Mode().Perm(), err)
+		}
 	}
 	if err := st.Close(); err != nil {
 		t.Fatalf("Close: %v", err)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cross-platform deterministic release build script for Tokenbar CLI (`tokenbar`).
-# Produces static CGO_ENABLED=0 archives for darwin/linux x arm64/amd64 + SHA256SUMS.
+# Produces static CGO_ENABLED=0 archives for darwin/linux/windows x arm64/amd64 + SHA256SUMS.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -57,6 +57,8 @@ TARGETS=(
   "darwin amd64"
   "linux arm64"
   "linux amd64"
+  "windows arm64"
+  "windows amd64"
 )
 
 LDFLAGS="-s -w -X main.binaryVersion=${VERSION} -X main.buildCommit=${COMMIT} -X main.buildDate=${BUILD_DATE}"
@@ -117,25 +119,73 @@ PY
   fi
 }
 
+create_deterministic_zip() {
+  local stage_dir="$1"
+  local out_archive="$2"
+  local epoch="$3"
+
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "${stage_dir}" "${out_archive}" "${epoch}" <<'PY'
+import datetime
+import os
+import sys
+import zipfile
+
+stage_dir, out_archive, epoch = sys.argv[1], sys.argv[2], int(sys.argv[3])
+# ZIP DOS timestamps support 1980-01-01 00:00:00 UTC .. 2107-12-31 23:59:58 UTC.
+dt = datetime.datetime.fromtimestamp(min(max(epoch, 315532800), 4354819198), tz=datetime.timezone.utc)
+date_time = (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
+members = [("LICENSE", 0o644), ("README.md", 0o644), ("tokenbar.exe", 0o755)]
+
+with zipfile.ZipFile(out_archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+    for name, mode in sorted(members, key=lambda item: item[0]):
+        full = os.path.join(stage_dir, name)
+        with open(full, "rb") as src:
+            data = src.read()
+        zi = zipfile.ZipInfo(filename=name, date_time=date_time)
+        zi.compress_type = zipfile.ZIP_DEFLATED
+        zi.create_system = 3
+        zi.external_attr = (0o100000 | mode) << 16
+        zf.writestr(zi, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+PY
+  else
+    echo "error: python3 is required to build deterministic archive ${out_archive}" >&2
+    exit 1
+  fi
+}
+
 echo "Building tokenbar v${VERSION} (commit=${COMMIT}, date=${BUILD_DATE}) into ${OUT_DIR}"
 
 ARCHIVES=()
 for target in "${TARGETS[@]}"; do
   read -r GOOS GOARCH <<<"${target}"
-  ARCHIVE="tokenbar_${VERSION}_${GOOS}_${GOARCH}.tar.gz"
   STAGE_DIR="${STAGING_ROOT}/${GOOS}_${GOARCH}"
   mkdir -p "${STAGE_DIR}"
+
+  BIN_NAME="tokenbar"
+  if [ "${GOOS}" = "windows" ]; then
+    BIN_NAME="tokenbar.exe"
+    ARCHIVE="tokenbar_${VERSION}_${GOOS}_${GOARCH}.zip"
+  else
+    ARCHIVE="tokenbar_${VERSION}_${GOOS}_${GOARCH}.tar.gz"
+  fi
 
   echo "  -> ${GOOS}/${GOARCH} (CGO_ENABLED=0)"
   CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
     go build -trimpath -buildvcs=false -ldflags="${LDFLAGS}" \
-    -o "${STAGE_DIR}/tokenbar" ./cmd/tokenbar
+    -o "${STAGE_DIR}/${BIN_NAME}" ./cmd/tokenbar
 
-  chmod 0755 "${STAGE_DIR}/tokenbar"
+  chmod 0755 "${STAGE_DIR}/${BIN_NAME}"
   cp "${ROOT_DIR}/README.md" "${STAGE_DIR}/README.md"
   chmod 0644 "${STAGE_DIR}/README.md"
 
-  create_deterministic_targz "${STAGE_DIR}" "${OUT_DIR}/${ARCHIVE}" "${ARCHIVE_EPOCH}"
+  if [ "${GOOS}" = "windows" ]; then
+    cp "${ROOT_DIR}/LICENSE" "${STAGE_DIR}/LICENSE"
+    chmod 0644 "${STAGE_DIR}/LICENSE"
+    create_deterministic_zip "${STAGE_DIR}" "${OUT_DIR}/${ARCHIVE}" "${ARCHIVE_EPOCH}"
+  else
+    create_deterministic_targz "${STAGE_DIR}" "${OUT_DIR}/${ARCHIVE}" "${ARCHIVE_EPOCH}"
+  fi
   ARCHIVES+=("${ARCHIVE}")
 done
 

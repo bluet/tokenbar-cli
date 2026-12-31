@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -793,6 +794,7 @@ func TestBarTableSearchHistoryAckAutoResolveAndBeerWho(t *testing.T) {
 func TestProfileManagementDestructiveYesAndOTKOutputFile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("TOKENBAR_STATE_DIR", "")
 	t.Setenv("TOKENBAR_PROFILE", "")
 	t.Setenv("TOKENBAR_CREDENTIALS", "")
@@ -870,7 +872,7 @@ func TestProfileManagementDestructiveYesAndOTKOutputFile(t *testing.T) {
 			t.Fatalf("otk mint --output leaked OTK to stdout: %q", stdout.String())
 		}
 		st, err := os.Stat(otkFile)
-		if err != nil || st.Mode().Perm() != 0o600 {
+		if err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 			t.Fatalf("otk output perm=%v err=%v, want 0600", st, err)
 		}
 		raw, _ := os.ReadFile(otkFile)

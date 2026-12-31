@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -215,7 +216,7 @@ func TestMCPFreshInstallRegisterAndOverwriteGuard(t *testing.T) {
 	if len(matches) != 1 {
 		t.Fatalf("expected 1 .bak.<ts> backup file, got %v", matches)
 	}
-	if st, err := os.Stat(matches[0]); err != nil || st.Mode().Perm() != 0o600 {
+	if st, err := os.Stat(matches[0]); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 		t.Fatalf("backup file perm = %o (err=%v), want 0600", st.Mode().Perm(), err)
 	}
 	bakCreds, err := store.LoadCredentials(matches[0])

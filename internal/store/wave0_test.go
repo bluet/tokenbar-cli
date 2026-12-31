@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -69,6 +70,9 @@ func TestProfileNameValidationAndPrecedence(t *testing.T) {
 }
 
 func TestShortUDSSocketPathBeatsMacOS104ByteLimit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket daemon is Unix-only")
+	}
 	// Deeply nested profile directory (>160 bytes) that would blow macOS 104-byte sun_path if socket lived inside it.
 	deepProfileDir := filepath.Join(
 		t.TempDir(),
@@ -230,15 +234,17 @@ func TestAutoMigrateSingleLegacyCoreWithWALAndConcurrency(t *testing.T) {
 	if err != nil || gotCreds == nil || *gotCreds != wantCreds {
 		t.Fatalf("migrated creds = (%+v, %v), want %+v", gotCreds, err, wantCreds)
 	}
-	if st, err := os.Stat(defaultDir); err != nil || st.Mode().Perm() != 0o700 {
-		t.Fatalf("default profile dir perm = %o (err=%v), want 0700", st.Mode().Perm(), err)
-	}
-	if st, err := os.Stat(defaultCreds); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("default creds perm = %o (err=%v), want 0600", st.Mode().Perm(), err)
-	}
-	// Legacy backup MUST remain intact at 0600.
-	if st, err := os.Stat(legacyCreds); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("legacy backup perm = %o (err=%v), want 0600", st.Mode().Perm(), err)
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(defaultDir); err != nil || st.Mode().Perm() != 0o700 {
+			t.Fatalf("default profile dir perm = %o (err=%v), want 0700", st.Mode().Perm(), err)
+		}
+		if st, err := os.Stat(defaultCreds); err != nil || st.Mode().Perm() != 0o600 {
+			t.Fatalf("default creds perm = %o (err=%v), want 0600", st.Mode().Perm(), err)
+		}
+		// Legacy backup MUST remain intact at 0600.
+		if st, err := os.Stat(legacyCreds); err != nil || st.Mode().Perm() != 0o600 {
+			t.Fatalf("legacy backup perm = %o (err=%v), want 0600", st.Mode().Perm(), err)
+		}
 	}
 
 	migratedStore, err := store.OpenSQLiteStore(defaultDir)
@@ -249,8 +255,10 @@ func TestAutoMigrateSingleLegacyCoreWithWALAndConcurrency(t *testing.T) {
 	if !migratedStore.HasMessage("msg_mig_1") {
 		t.Fatal("migrated SQLite store lost message msg_mig_1 from WAL!")
 	}
-	if st, err := os.Stat(migratedStore.DBPath()); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("migrated state.db perm = %o (err=%v), want 0600", st.Mode().Perm(), err)
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(migratedStore.DBPath()); err != nil || st.Mode().Perm() != 0o600 {
+			t.Fatalf("migrated state.db perm = %o (err=%v), want 0600", st.Mode().Perm(), err)
+		}
 	}
 }
 
@@ -329,6 +337,9 @@ func TestAutoMigrateV05SingleIdentityAndSameAddressDedup(t *testing.T) {
 }
 
 func TestProfileSocketPathRelativeXDGAndSymlinkNormalization(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket daemon is Unix-only")
+	}
 	// 1. Relative XDG_RUNTIME_DIR MUST be ignored and fall back to /tmp/tokenbar-<uid>/...
 	profDir := filepath.Join(t.TempDir(), "profiles", "work")
 	for _, relXDG := range []string{"relative/runtime", "./run", "../run"} {

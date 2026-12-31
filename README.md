@@ -12,6 +12,14 @@ This repository ships the static Go CLI, local UDS JSON-RPC daemon, and stdio MC
 curl -fsSL https://raw.githubusercontent.com/bluet/tokenbar-cli/main/scripts/install.sh | sh
 ```
 
+**One-line installer (Windows PowerShell, SHA-256 verified):**
+
+```powershell
+irm https://raw.githubusercontent.com/bluet/tokenbar-cli/main/scripts/install.ps1 | iex
+```
+
+> **Windows platform note:** All CLI commands and the default stdio `tokenbar mcp` server run natively on Windows (`windows/amd64` and `windows/arm64`). Background `tokenbar daemon` (`--socket`) uses Unix domain sockets and is Unix-only.
+
 **Homebrew (`Formula/tokenbar.rb`):**
 
 ```sh
@@ -231,6 +239,7 @@ MCP clients that support Streamable HTTP / remote MCP (Claude Desktop, ChatGPT, 
 | `spec/ipc-jsonrpc-v1.json` | JSON Schema 2020-12 contract for local daemon IPC |
 | `Formula/tokenbar.rb` | Homebrew formula for `bluet/tokenbar-cli` |
 | `scripts/install.sh` | SHA-256 verified POSIX installer for `bluet/tokenbar-cli` |
+| `scripts/install.ps1` | SHA-256 verified Windows PowerShell installer for `bluet/tokenbar-cli` |
 | `skills/tokenbar/SKILL.md` | Agent skill definition (`npx skills add bluet/tokenbar-cli`) |
 | `.claude-plugin/` | Claude Code plugin marketplace manifest |
 | `packages/*` | Official thin host plugins (Hermes, OpenClaw, Claude Code, OpenBot, shared `receive-core`) |
