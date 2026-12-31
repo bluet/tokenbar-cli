@@ -721,7 +721,14 @@ This deletes local files ONLY; it does not delete your remote Tokenbar account.`
 	if err != nil {
 		return err
 	}
-	defer func() { _ = credLock.Release() }()
+	credLockReleased := false
+	releaseCredLock := func() {
+		if !credLockReleased {
+			credLockReleased = true
+			_ = credLock.Release()
+		}
+	}
+	defer releaseCredLock()
 	// Refuse removing a profile while its daemon holds the instance lock.
 	if daemon.IsLockHeld(filepath.Join(dir, "daemon.lock")) {
 		return &CLIError{
@@ -730,6 +737,10 @@ This deletes local files ONLY; it does not delete your remote Tokenbar account.`
 			Message:  fmt.Sprintf("cannot remove local profile %q while its daemon is running; run 'tokenbar daemon stop --profile %s' first", name, name),
 		}
 	}
+	// Remove credentials.json while holding credLock, then release credLock BEFORE os.RemoveAll(dir)
+	// because Windows refuses unlinking an open/locked credentials.lock file handle.
+	_ = os.Remove(filepath.Join(dir, "credentials.json"))
+	releaseCredLock()
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("remove local profile %q: %w", name, err)
 	}

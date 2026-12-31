@@ -211,7 +211,11 @@ try {
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     }
 
-    $ResolvedInstallDir = (Resolve-Path -LiteralPath $InstallDir).ProviderPath.TrimEnd('\', '/')
+    $PathSeparators = [char[]]@('\', '/')
+    $ResolvedInstallDir = (Resolve-Path -LiteralPath $InstallDir).ProviderPath
+    if ($ResolvedInstallDir -notmatch '^[A-Za-z]:\\$') {
+        $ResolvedInstallDir = $ResolvedInstallDir.TrimEnd($PathSeparators)
+    }
     $ResolvedDirItem = Get-Item -LiteralPath $ResolvedInstallDir -Force
     if (($ResolvedDirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
         throw "Refused symlink or reparse point at resolved InstallDir: $ResolvedInstallDir"
@@ -249,9 +253,12 @@ try {
     foreach ($entry in $UserEntries) {
         $candidate = $entry.Trim()
         try {
-            $norm = [System.IO.Path]::GetFullPath($candidate).TrimEnd('\', '/')
+            $norm = [System.IO.Path]::GetFullPath($candidate)
         } catch {
-            $norm = $candidate.TrimEnd('\', '/')
+            $norm = $candidate
+        }
+        if ($norm -notmatch '^[A-Za-z]:\\$') {
+            $norm = $norm.TrimEnd($PathSeparators)
         }
         if ($norm.Equals($NormalizedInstallDir, [System.StringComparison]::OrdinalIgnoreCase)) {
             $AlreadyInUserPath = $true
@@ -274,7 +281,11 @@ try {
     }
     $InProcPath = $false
     foreach ($entry in $ProcEntries) {
-        if ($entry.Trim().TrimEnd('\', '/').Equals($NormalizedInstallDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $procNorm = $entry.Trim()
+        if ($procNorm -notmatch '^[A-Za-z]:\\$') {
+            $procNorm = $procNorm.TrimEnd($PathSeparators)
+        }
+        if ($procNorm.Equals($NormalizedInstallDir, [System.StringComparison]::OrdinalIgnoreCase)) {
             $InProcPath = $true
             break
         }

@@ -132,8 +132,8 @@ import sys
 import zipfile
 
 stage_dir, out_archive, epoch = sys.argv[1], sys.argv[2], int(sys.argv[3])
-# ZIP DOS timestamps begin at 1980-01-01 00:00:00 UTC.
-dt = datetime.datetime.fromtimestamp(max(epoch, 315532800), tz=datetime.timezone.utc)
+# ZIP DOS timestamps support 1980-01-01 00:00:00 UTC .. 2107-12-31 23:59:58 UTC.
+dt = datetime.datetime.fromtimestamp(min(max(epoch, 315532800), 4354819198), tz=datetime.timezone.utc)
 date_time = (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
 members = [("LICENSE", 0o644), ("README.md", 0o644), ("tokenbar.exe", 0o755)]
 

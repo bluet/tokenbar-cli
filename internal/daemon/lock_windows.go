@@ -19,8 +19,8 @@ func flockExclusiveNonBlocking(f *os.File) error {
 		windows.Handle(f.Fd()),
 		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
 		0,
-		1,
-		0,
+		0xFFFFFFFF,
+		0xFFFFFFFF,
 		&ol,
 	)
 	runtime.KeepAlive(f)
@@ -35,6 +35,6 @@ func flockUnlock(f *os.File) {
 		return
 	}
 	var ol windows.Overlapped
-	_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &ol)
+	_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 0xFFFFFFFF, 0xFFFFFFFF, &ol)
 	runtime.KeepAlive(f)
 }
