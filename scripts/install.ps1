@@ -1,11 +1,11 @@
 # One-line installer for Tokenbar CLI (`tokenbar.exe`) on Windows.
 # Usage:
 #   irm https://tokenbar.me/install.ps1 | iex
-#   irm https://raw.githubusercontent.com/bluet/tokenbar-cli/main/scripts/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/tokenbar-me/cli/main/scripts/install.ps1 | iex
 #
 # Parameters / environment overrides:
 #   -Version / TOKENBAR_VERSION         Release version (e.g. 0.8.6; default: 0.8.6)
-#   -Repo / TOKENBAR_REPO               GitHub owner/repo (default: bluet/tokenbar-cli)
+#   -Repo / TOKENBAR_REPO               GitHub owner/repo (default: tokenbar-me/cli)
 #   -InstallDir / TOKENBAR_INSTALL_DIR  Destination directory (default: $env:LOCALAPPDATA\Tokenbar\bin)
 #   -BaseUrl / TOKENBAR_BASE_URL        Custom release download base URL (HTTPS only unless TOKENBAR_INSTALL_ALLOW_FILE=1)
 #   -Aliases / TOKENBAR_ALIASES         Space-separated short aliases to best-effort shim (default: "tbr")
@@ -16,7 +16,7 @@
 param(
     [string]$Version = "0.8.6",
     [string]$InstallDir = "",
-    [string]$Repo = "bluet/tokenbar-cli",
+    [string]$Repo = "tokenbar-me/cli",
     [string]$BaseUrl = "",
     [string]$Aliases = "",
     [switch]$NoAlias

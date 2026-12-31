@@ -2,11 +2,11 @@
 # One-line installer for Tokenbar CLI (`tokenbar`).
 # Usage:
 #   curl -fsSL https://tokenbar.me/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/bluet/tokenbar-cli/main/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/tokenbar-me/cli/main/scripts/install.sh | sh
 #
 # Environment overrides:
 #   TOKENBAR_VERSION             Release version (e.g. 0.8.6; default: 0.8.6)
-#   TOKENBAR_REPO                GitHub owner/repo (default: bluet/tokenbar-cli)
+#   TOKENBAR_REPO                GitHub owner/repo (default: tokenbar-me/cli)
 #   TOKENBAR_INSTALL_DIR         Destination directory (default: $HOME/.local/bin)
 #   TOKENBAR_BASE_URL            Custom release download base URL (HTTPS only unless TOKENBAR_INSTALL_ALLOW_FILE=1)
 #   TOKENBAR_INSTALL_ALLOW_FILE  Set to 1 to allow file:// TOKENBAR_BASE_URL for local offline verification
@@ -14,7 +14,7 @@
 #   TOKENBAR_NO_ALIAS            Set to 1 to disable creating the short alias
 set -eu
 
-REPO="${TOKENBAR_REPO:-bluet/tokenbar-cli}"
+REPO="${TOKENBAR_REPO:-tokenbar-me/cli}"
 VERSION="${TOKENBAR_VERSION:-0.8.6}"
 VERSION="${VERSION#v}"
 INSTALL_DIR="${TOKENBAR_INSTALL_DIR:-${HOME}/.local/bin}"

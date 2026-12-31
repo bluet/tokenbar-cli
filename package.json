@@ -8,7 +8,7 @@
   "homepage": "https://tokenbar.me",
   "repository": {
     "type": "git",
-    "url": "https://github.com/bluet/tokenbar-cli.git"
+    "url": "https://github.com/tokenbar-me/cli.git"
   },
   "workspaces": [
     "packages/*"

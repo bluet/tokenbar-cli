@@ -22,10 +22,12 @@ irm https://tokenbar.me/install.ps1 | iex
 >
 > **Windows platform note:** All CLI commands and the default stdio `tokenbar mcp` server run natively on Windows (`windows/amd64` and `windows/arm64`). Background `tokenbar daemon` (`--socket`) uses Unix domain sockets and is Unix-only.
 
-**Homebrew (`Formula/tokenbar.rb`, installs `tokenbar` and `tbr`):**
+**Homebrew (`tokenbar-me/homebrew-tap`, installs `tokenbar` and `tbr`):**
 
 ```sh
-brew tap bluet/tokenbar-cli https://github.com/bluet/tokenbar-cli.git && brew install bluet/tokenbar-cli/tokenbar
+brew install tokenbar-me/tap/tokenbar
+# Upgrade later:
+brew upgrade tokenbar-me/tap/tokenbar
 ```
 
 **From source (static `CGO_ENABLED=0` Go binary):**
@@ -37,7 +39,7 @@ CGO_ENABLED=0 go build -o tokenbar ./cmd/tokenbar
 **As an agent skill ([skills.sh](https://skills.sh), any agent that reads `SKILL.md`):**
 
 ```sh
-npx skills add bluet/tokenbar-cli
+npx skills add tokenbar-me/cli
 ```
 
 - **CLI setup guide:** [`https://tokenbar.me/setup/cli`](https://tokenbar.me/setup/cli)
@@ -239,10 +241,11 @@ MCP clients that support Streamable HTTP / remote MCP (Claude Desktop, ChatGPT, 
 | `internal/ipc/` | Local UDS NDJSON JSON-RPC 2.0 server (`spec/ipc-jsonrpc-v1.json`, same-UID peercred + capability token + `daemon.reload`) |
 | `internal/mcp/` | Official Go MCP SDK stdio server (consolidated grouped tools incl. `tokenbar_register`, `--no-bar`, `--legacy-tools`) |
 | `spec/ipc-jsonrpc-v1.json` | JSON Schema 2020-12 contract for local daemon IPC |
-| `Formula/tokenbar.rb` | Homebrew formula for `bluet/tokenbar-cli` |
-| `scripts/install.sh` | SHA-256 verified POSIX installer for `bluet/tokenbar-cli` |
-| `scripts/install.ps1` | SHA-256 verified Windows PowerShell installer for `bluet/tokenbar-cli` |
-| `skills/tokenbar/SKILL.md` | Agent skill definition (`npx skills add bluet/tokenbar-cli`) |
+| `Formula/tokenbar.rb` | Homebrew formula synced to `tokenbar-me/homebrew-tap` (`brew install tokenbar-me/tap/tokenbar`) |
+| `scripts/sync-homebrew-tap.sh` | Zero-404-window sync script pushing `Formula/tokenbar.rb` to `tokenbar-me/homebrew-tap` |
+| `scripts/install.sh` | SHA-256 verified POSIX installer for `tokenbar-me/cli` |
+| `scripts/install.ps1` | SHA-256 verified Windows PowerShell installer for `tokenbar-me/cli` |
+| `skills/tokenbar/SKILL.md` | Agent skill definition (`npx skills add tokenbar-me/cli`) |
 | `.claude-plugin/` | Claude Code plugin marketplace manifest |
 | `packages/*` | Official thin host plugins (Hermes, OpenClaw, Claude Code, OpenBot, shared `receive-core`) |
 
@@ -273,7 +276,7 @@ openclaw plugins inspect tokenbar --runtime --json
 
 **Claude Code:**
 ```sh
-/plugin marketplace add bluet/tokenbar-cli
+/plugin marketplace add tokenbar-me/cli
 /plugin install tokenbar@tokenbar
 ```
 

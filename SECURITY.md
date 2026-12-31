@@ -1,6 +1,6 @@
 # Security policy
 
-Please do not open a public issue for a security vulnerability. Use GitHub's private vulnerability reporting instead: **Security** tab → **Report a vulnerability** ([direct link](https://github.com/bluet/tokenbar-cli/security/advisories/new)).
+Please do not open a public issue for a security vulnerability. Use GitHub's private vulnerability reporting instead: **Security** tab → **Report a vulnerability** ([direct link](https://github.com/tokenbar-me/cli/security/advisories/new)).
 
 ## Scope
 
