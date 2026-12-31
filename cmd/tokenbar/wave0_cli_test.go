@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 func TestCLIMultiProfileAndDefaultBaseDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("TOKENBAR_STATE_DIR", "")
 	t.Setenv("TOKENBAR_PROFILE", "")
 	t.Setenv("TOKENBAR_CREDENTIALS", "")
@@ -77,10 +79,10 @@ func TestCLIMultiProfileAndDefaultBaseDir(t *testing.T) {
 	for _, p := range []string{"default", "work"} {
 		dir := filepath.Join(home, ".tokenbar", "profiles", p)
 		creds := filepath.Join(dir, "credentials.json")
-		if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o700 {
+		if st, err := os.Stat(dir); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o700) {
 			t.Fatalf("profile %s dir perm=%o err=%v, want 0700", p, st.Mode().Perm(), err)
 		}
-		if st, err := os.Stat(creds); err != nil || st.Mode().Perm() != 0o600 {
+		if st, err := os.Stat(creds); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 			t.Fatalf("profile %s creds perm=%o err=%v, want 0600", p, st.Mode().Perm(), err)
 		}
 	}
@@ -110,8 +112,12 @@ func TestCLIMultiProfileAndDefaultBaseDir(t *testing.T) {
 }
 
 func TestCLIRegisterOverwriteGuardForceBackupAndDaemonReload(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket daemon reload is Unix-only")
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("TOKENBAR_STATE_DIR", "")
 	t.Setenv("TOKENBAR_PROFILE", "")
 	t.Setenv("TOKENBAR_CREDENTIALS", "")
@@ -321,6 +327,7 @@ func TestCLINoBarOptOut(t *testing.T) {
 func TestCLIAutoMigrationConflictRefusesStartup(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("TOKENBAR_STATE_DIR", "")
 	t.Setenv("TOKENBAR_PROFILE", "")
 	t.Setenv("TOKENBAR_CREDENTIALS", "")
@@ -559,7 +566,7 @@ func TestCLIRegisterFlockSerializationBackupBeforeRegisterAndRecoveryFile(t *tes
 		if len(pendingFiles) != 1 {
 			t.Fatalf("expected 1 credentials.pending.*.json recovery file, got %v", pendingFiles)
 		}
-		if info, err := os.Stat(pendingFiles[0]); err != nil || info.Mode().Perm() != 0o600 {
+		if info, err := os.Stat(pendingFiles[0]); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 			t.Fatalf("recovery file perm = %o (err=%v), want 0600", info.Mode().Perm(), err)
 		}
 		recCreds, err := store.LoadCredentials(pendingFiles[0])
@@ -647,6 +654,9 @@ func TestPeelLeadingGlobalFlagsPrecedenceTerminatorAndEnvConflicts(t *testing.T)
 }
 
 func TestNotifyDaemonReloadUsesPersistedSockpathAndWarnsOnFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket daemon reload is Unix-only")
+	}
 	profileDir := t.TempDir()
 	// Start a live IPC server on a custom short socket path persisted in profileDir/daemon.sockpath.
 	sockDir, err := os.MkdirTemp("/tmp", "tbreload-*")

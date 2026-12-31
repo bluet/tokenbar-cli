@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -87,7 +88,7 @@ func TestCLIVersionRegisterWhoamiAndSend(t *testing.T) {
 		t.Fatal("SECURITY VIOLATION: register leaked master_token to stdout/stderr")
 	}
 	credsInfo, err := os.Stat(filepath.Join(stateDir, "credentials.json"))
-	if err != nil || credsInfo.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && credsInfo.Mode().Perm() != 0o600) {
 		t.Fatalf("credentials.json perm = %o (err=%v), want 0600", credsInfo.Mode().Perm(), err)
 	}
 

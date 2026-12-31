@@ -1,0 +1,260 @@
+# One-line installer for Tokenbar CLI (`tokenbar.exe`) on Windows.
+# Usage:
+#   irm https://raw.githubusercontent.com/bluet/tokenbar-cli/main/scripts/install.ps1 | iex
+#
+# Parameters / environment overrides:
+#   -Version / TOKENBAR_VERSION         Release version (e.g. 0.8.5; default: 0.8.5)
+#   -Repo / TOKENBAR_REPO               GitHub owner/repo (default: bluet/tokenbar-cli)
+#   -InstallDir / TOKENBAR_INSTALL_DIR  Destination directory (default: $env:LOCALAPPDATA\Tokenbar\bin)
+#   -BaseUrl / TOKENBAR_BASE_URL        Custom release download base URL (HTTPS only unless TOKENBAR_INSTALL_ALLOW_FILE=1)
+#   TOKENBAR_INSTALL_ALLOW_FILE         Set to 1 to allow file:// BaseUrl for local offline verification
+
+[CmdletBinding()]
+param(
+    [string]$Version = "0.8.5",
+    [string]$InstallDir = "",
+    [string]$Repo = "bluet/tokenbar-cli",
+    [string]$BaseUrl = ""
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {
+    # Modern .NET / PowerShell Core delegates TLS version negotiation to the OS.
+}
+
+if (-not $PSBoundParameters.ContainsKey("Version") -and -not [string]::IsNullOrEmpty($env:TOKENBAR_VERSION)) {
+    $Version = $env:TOKENBAR_VERSION
+}
+if (-not $PSBoundParameters.ContainsKey("Repo") -and -not [string]::IsNullOrEmpty($env:TOKENBAR_REPO)) {
+    $Repo = $env:TOKENBAR_REPO
+}
+if (-not $PSBoundParameters.ContainsKey("BaseUrl") -and -not [string]::IsNullOrEmpty($env:TOKENBAR_BASE_URL)) {
+    $BaseUrl = $env:TOKENBAR_BASE_URL
+}
+if (-not $PSBoundParameters.ContainsKey("InstallDir") -or [string]::IsNullOrWhiteSpace($InstallDir)) {
+    if (-not [string]::IsNullOrEmpty($env:TOKENBAR_INSTALL_DIR)) {
+        $InstallDir = $env:TOKENBAR_INSTALL_DIR
+    } else {
+        if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            throw "LOCALAPPDATA is not set; pass -InstallDir explicitly."
+        }
+        $InstallDir = Join-Path $env:LOCALAPPDATA "Tokenbar\bin"
+    }
+}
+
+$AllowFile = ($env:TOKENBAR_INSTALL_ALLOW_FILE -eq "1")
+$Version = $Version -replace '^v', ''
+
+# Validate Repo and Version strictly before constructing URLs or filenames.
+if ($Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
+    throw "Invalid TOKENBAR_REPO '$Repo'"
+}
+if ($Version -eq "." -or $Version -eq ".." -or $Version -notmatch '^[0-9A-Za-z._+-]+$') {
+    throw "Invalid TOKENBAR_VERSION '$Version'"
+}
+
+function Get-TokenbarArch {
+    $osArch = $null
+    try {
+        $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+    } catch {
+        $osArch = $null
+    }
+
+    switch -Regex ($osArch) {
+        '^X64$'   { return "amd64" }
+        '^Arm64$' { return "arm64" }
+    }
+
+    $envArch = if (-not [string]::IsNullOrEmpty($env:PROCESSOR_ARCHITEW6432)) {
+        $env:PROCESSOR_ARCHITEW6432
+    } else {
+        $env:PROCESSOR_ARCHITECTURE
+    }
+
+    switch -Regex ($envArch) {
+        '^(AMD64|x86_64)$' { return "amd64" }
+        '^(ARM64|aarch64)$' { return "arm64" }
+        default {
+            throw "Unsupported Windows architecture '$envArch' (supported: amd64, arm64)"
+        }
+    }
+}
+
+function Invoke-TokenbarDownload {
+    param(
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][string]$Dest
+    )
+
+    if ($Url.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
+        Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
+        return
+    }
+    if ($Url.StartsWith("file://", [System.StringComparison]::OrdinalIgnoreCase)) {
+        if (-not $AllowFile) {
+            throw "file:// URLs are forbidden unless TOKENBAR_INSTALL_ALLOW_FILE=1 is set"
+        }
+        $localPath = ([System.Uri]$Url).LocalPath
+        if (-not (Test-Path -LiteralPath $localPath -PathType Leaf)) {
+            throw "Local file not found: $localPath"
+        }
+        Copy-Item -LiteralPath $localPath -Destination $Dest -Force
+        return
+    }
+    throw "Refused insecure download URL '$Url' (only https:// is permitted)"
+}
+
+$Arch = Get-TokenbarArch
+$Archive = "tokenbar_${Version}_windows_${Arch}.zip"
+
+if (-not [string]::IsNullOrWhiteSpace($BaseUrl)) {
+    $ResolvedBaseUrl = $BaseUrl.TrimEnd('/')
+} else {
+    $ResolvedBaseUrl = "https://github.com/$Repo/releases/download/v$Version"
+}
+
+$TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("tokenbar-install-" + [System.Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
+
+try {
+    $ArchivePath = Join-Path $TmpDir $Archive
+    $SumsPath = Join-Path $TmpDir "SHA256SUMS"
+    $ExtractDir = Join-Path $TmpDir "extract"
+
+    Write-Host "Installing tokenbar v$Version (windows/$Arch)..."
+    Invoke-TokenbarDownload -Url "$ResolvedBaseUrl/$Archive" -Dest $ArchivePath
+    Invoke-TokenbarDownload -Url "$ResolvedBaseUrl/SHA256SUMS" -Dest $SumsPath
+
+    $ExpectedSha = ""
+    foreach ($line in (Get-Content -LiteralPath $SumsPath)) {
+        $trimmed = $line.Trim()
+        if ([string]::IsNullOrEmpty($trimmed)) { continue }
+        $parts = $trimmed -split '\s+', 2
+        if ($parts.Count -ne 2) { continue }
+        $fname = $parts[1].TrimStart('*')
+        if ($fname -eq $Archive) {
+            $ExpectedSha = $parts[0]
+            break
+        }
+    }
+
+    if ([string]::IsNullOrEmpty($ExpectedSha)) {
+        throw "SHA256SUMS does not contain an entry for $Archive"
+    }
+    if ($ExpectedSha -notmatch '^[0-9A-Fa-f]{64}$') {
+        throw "Invalid SHA-256 format in SHA256SUMS for $Archive"
+    }
+    $ExpectedSha = $ExpectedSha.ToLowerInvariant()
+
+    $ActualSha = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($ActualSha -ne $ExpectedSha) {
+        throw "SHA-256 checksum mismatch for $Archive`n  expected: $ExpectedSha`n  actual:   $ActualSha"
+    }
+    Write-Host "Verified SHA-256 ($ActualSha)"
+
+    # Inspect archive members before extraction: forbid absolute paths and '..' traversal.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $FoundExe = $false
+    $Zip = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    try {
+        if ($Zip.Entries.Count -eq 0) {
+            throw "Archive $Archive is empty"
+        }
+        foreach ($entry in $Zip.Entries) {
+            $name = $entry.FullName
+            if ($name.StartsWith("/") -or $name.StartsWith("\") -or $name -match '^[A-Za-z]:') {
+                throw "Refused archive member with absolute path: $name"
+            }
+            $segments = @($name -split '[/\\]')
+            foreach ($seg in $segments) {
+                if ($seg -eq "..") {
+                    throw "Refused archive member with parent traversal: $name"
+                }
+            }
+            if ($name -eq "tokenbar.exe" -or $name -eq "./tokenbar.exe") {
+                $FoundExe = $true
+            }
+        }
+    } finally {
+        $Zip.Dispose()
+    }
+
+    if (-not $FoundExe) {
+        throw "Archive $Archive did not contain 'tokenbar.exe' binary"
+    }
+
+    Expand-Archive -LiteralPath $ArchivePath -DestinationPath $ExtractDir -Force
+
+    $ExtractedExe = Join-Path $ExtractDir "tokenbar.exe"
+    if (-not (Test-Path -LiteralPath $ExtractedExe -PathType Leaf)) {
+        throw "Extracted 'tokenbar.exe' is missing"
+    }
+    $ExtractedItem = Get-Item -LiteralPath $ExtractedExe -Force
+    if (($ExtractedItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Extracted 'tokenbar.exe' is a symlink or reparse point"
+    }
+
+    New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+    $DestExe = Join-Path $InstallDir "tokenbar.exe"
+    Copy-Item -LiteralPath $ExtractedExe -Destination $DestExe -Force
+
+    $NormalizedInstallDir = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\', '/')
+    $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $UserEntries = @()
+    if (-not [string]::IsNullOrEmpty($UserPath)) {
+        $UserEntries = @($UserPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    }
+    $AlreadyInUserPath = $false
+    foreach ($entry in $UserEntries) {
+        $candidate = $entry.Trim()
+        try {
+            $norm = [System.IO.Path]::GetFullPath($candidate).TrimEnd('\', '/')
+        } catch {
+            $norm = $candidate.TrimEnd('\', '/')
+        }
+        if ($norm.Equals($NormalizedInstallDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $AlreadyInUserPath = $true
+            break
+        }
+    }
+    if (-not $AlreadyInUserPath) {
+        $NewUserPath = if ($UserEntries.Count -gt 0) {
+            ($UserEntries -join ';') + ';' + $NormalizedInstallDir
+        } else {
+            $NormalizedInstallDir
+        }
+        [Environment]::SetEnvironmentVariable("Path", $NewUserPath, "User")
+        Write-Host "Added $NormalizedInstallDir to your PATH (open a new terminal to use 'tokenbar' everywhere)."
+    }
+
+    $ProcEntries = @()
+    if (-not [string]::IsNullOrEmpty($env:Path)) {
+        $ProcEntries = @($env:Path -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    }
+    $InProcPath = $false
+    foreach ($entry in $ProcEntries) {
+        if ($entry.Trim().TrimEnd('\', '/').Equals($NormalizedInstallDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $InProcPath = $true
+            break
+        }
+    }
+    if (-not $InProcPath) {
+        $env:Path = if ($ProcEntries.Count -gt 0) {
+            ($ProcEntries -join ';') + ';' + $NormalizedInstallDir
+        } else {
+            $NormalizedInstallDir
+        }
+    }
+
+    $InstalledVersion = (& $DestExe version)
+    Write-Host "Installed: $InstalledVersion"
+} finally {
+    if (Test-Path -LiteralPath $TmpDir) {
+        Remove-Item -LiteralPath $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

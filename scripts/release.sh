@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # scripts/release.sh — Automated, drift-proof release helper for Tokenbar CLI (`bluet/tokenbar-cli`).
 #
-# Updates scripts/install.sh, scripts/build-release.sh, and internal/client/http.go
-# (single-SSOT Go fallback constant), builds all 4 static CGO_ENABLED=0
-# deterministic archives + SHA256SUMS, updates Formula/tokenbar.rb checksums, and runs
-# `go test -race -count=1 ./...` (including TestReleaseVersionParity) so install.sh / Formula /
+# Updates scripts/install.sh, scripts/install.ps1, scripts/build-release.sh, and
+# internal/client/http.go (single-SSOT Go fallback constant), builds all 6 static
+# CGO_ENABLED=0 deterministic archives (darwin/linux .tar.gz + windows .zip) + SHA256SUMS,
+# updates Formula/tokenbar.rb checksums, and runs `go test -race -count=1 ./...`
+# (including TestReleaseVersionParity) so install.sh / install.ps1 / Formula /
 # build-release.sh / Go fallback can NEVER drift apart again.
 #
 # Usage:
@@ -37,7 +38,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 OUT_DIR="${OUT_DIR:-${ROOT_DIR}/dist/v${VERSION}}"
 
-echo "[release] 1/5 Syncing version=${VERSION} across scripts/install.sh, scripts/build-release.sh, and internal/client/http.go..."
+echo "[release] 1/5 Syncing version=${VERSION} across scripts/install.sh, scripts/install.ps1, scripts/build-release.sh, and internal/client/http.go..."
 python3 - "$ROOT_DIR" "$VERSION" <<'PY'
 import pathlib, re, sys
 root, ver = pathlib.Path(sys.argv[1]), sys.argv[2]
@@ -64,6 +65,22 @@ text = sub_exact(
 )
 install.write_text(text)
 
+install_ps1 = root / "scripts" / "install.ps1"
+ptext = install_ps1.read_text()
+ptext = sub_exact(
+    ptext,
+    r'(?m)^(#\s+-Version / TOKENBAR_VERSION\s+Release version \(e\.g\. )[^;]+(; default: )[^)]+(\))$',
+    rf'\g<1>{ver}\g<2>{ver}\g<3>',
+    "scripts/install.ps1 header doc",
+)
+ptext = sub_exact(
+    ptext,
+    r'(?m)^(\s*\[string\]\$Version\s*=\s*")[^"]+("(?:,)?)$',
+    rf'\g<1>{ver}\g<2>',
+    "scripts/install.ps1 default Version",
+)
+install_ps1.write_text(ptext)
+
 build = root / "scripts" / "build-release.sh"
 btext = build.read_text()
 btext = sub_exact(
@@ -85,11 +102,11 @@ gtext = sub_exact(
 go_http.write_text(gtext)
 PY
 
-echo "[release] 2/5 Building deterministic 4-platform tarballs + SHA256SUMS into ${OUT_DIR}..."
+echo "[release] 2/5 Building deterministic 6-platform archives (darwin/linux .tar.gz + windows .zip) + SHA256SUMS into ${OUT_DIR}..."
 rm -rf "$OUT_DIR" && mkdir -p "$OUT_DIR"
 VERSION="$VERSION" OUT_DIR="$OUT_DIR" bash scripts/build-release.sh
 
-echo "[release] 3/5 Updating Formula/tokenbar.rb with exact SHA256SUMS..."
+echo "[release] 3/5 Verifying all 6 SHA256SUMS entries and updating Formula/tokenbar.rb..."
 python3 - "$ROOT_DIR" "$VERSION" "$OUT_DIR/SHA256SUMS" <<'PY'
 import pathlib, re, sys
 root, ver, sums_path = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
@@ -99,17 +116,19 @@ for line in sums_path.read_text().splitlines():
     if len(parts) == 2:
         hashes[parts[1]] = parts[0]
 
-def need(plat):
-    k = f"tokenbar_{ver}_{plat}.tar.gz"
-    if k not in hashes:
-        raise SystemExit(f"missing checksum for {k}")
-    return hashes[k]
+def need(filename):
+    if filename not in hashes:
+        raise SystemExit(f"missing checksum for {filename}")
+    return hashes[filename]
+
+for win_arch in ("amd64", "arm64"):
+    need(f"tokenbar_{ver}_windows_{win_arch}.zip")
 
 formula = root / "Formula" / "tokenbar.rb"
 ftext = formula.read_text()
 ftext = re.sub(r'(?m)^(\s*version\s+")[^"]+(")$', rf'\g<1>{ver}\g<2>', ftext, count=1)
 for plat in ("darwin_arm64", "darwin_amd64", "linux_arm64", "linux_amd64"):
-    h = need(plat)
+    h = need(f"tokenbar_{ver}_{plat}.tar.gz")
     ftext = re.sub(
         rf'(tokenbar_#{{version}}_{plat}\.tar\.gz"\n\s*sha256\s+")[0-9a-f]{{64}}(")',
         rf'\g<1>{h}\g<2>',
@@ -132,4 +151,4 @@ TOKENBAR_VERSION="$VERSION" \
   sh scripts/install.sh
 "$TMP_INST/tokenbar" version
 
-echo "[release] READY: v${VERSION} artifacts + synced Formula/install.sh/build-release.sh/internal/client/http.go verified in ${OUT_DIR}"
+echo "[release] READY: v${VERSION} artifacts + synced Formula/install.sh/install.ps1/build-release.sh/internal/client/http.go verified in ${OUT_DIR}"

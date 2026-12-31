@@ -11,8 +11,9 @@ import (
 )
 
 // TestReleaseVersionParity mechanically prevents release-version drift across
-// Formula/tokenbar.rb, scripts/install.sh, scripts/build-release.sh, and the
-// single-SSOT Go fallback constant internal/client/http.go (client.Version).
+// Formula/tokenbar.rb, scripts/install.sh, scripts/install.ps1,
+// scripts/build-release.sh, and the single-SSOT Go fallback constant
+// internal/client/http.go (client.Version).
 // (Regression guard: v0.8.0 shipped with scripts/install.sh still defaulting to 0.7.3.)
 func TestReleaseVersionParity(t *testing.T) {
 	_, thisFile, _, ok := runtime.Caller(0)
@@ -38,6 +39,8 @@ func TestReleaseVersionParity(t *testing.T) {
 	formulaVer := extract("Formula/tokenbar.rb", `(?m)^\s*version\s+"([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)"`)
 	installDefault := extract("scripts/install.sh", `(?m)^VERSION="\$\{TOKENBAR_VERSION:-([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)\}"`)
 	installDoc := extract("scripts/install.sh", `(?m)^#\s+TOKENBAR_VERSION\s+.*default:\s+([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)`)
+	installPS1Default := extract("scripts/install.ps1", `(?m)^\s*\[string\]\$Version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)"`)
+	installPS1Doc := extract("scripts/install.ps1", `(?m)^#\s+-Version / TOKENBAR_VERSION\s+.*default:\s+([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)`)
 	buildDefault := extract("scripts/build-release.sh", `(?m)^\s*VERSION="([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)"`)
 	goFallbackSource := extract("internal/client/http.go", `(?m)^\s*Version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)"`)
 
@@ -46,6 +49,12 @@ func TestReleaseVersionParity(t *testing.T) {
 	}
 	if installDoc != formulaVer {
 		t.Fatalf("version drift: scripts/install.sh header doc=%q != Formula/tokenbar.rb version=%q", installDoc, formulaVer)
+	}
+	if installPS1Default != formulaVer {
+		t.Fatalf("version drift: scripts/install.ps1 default=%q != Formula/tokenbar.rb version=%q", installPS1Default, formulaVer)
+	}
+	if installPS1Doc != formulaVer {
+		t.Fatalf("version drift: scripts/install.ps1 header doc=%q != Formula/tokenbar.rb version=%q", installPS1Doc, formulaVer)
 	}
 	if buildDefault != formulaVer {
 		t.Fatalf("version drift: scripts/build-release.sh fallback=%q != Formula/tokenbar.rb version=%q", buildDefault, formulaVer)

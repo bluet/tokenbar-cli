@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -201,10 +202,14 @@ func TestArtifactUpload_OversizedAndUnsafeFilesFailLocallyZeroNetworkCalls(t *te
 	}
 	linkPath := filepath.Join(dir, "link.txt")
 	if err := os.Symlink(realPath, linkPath); err != nil {
-		t.Fatalf("Symlink: %v", err)
-	}
-	if _, err := c.UploadArtifact(context.Background(), linkPath); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("symlink file: err=%v, want ErrInvalidInput", err)
+		if runtime.GOOS != "windows" {
+			t.Fatalf("Symlink: %v", err)
+		}
+		t.Logf("skipping symlink upload check on Windows without symlink privilege: %v", err)
+	} else {
+		if _, err := c.UploadArtifact(context.Background(), linkPath); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("symlink file: err=%v, want ErrInvalidInput", err)
+		}
 	}
 
 	// 3. Directory (non-regular) fails locally with 0 network calls.
@@ -320,7 +325,7 @@ func TestFetchPresignedToFile_NoAuthSHA256VerifyBoundedAndAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat outGood: %v", err)
 	}
-	if st.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Fatalf("file perm = %o, want 0600", st.Mode().Perm())
 	}
 
@@ -345,10 +350,14 @@ func TestFetchPresignedToFile_NoAuthSHA256VerifyBoundedAndAtomic(t *testing.T) {
 	// 4. Symlink target is refused.
 	symlinkOut := filepath.Join(dir, "sym.bin")
 	if err := os.Symlink(outGood, symlinkOut); err != nil {
-		t.Fatalf("Symlink: %v", err)
-	}
-	if _, err := c.FetchPresignedToFile(context.Background(), r2Srv.URL+"/good", symlinkOut, wantSHA, protocol.MaxArtifactBytes); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("symlink output: err=%v, want ErrInvalidInput", err)
+		if runtime.GOOS != "windows" {
+			t.Fatalf("Symlink: %v", err)
+		}
+		t.Logf("skipping symlink download check on Windows without symlink privilege: %v", err)
+	} else {
+		if _, err := c.FetchPresignedToFile(context.Background(), r2Srv.URL+"/good", symlinkOut, wantSHA, protocol.MaxArtifactBytes); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("symlink output: err=%v, want ErrInvalidInput", err)
+		}
 	}
 
 	// Verify no leftover .tokenbar-artifact-*.tmp files remain in dir.

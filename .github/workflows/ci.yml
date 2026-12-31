@@ -12,6 +12,46 @@ env:
   BUN_VERSION: "1.5.0"
 
 jobs:
+  go-cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Go vet
+        run: go vet ./...
+      - name: Run Go CLI tests (Unix with -race)
+        if: runner.os != 'Windows'
+        run: go test -race -count=1 ./...
+      - name: Run Go CLI tests (Windows)
+        if: runner.os == 'Windows'
+        env:
+          CGO_ENABLED: "0"
+        run: go test -count=1 ./...
+      - name: Build static tokenbar binary
+        env:
+          CGO_ENABLED: "0"
+        run: go build ./cmd/tokenbar
+      - name: Validate PowerShell installer syntax (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "scripts/install.ps1").Path, [ref]$tokens, [ref]$errors)
+          if ($errors -and $errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.ToString() }
+            exit 1
+          }
+
   typescript-plugins:
     runs-on: ubuntu-latest
     timeout-minutes: 15

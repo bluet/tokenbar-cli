@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -127,7 +128,7 @@ func TestCLIRawAPIAndSecurityHardening(t *testing.T) {
 	if err := store.WritePrivateFileAtomic(privPath, []byte(`{"ok":true}`+"\n")); err != nil {
 		t.Fatalf("WritePrivateFileAtomic: %v", err)
 	}
-	if st, err := os.Stat(privPath); err != nil || st.Mode().Perm() != 0o600 {
+	if st, err := os.Stat(privPath); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 		t.Fatalf("private file perm=%v err=%v, want 0600", st, err)
 	}
 	victim := filepath.Join(stateDir, "victim.txt")
@@ -136,13 +137,17 @@ func TestCLIRawAPIAndSecurityHardening(t *testing.T) {
 	}
 	sym := filepath.Join(stateDir, "link.json")
 	if err := os.Symlink(victim, sym); err != nil {
-		t.Fatalf("Symlink: %v", err)
-	}
-	if err := store.WritePrivateFileAtomic(sym, []byte("pwned")); err == nil || !strings.Contains(strings.ToLower(err.Error()), "symlink") {
-		t.Fatalf("WritePrivateFileAtomic symlink expected refusal, got: %v", err)
-	}
-	if got, _ := os.ReadFile(victim); string(got) != "untouched" {
-		t.Fatalf("symlink target was overwritten: %q", string(got))
+		if runtime.GOOS != "windows" {
+			t.Fatalf("Symlink: %v", err)
+		}
+		t.Logf("skipping symlink check on Windows without symlink privilege: %v", err)
+	} else {
+		if err := store.WritePrivateFileAtomic(sym, []byte("pwned")); err == nil || !strings.Contains(strings.ToLower(err.Error()), "symlink") {
+			t.Fatalf("WritePrivateFileAtomic symlink expected refusal, got: %v", err)
+		}
+		if got, _ := os.ReadFile(victim); string(got) != "untouched" {
+			t.Fatalf("symlink target was overwritten: %q", string(got))
+		}
 	}
 
 	// 5. Divergent --origin refuses credential load unless --allow-origin-override is set.

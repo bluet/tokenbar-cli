@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -28,6 +29,7 @@ import (
 func TestEmptyStateDirFailClosed(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("TOKENBAR_STATE_DIR", "")
 
 	// Pre-populate a profile in $HOME/.tokenbar so we can prove empty --state-dir NEVER falls back to it.
@@ -331,6 +333,9 @@ func TestForceImportAndRegisterClearSQLiteState(t *testing.T) {
 }
 
 func TestDaemonProbePermissionErrorAndStopHonesty(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket daemon is Unix-only")
+	}
 	dir, err := os.MkdirTemp("/tmp", "tbprobe-")
 	if err != nil {
 		t.Fatalf("mkdirtemp: %v", err)
@@ -437,6 +442,9 @@ func TestDaemonProbePermissionErrorAndStopHonesty(t *testing.T) {
 }
 
 func TestDaemonStopTimeoutIsHonest(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket daemon is Unix-only")
+	}
 	if os.Getenv("TOKENBAR_TEST_HELPER_STUBBORN_DAEMON") == "1" {
 		// Child process: ignore SIGTERM and serve IPC until SIGKILL.
 		signal.Ignore(syscall.SIGTERM)
