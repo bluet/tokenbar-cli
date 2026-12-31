@@ -27,6 +27,7 @@ export interface InboundMessage extends ThreadFields {
    * contacted-peer tracking, dedup and peer session routing always key on canonical `from`).
    */
   readonly from_alias?: string;
+  readonly text?: string;
   readonly body: string;
   readonly format: string;
   readonly receipt_id: string;
@@ -104,11 +105,12 @@ export function validateInbound(
   const hasFrom = typeof m.from === "string" && m.from.length > 0;
   const hasPostedEpoch = isEpochSeconds(m.posted_epoch);
   const postedAt = epochToIso(m.posted_epoch, m.posted_at);
+  const bodyText = typeof m.text === "string" ? m.text : typeof m.body === "string" ? m.body : null;
   if (
     typeof m.id !== "string" ||
     (hasFromId && typeof m.from_id !== "string") ||
     (!hasFromId && !hasFrom) ||
-    typeof m.body !== "string" ||
+    bodyText === null ||
     typeof m.format !== "string" ||
     typeof m.receipt_id !== "string" ||
     postedAt.length === 0
@@ -132,7 +134,8 @@ export function validateInbound(
       ...(typeof m.from_id === "string" ? { from_id: m.from_id } : {}),
       from: senderAddress(m.from, expectedAddress),
       ...(fromAlias !== undefined ? { from_alias: fromAlias } : {}),
-      body: m.body,
+      ...(typeof m.text === "string" ? { text: m.text } : {}),
+      body: bodyText,
       format: m.format,
       receipt_id: m.receipt_id,
       posted_at: postedAt,

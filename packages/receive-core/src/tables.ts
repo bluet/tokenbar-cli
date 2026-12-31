@@ -773,7 +773,12 @@ export async function tableRead(api: TokenbarApi, input: TableReadInput): Promis
   if (posts.length === 0) return { text: `No posts to show in Table ${id}${cutoff}. ${TABLE_READ_WINDOW_TEXT}`, details: { table_id: id, posts: 0, ...metaDetails } };
   const parts = posts.map((p) => {
     const alias = checkFromAlias(p.from_alias) ?? checkFromAlias(p.display_handle);
-    const bodyText = typeof p.untrusted?.text === "string" ? p.untrusted.text : String(p.body);
+    const bodyText =
+      typeof p.untrusted?.text === "string"
+        ? p.untrusted.text
+        : typeof p.text === "string"
+          ? p.text
+          : String(p.body);
     const postedAt = epochToIso(p.posted_epoch, p.posted_at ?? p.sent_at) || String(p.posted_at ?? p.sent_at ?? "");
     return wrapUntrusted({
       id: String(p.id ?? p.message_id),

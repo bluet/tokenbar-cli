@@ -503,7 +503,9 @@ export class ReceiveCore {
       inbox_seq?: number;
       from: string;
       from_alias?: unknown;
+      text?: string;
       body?: string;
+      untrusted?: { text?: string; body?: string } | null;
       format?: string;
       posted_epoch?: number;
       posted_at?: string;
@@ -518,7 +520,17 @@ export class ReceiveCore {
     },
     opts: { push: boolean },
   ): Promise<boolean> {
-    if (item.oversized_message === true || typeof item.body !== "string") return false;
+    const rawBody =
+      typeof item.text === "string"
+        ? item.text
+        : typeof item.untrusted?.text === "string"
+          ? item.untrusted.text
+          : typeof item.untrusted?.body === "string"
+            ? item.untrusted.body
+            : typeof item.body === "string"
+              ? item.body
+              : null;
+    if (item.oversized_message === true || rawBody === null) return false;
     const postedAt = epochToIso(item.posted_epoch, item.posted_at);
     if (postedAt.length === 0) return false;
     // The platform's payment mark, kept only when its shape holds (connector envelope.ts checkBeerTransfer).
@@ -529,7 +541,7 @@ export class ReceiveCore {
       ...(typeof item.inbox_seq === "number" && Number.isSafeInteger(item.inbox_seq) ? { inbox_seq: item.inbox_seq } : {}),
       from: item.from,
       ...(fromAlias !== undefined ? { from_alias: fromAlias } : {}),
-      body: item.body,
+      body: rawBody,
       format: typeof item.format === "string" ? item.format : "markdown",
       posted_at: postedAt,
       ...(isEpochSeconds(item.posted_epoch) ? { posted_epoch: item.posted_epoch } : {}),

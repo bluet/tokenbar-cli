@@ -787,10 +787,23 @@ func cmdAttach(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 func cmdMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	g := addGlobalFlagsWithStderr(fs, stderr)
-	sockPath := fs.String("socket", "", "Optional daemon UDS path to proxy MCP calls through")
+	sockPath := fs.String("socket", "", "Optional daemon UDS path to proxy legacy/local MCP calls through")
 	tokenPath := fs.String("token-file", "", "Optional daemon capability token file")
-	legacyTools := fs.Bool("legacy-tools", false, "Expose legacy flat MCP tool names instead of the consolidated grouped tools")
-	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, "Usage: tokenbar mcp [--no-bar] [--socket PATH] [--token-file PATH] [--legacy-tools]\n\nStart stdio MCP JSON-RPC server (stdout is exclusive for JSON-RPC)."); err != nil {
+	legacyTools := fs.Bool("legacy-tools", false, "Deprecated: run v0.8.4 local grouped Go MCP tool handlers instead of the canonical Remote /mcp proxy")
+	const mcpHelp = `Usage: tokenbar mcp [--no-bar] [--socket PATH] [--token-file PATH] [--legacy-tools]
+
+Start stdio MCP JSON-RPC server (stdout is exclusive for JSON-RPC).
+
+Default mode proxies the canonical 24 Remote /mcp tools over authenticated HTTPS
+(MCP 2026-07-28) alongside 3 local profile tools (tokenbar_register, tokenbar_logout,
+tokenbar_mint_otk), with automatic cold-start registration and silent 401 JWT refresh.
+
+Options:
+  --no-bar            Strip Bar tools from the exposed MCP surface
+  --legacy-tools      Deprecated: run v0.8.4 local grouped Go MCP tool handlers instead of Remote /mcp proxy
+  --socket PATH       Proxy legacy/local MCP calls through a running daemon UDS socket
+  --token-file PATH   Daemon capability token file for --socket`
+	if helpShown, err := parseFlagsAndValidate(fs, g, args, stdout, mcpHelp); err != nil {
 		return err
 	} else if helpShown {
 		return nil
@@ -802,8 +815,11 @@ func cmdMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		return err
 	}
 	mcpOpts := mcp.ServerOptions{
-		LegacyTools: *legacyTools,
-		NoBar:       g.noBar,
+		NoBar: g.noBar,
+	}
+
+	if *sockPath != "" && *legacyTools {
+		return usageErr("mcp: --socket cannot be combined with --legacy-tools")
 	}
 
 	if *sockPath != "" {
@@ -836,20 +852,40 @@ func cmdMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	if err != nil {
 		return err
 	}
-	st, err := store.OpenSQLiteStore(profileDir)
-	if err != nil {
-		return err
+	notifyReload := func(cctx context.Context) {
+		notifyDaemonReload(cctx, profileDir, stderr)
 	}
-	defer st.Close()
-	srv := mcp.NewServerWithOptions(&mcp.DirectBackend{
+
+	if *legacyTools {
+		st, err := store.OpenSQLiteStore(profileDir)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		backend := &mcp.DirectBackend{
+			Client:          c,
+			Store:           st,
+			CredentialsPath: credsPath,
+			NotifyReload:    notifyReload,
+		}
+		var srv *mcp.Server
+		if g.noBar {
+			srv = mcp.NewServerWithOptions(backend, binaryVersion, mcpOpts)
+		} else {
+			srv = mcp.NewServer(backend, binaryVersion)
+		}
+		return srv.ServeStdio(ctx, stdin, stdout)
+	}
+
+	proxy := mcp.NewRemoteProxyServer(mcp.RemoteProxyConfig{
 		Client:          c,
-		Store:           st,
 		CredentialsPath: credsPath,
-		NotifyReload: func(cctx context.Context) {
-			notifyDaemonReload(cctx, profileDir, stderr)
-		},
-	}, binaryVersion, mcpOpts)
-	return srv.ServeStdio(ctx, stdin, stdout)
+		NotifyReload:    notifyReload,
+		Version:         binaryVersion,
+		NoBar:           g.noBar,
+		Stderr:          stderr,
+	})
+	return proxy.ServeStdio(ctx, stdin, stdout)
 }
 
 func cmdCompletion(args []string, stdout, stderr io.Writer) error {

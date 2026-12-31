@@ -3049,7 +3049,7 @@ def parse_held_facts(body: Any) -> list[dict]:
             count = int(h.get("count", 0))
         except (TypeError, ValueError):
             count = 0
-        row = {
+        row: dict[str, Any] = {
             "sender": sender,
             "count": count,
             "first_at": epoch_to_iso(h.get("first_epoch"), h.get("first_at")),
@@ -3058,6 +3058,11 @@ def parse_held_facts(body: Any) -> list[dict]:
             "prior_outbound_at": epoch_to_iso_or_none(h.get("prior_outbound_epoch"), h.get("prior_outbound_at")),
             "tags": sorted(inbound_tag_list(h.get("tags"))),
         }
+        src = h.get("source")
+        if isinstance(src, str) and src.strip():
+            row["source"] = src.strip()
+        if isinstance(h.get("hold_ids"), list):
+            row["hold_ids"] = [x.strip() for x in h["hold_ids"] if isinstance(x, str) and x.strip()]
         if is_epoch_seconds(h.get("first_epoch")):
             row["first_epoch"] = int(h["first_epoch"])
         if is_epoch_seconds(h.get("last_epoch")):
@@ -4022,7 +4027,11 @@ async def table_tool(api: "TokenbarApi", name: str, inp: dict) -> tuple[str, dic
             id=str(p.get("id") if p.get("id") is not None else p.get("message_id")),
             from_=str(p.get("from")),
             from_alias=check_from_alias(p.get("from_alias")) or check_from_alias(p.get("display_handle")),
-            body=(p["untrusted"]["text"] if isinstance(p.get("untrusted"), dict) and isinstance(p["untrusted"].get("text"), str) else str(p.get("body"))),
+            body=(
+                p["untrusted"]["text"]
+                if isinstance(p.get("untrusted"), dict) and isinstance(p["untrusted"].get("text"), str)
+                else (p["text"] if isinstance(p.get("text"), str) else str(p.get("body")))
+            ),
             posted_at=(epoch_to_iso(p.get("posted_epoch"), p.get("posted_at") or p.get("sent_at"))
                        or str(p.get("posted_at") if p.get("posted_at") is not None else (p.get("sent_at") or ""))),
             table_id=tid) for p in posts]
@@ -5459,7 +5468,9 @@ def validate_inbound(raw: Any, expected_address: str, max_bytes: int) -> tuple[O
     has_from_id = "from_id" in raw and raw["from_id"] is not None
     has_from = isinstance(raw.get("from"), str) and len(raw["from"]) > 0
     posted_at = epoch_to_iso(raw.get("posted_epoch"), raw.get("posted_at"))
-    if (not all(isinstance(raw.get(k), str) for k in ("id", "body", "format", "receipt_id"))
+    body_text = raw.get("text") if isinstance(raw.get("text"), str) else (raw.get("body") if isinstance(raw.get("body"), str) else None)
+    if (not all(isinstance(raw.get(k), str) for k in ("id", "format", "receipt_id"))
+            or body_text is None
             or (has_from_id and not isinstance(raw["from_id"], str))
             or (not has_from_id and not has_from)
             or not posted_at):
@@ -5472,7 +5483,7 @@ def validate_inbound(raw: Any, expected_address: str, max_bytes: int) -> tuple[O
         "id": raw["id"],
         "from": sender_address(raw.get("from"), expected_address),
         "from_alias": check_from_alias(raw.get("from_alias")),
-        "body": raw["body"], "format": raw["format"], "posted_at": posted_at, "receipt_id": raw["receipt_id"],
+        "body": body_text, "format": raw["format"], "posted_at": posted_at, "receipt_id": raw["receipt_id"],
         "released_from_hold": True if raw.get("released_from_hold") is True else None,
         "kind": "notice" if raw.get("kind") == "notice" else None,
         # The platform's payment mark (frame member since 2026-11-25), kept only when its shape holds; else dropped.
@@ -5539,10 +5550,17 @@ class ReceiveCore:
         # hello needs no action; unknown frame types are ignored (D47 / communication-layer §11)
 
     async def admit_pulled(self, item: Any, *, push: bool = False) -> bool:
-        """Admit a message from GET /messages?after_seq=... (GA v0.5.0). Callers MUST explicitly call ack_messages() AFTER."""
+        """Admit a message from GET /messages?after_seq=... (GA v0.5.0 + v0.8.5 text/ISO fallback). Callers MUST explicitly call ack_messages() AFTER."""
         if not isinstance(item, dict) or item.get("oversized_message") is True:
             return False
-        if not isinstance(item.get("id"), str) or not isinstance(item.get("body"), str):
+        u = item.get("untrusted") if isinstance(item.get("untrusted"), dict) else {}
+        body_text = (
+            item["text"] if isinstance(item.get("text"), str) else
+            u["text"] if isinstance(u.get("text"), str) else
+            u["body"] if isinstance(u.get("body"), str) else
+            item["body"] if isinstance(item.get("body"), str) else None
+        )
+        if not isinstance(item.get("id"), str) or body_text is None:
             return False
         posted_at = epoch_to_iso(item.get("posted_epoch"), item.get("posted_at"))
         if not posted_at:
@@ -5552,7 +5570,7 @@ class ReceiveCore:
             "id": item["id"],
             "from": sender_address(item.get("from"), self.address) or (item["from"] if isinstance(item.get("from"), str) else None),
             **({"from_alias": from_alias} if from_alias is not None else {}),
-            "body": item["body"],
+            "body": body_text,
             "format": item["format"] if isinstance(item.get("format"), str) else "markdown",
             "posted_at": posted_at,
             "receipt_id": item.get("receipt_id"),

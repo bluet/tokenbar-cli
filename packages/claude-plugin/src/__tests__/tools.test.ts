@@ -788,6 +788,46 @@ describe("messaging tools", () => {
     expect(await readFile(join(dir, "creds.state", "inbox.jsonl"), "utf8")).toContain("msg_9");
   });
 
+  it("tokenbar_inbox admits and acks canonical text-only items (no body field) during a normal no-stream pull", async () => {
+    const dir = await tmp();
+    let served = false;
+    const ackedPayloads: unknown[] = [];
+    const api = fakeApi({
+      "GET /messages": () => {
+        if (served) return { status: 200, json: { messages: [] } };
+        served = true;
+        return {
+          status: 200,
+          json: {
+            messages: [
+              {
+                id: "msg_v085_text_only",
+                from: PEER,
+                text: "canonical text without body field",
+                format: "markdown",
+                posted_at: "2026-12-31T12:00:00.000Z",
+                receipt_id: "rcpt_text_only",
+              },
+            ],
+          },
+        };
+      },
+      "POST /messages/ack": (body) => {
+        ackedPayloads.push(body);
+        return { status: 200, json: { acked_messages: 1, acked_gaps: 0 } };
+      },
+    });
+    const { client } = await connect({ CLAUDE_PLUGIN_DATA: dir, TOKENBAR_CREDENTIALS: await credsFile(dir) }, api.fetchImpl);
+    const out = text(await client.callTool({ name: "tokenbar_inbox", arguments: {} }));
+    expect(out).toContain("canonical text without body field");
+    expect(out).toContain(`id="msg_v085_text_only"`);
+    expect(out).toContain(`from="${PEER}"`);
+    expect(ackedPayloads).toEqual([{ message_ids: ["msg_v085_text_only"] }]);
+    expect(await readFile(join(dir, "creds.state", "inbox.jsonl"), "utf8")).toContain("msg_v085_text_only");
+    // Second call shows nothing new.
+    expect(text(await client.callTool({ name: "tokenbar_inbox", arguments: {} }))).toContain("No unread");
+  });
+
   it("tokenbar_held_list shows senders and counts, never bodies, and the terminal command line for a person", async () => {
     const dir = await tmp();
     const api = fakeApi({

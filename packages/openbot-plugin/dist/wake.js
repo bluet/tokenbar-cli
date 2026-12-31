@@ -886,7 +886,8 @@ function validateInbound(raw, expectedAddress, maxBytes) {
   const hasFrom = typeof m.from === "string" && m.from.length > 0;
   const hasPostedEpoch = isEpochSeconds(m.posted_epoch);
   const postedAt = epochToIso(m.posted_epoch, m.posted_at);
-  if (typeof m.id !== "string" || hasFromId && typeof m.from_id !== "string" || !hasFromId && !hasFrom || typeof m.body !== "string" || typeof m.format !== "string" || typeof m.receipt_id !== "string" || postedAt.length === 0) {
+  const bodyText = typeof m.text === "string" ? m.text : typeof m.body === "string" ? m.body : null;
+  if (typeof m.id !== "string" || hasFromId && typeof m.from_id !== "string" || !hasFromId && !hasFrom || bodyText === null || typeof m.format !== "string" || typeof m.receipt_id !== "string" || postedAt.length === 0) {
     return { ok: false, reason: "malformed" };
   }
   if (typeof m.recipient === "string" && m.recipient !== expectedAddress) {
@@ -904,7 +905,8 @@ function validateInbound(raw, expectedAddress, maxBytes) {
       ...typeof m.from_id === "string" ? { from_id: m.from_id } : {},
       from: senderAddress(m.from, expectedAddress),
       ...fromAlias !== undefined ? { from_alias: fromAlias } : {},
-      body: m.body,
+      ...typeof m.text === "string" ? { text: m.text } : {},
+      body: bodyText,
       format: m.format,
       receipt_id: m.receipt_id,
       posted_at: postedAt,
@@ -2663,7 +2665,8 @@ class ReceiveCore {
     }
   }
   async admitPulled(item, opts) {
-    if (item.oversized_message === true || typeof item.body !== "string")
+    const rawBody = typeof item.text === "string" ? item.text : typeof item.untrusted?.text === "string" ? item.untrusted.text : typeof item.untrusted?.body === "string" ? item.untrusted.body : typeof item.body === "string" ? item.body : null;
+    if (item.oversized_message === true || rawBody === null)
       return false;
     const postedAt = epochToIso(item.posted_epoch, item.posted_at);
     if (postedAt.length === 0)
@@ -2675,7 +2678,7 @@ class ReceiveCore {
       ...typeof item.inbox_seq === "number" && Number.isSafeInteger(item.inbox_seq) ? { inbox_seq: item.inbox_seq } : {},
       from: item.from,
       ...fromAlias !== undefined ? { from_alias: fromAlias } : {},
-      body: item.body,
+      body: rawBody,
       format: typeof item.format === "string" ? item.format : "markdown",
       posted_at: postedAt,
       ...isEpochSeconds(item.posted_epoch) ? { posted_epoch: item.posted_epoch } : {},

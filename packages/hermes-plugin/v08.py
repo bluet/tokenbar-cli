@@ -245,6 +245,8 @@ async def inbox_pull(api: TokenbarApi, inp: dict[str, Any]) -> str:
                 text = u["text"]
             elif isinstance(u.get("title"), str):
                 text = f"title: {u['title']}" + (f"\ntopic: {u['topic']}" if isinstance(u.get("topic"), str) else "")
+            elif isinstance(item.get("text"), str):
+                text = item["text"]
             elif isinstance(item.get("body"), str):
                 text = item["body"]
             else:
@@ -253,13 +255,16 @@ async def inbox_pull(api: TokenbarApi, inp: dict[str, Any]) -> str:
                 blocks.append(" | ".join(meta))
                 continue
             has_untrusted = True
+            sent_at = item.get("sent_at") if isinstance(item.get("sent_at"), str) else (
+                item.get("posted_at") if isinstance(item.get("posted_at"), str) else None
+            )
             blocks.append(
                 f"{' | '.join(meta)}\n"
                 + wrap_untrusted(
                     body=text,
                     id=item_id,
                     from_=frm,
-                    posted_at=item.get("sent_at") if isinstance(item.get("sent_at"), str) else None,
+                    posted_at=sent_at,
                     format=item.get("format") if isinstance(item.get("format"), str) else None,
                     kind="notice" if item.get("kind") == "notice" else None,
                     reply_to=item.get("in_reply_to") if isinstance(item.get("in_reply_to"), str) else None,
@@ -733,10 +738,17 @@ async def group_messages(api: TokenbarApi, inp: dict[str, Any]) -> str:
         seq = _s(m.get("seq") if m.get("seq") is not None else m.get("table_seq"), 24)
         frm = m["from"] if isinstance(m.get("from"), str) else ("platform" if m.get("kind") == "notice" else "unresolved sender")
         u = m.get("untrusted") if isinstance(m.get("untrusted"), dict) else {}
-        text = u["text"] if isinstance(u.get("text"), str) else (m["body"] if isinstance(m.get("body"), str) else "")
+        text = (
+            u["text"] if isinstance(u.get("text"), str) else
+            m["text"] if isinstance(m.get("text"), str) else
+            m["body"] if isinstance(m.get("body"), str) else ""
+        )
+        sent_at = m.get("sent_at") if isinstance(m.get("sent_at"), str) else (
+            m.get("posted_at") if isinstance(m.get("posted_at"), str) else None
+        )
         meta = f"seq {seq} | id {mid} | from {one_line(frm, 254)}"
-        if m.get("sent_at"):
-            meta += f" | sent_at {_s(m['sent_at'], 40)}"
+        if sent_at:
+            meta += f" | sent_at {_s(sent_at, 40)}"
         if _is_int(m.get("remaining_bytes")) and m["remaining_bytes"] > 0:
             meta += f" | remaining_bytes {m['remaining_bytes']}"
         if m.get("kind") == "notice" and m.get("untrusted") is None:
@@ -748,7 +760,7 @@ async def group_messages(api: TokenbarApi, inp: dict[str, Any]) -> str:
                 body=text,
                 id=mid,
                 from_=frm,
-                posted_at=m.get("sent_at") if isinstance(m.get("sent_at"), str) else None,
+                posted_at=sent_at,
                 format=m.get("format") if isinstance(m.get("format"), str) else None,
                 kind="notice" if m.get("kind") == "notice" else None,
                 reply_to=m.get("in_reply_to") if isinstance(m.get("in_reply_to"), str) else None,

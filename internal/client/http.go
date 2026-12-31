@@ -403,7 +403,7 @@ func (c *Client) platformJWTWithOrigin(ctx context.Context) (jwt string, apiOrig
 		c.mu.Unlock()
 		return jwt, apiOrigin, gen, nil
 	}
-	if c.creds == nil {
+	if c.creds == nil || strings.TrimSpace(c.creds.MasterToken) == "" {
 		c.mu.Unlock()
 		return "", "", 0, ErrNotRegistered
 	}
